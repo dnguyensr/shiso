@@ -1,0 +1,134 @@
+import { sql } from 'drizzle-orm';
+import { integer, sqliteTable, text, uniqueIndex, index } from 'drizzle-orm/sqlite-core';
+
+/**
+ * Drizzle schema — the source of truth for typed queries. The matching SQL that
+ * actually creates these tables lives in ./migrations. Amounts are stored as
+ * integer minor units (cents). Dates are ISO 'YYYY-MM-DD' strings.
+ */
+
+export const accounts = sqliteTable('accounts', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  institution: text('institution').notNull().default(''),
+  type: text('type', {
+    enum: ['checking', 'savings', 'credit_card', 'cash', 'investment', 'loan', 'other'],
+  })
+    .notNull()
+    .default('checking'),
+  currency: text('currency').notNull().default('USD'),
+  startingBalance: integer('starting_balance').notNull().default(0),
+  startingBalanceDate: text('starting_balance_date'),
+  adapterId: text('adapter_id'),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const adapters = sqliteTable('adapters', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  builtin: integer('builtin', { mode: 'boolean' }).notNull().default(false),
+  config: text('config', { mode: 'json' }).notNull(),
+});
+
+export const categories = sqliteTable('categories', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  parentId: integer('parent_id'),
+  kind: text('kind', { enum: ['income', 'expense', 'transfer'] })
+    .notNull()
+    .default('expense'),
+});
+
+export const importBatches = sqliteTable('import_batches', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  accountId: integer('account_id')
+    .notNull()
+    .references(() => accounts.id, { onDelete: 'cascade' }),
+  adapterId: text('adapter_id'),
+  filename: text('filename').notNull().default(''),
+  importedAt: text('imported_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  rowCount: integer('row_count').notNull().default(0),
+});
+
+export const transactions = sqliteTable(
+  'transactions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    postedDate: text('posted_date').notNull(),
+    amount: integer('amount').notNull(),
+    description: text('description').notNull().default(''),
+    normalizedDescription: text('normalized_description').notNull().default(''),
+    balance: integer('balance'),
+    externalId: text('external_id'),
+    contentHash: text('content_hash').notNull(),
+    categoryId: integer('category_id').references(() => categories.id, { onDelete: 'set null' }),
+    isTransfer: integer('is_transfer', { mode: 'boolean' }).notNull().default(false),
+    needsReview: integer('needs_review', { mode: 'boolean' }).notNull().default(false),
+    importBatchId: integer('import_batch_id').references(() => importBatches.id, { onDelete: 'set null' }),
+    notes: text('notes').notNull().default(''),
+  },
+  (t) => ({
+    byAccountDate: index('idx_txn_account_date').on(t.accountId, t.postedDate),
+    uniqExternal: uniqueIndex('uniq_txn_account_external').on(t.accountId, t.externalId),
+    uniqHash: uniqueIndex('uniq_txn_account_hash').on(t.accountId, t.contentHash),
+  }),
+);
+
+export const rules = sqliteTable('rules', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  priority: integer('priority').notNull().default(100),
+  matcher: text('matcher', { mode: 'json' }).notNull(),
+  categoryId: integer('category_id')
+    .notNull()
+    .references(() => categories.id, { onDelete: 'cascade' }),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+});
+
+export const budgets = sqliteTable(
+  'budgets',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    categoryId: integer('category_id')
+      .notNull()
+      .references(() => categories.id, { onDelete: 'cascade' }),
+    month: text('month').notNull(), // 'YYYY-MM'
+    amount: integer('amount').notNull(),
+  },
+  (t) => ({
+    uniqCatMonth: uniqueIndex('uniq_budget_cat_month').on(t.categoryId, t.month),
+  }),
+);
+
+export const tags = sqliteTable('tags', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull().unique(),
+});
+
+export const transactionTags = sqliteTable(
+  'transaction_tags',
+  {
+    transactionId: integer('transaction_id')
+      .notNull()
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    tagId: integer('tag_id')
+      .notNull()
+      .references(() => tags.id, { onDelete: 'cascade' }),
+  },
+  (t) => ({
+    pk: uniqueIndex('uniq_txn_tag').on(t.transactionId, t.tagId),
+  }),
+);
+
+export type Account = typeof accounts.$inferSelect;
+export type NewAccount = typeof accounts.$inferInsert;
+export type Transaction = typeof transactions.$inferSelect;
+export type NewTransaction = typeof transactions.$inferInsert;
+export type Category = typeof categories.$inferSelect;
+export type AdapterRow = typeof adapters.$inferSelect;

@@ -1,0 +1,19 @@
+node_modules/
+dist/
+out/
+build/
+*.log
+.DS_Store
+.vite/
+coverage/
+
+# Local user data / SQLite
+*.sqlite
+*.sqlite-journal
+*.db
+/data/
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea/

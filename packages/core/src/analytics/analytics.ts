@@ -1,0 +1,189 @@
+/**
+ * Dashboard analytics. All functions are pure and operate on a minimal
+ * transaction shape, so they are unit-tested without a database and reused by
+ * every dashboard (spending, cash flow, net worth, budgets). Amounts are in
+ * minor units; spending is negative, income positive. Transfers between the
+ * user's own accounts are excluded from income/expense views.
+ */
+
+export interface AnalyticsTxn {
+  postedDate: string; // 'YYYY-MM-DD'
+  amount: number; // minor units, signed
+  accountId: number;
+  categoryId: number | null;
+  isTransfer: boolean;
+}
+
+export interface DateRange {
+  /** Inclusive ISO date, or undefined for open-ended. */
+  from?: string;
+  to?: string;
+}
+
+function inRange(date: string, range: DateRange): boolean {
+  if (range.from && date < range.from) return false;
+  if (range.to && date > range.to) return false;
+  return true;
+}
+
+/** 'YYYY-MM-DD' -> 'YYYY-MM'. */
+export function monthOf(date: string): string {
+  return date.slice(0, 7);
+}
+
+export function filterTxns(
+  txns: readonly AnalyticsTxn[],
+  opts: { range?: DateRange; accountIds?: ReadonlySet<number>; includeTransfers?: boolean } = {},
+): AnalyticsTxn[] {
+  const range = opts.range ?? {};
+  return txns.filter((t) => {
+    if (!opts.includeTransfers && t.isTransfer) return false;
+    if (opts.accountIds && !opts.accountIds.has(t.accountId)) return false;
+    return inRange(t.postedDate, range);
+  });
+}
+
+export interface CategoryTotal {
+  categoryId: number | null;
+  total: number; // positive minor units of spending
+}
+
+/** Total spending per category (expenses only) over the filtered set, descending. */
+export function spendingByCategory(
+  txns: readonly AnalyticsTxn[],
+  opts: { range?: DateRange; accountIds?: ReadonlySet<number> } = {},
+): CategoryTotal[] {
+  const filtered = filterTxns(txns, opts);
+  const totals = new Map<number | null, number>();
+  for (const t of filtered) {
+    if (t.amount >= 0) continue; // spending only
+    const key = t.categoryId;
+    totals.set(key, (totals.get(key) ?? 0) + -t.amount);
+  }
+  return [...totals.entries()]
+    .map(([categoryId, total]) => ({ categoryId, total }))
+    .sort((a, b) => b.total - a.total);
+}
+
+export interface MonthlyCashFlow {
+  month: string; // 'YYYY-MM'
+  income: number; // positive minor units
+  expense: number; // positive minor units
+  net: number; // income - expense
+}
+
+/** Income vs expense per month (transfers excluded), ascending by month. */
+export function cashFlowByMonth(
+  txns: readonly AnalyticsTxn[],
+  opts: { range?: DateRange; accountIds?: ReadonlySet<number> } = {},
+): MonthlyCashFlow[] {
+  const filtered = filterTxns(txns, opts);
+  const byMonth = new Map<string, { income: number; expense: number }>();
+  for (const t of filtered) {
+    const m = monthOf(t.postedDate);
+    const acc = byMonth.get(m) ?? { income: 0, expense: 0 };
+    if (t.amount >= 0) acc.income += t.amount;
+    else acc.expense += -t.amount;
+    byMonth.set(m, acc);
+  }
+  return [...byMonth.entries()]
+    .map(([month, v]) => ({ month, income: v.income, expense: v.expense, net: v.income - v.expense }))
+    .sort((a, b) => a.month.localeCompare(b.month));
+}
+
+export interface AccountSeed {
+  accountId: number;
+  startingBalance: number; // minor units
+}
+
+export interface NetWorthPoint {
+  month: string; // 'YYYY-MM'
+  perAccount: Record<number, number>;
+  total: number;
+}
+
+/**
+ * Net worth timeline: end-of-month balance per account (starting balance plus
+ * the running sum of all that account's transactions, transfers included, since
+ * transfers move real money between accounts). Produces one point per month from
+ * the earliest transaction month through the latest.
+ */
+export function netWorthOverTime(
+  txns: readonly AnalyticsTxn[],
+  seeds: readonly AccountSeed[],
+): NetWorthPoint[] {
+  if (txns.length === 0 && seeds.length === 0) return [];
+
+  const accountIds = new Set<number>(seeds.map((s) => s.accountId));
+  for (const t of txns) accountIds.add(t.accountId);
+
+  const startBalance = new Map<number, number>();
+  for (const id of accountIds) startBalance.set(id, 0);
+  for (const s of seeds) startBalance.set(s.accountId, s.startingBalance);
+
+  // Sum transaction deltas per (account, month).
+  const deltas = new Map<string, Map<number, number>>();
+  const months = new Set<string>();
+  for (const t of txns) {
+    const m = monthOf(t.postedDate);
+    months.add(m);
+    let perAcc = deltas.get(m);
+    if (!perAcc) {
+      perAcc = new Map();
+      deltas.set(m, perAcc);
+    }
+    perAcc.set(t.accountId, (perAcc.get(t.accountId) ?? 0) + t.amount);
+  }
+
+  const sortedMonths = [...months].sort();
+  const running = new Map<number, number>(startBalance);
+  const points: NetWorthPoint[] = [];
+
+  for (const month of sortedMonths) {
+    const perAcc = deltas.get(month);
+    if (perAcc) {
+      for (const [id, delta] of perAcc) running.set(id, (running.get(id) ?? 0) + delta);
+    }
+    const perAccount: Record<number, number> = {};
+    let total = 0;
+    for (const id of accountIds) {
+      const bal = running.get(id) ?? 0;
+      perAccount[id] = bal;
+      total += bal;
+    }
+    points.push({ month, perAccount, total });
+  }
+
+  return points;
+}
+
+export interface BudgetTarget {
+  categoryId: number;
+  amount: number; // positive minor units, monthly target
+}
+
+export interface BudgetProgress {
+  categoryId: number;
+  budget: number;
+  actual: number; // positive minor units spent
+  remaining: number; // budget - actual (negative = over budget)
+  over: boolean;
+}
+
+/** Actual-vs-budget for a single month. */
+export function budgetProgress(
+  txns: readonly AnalyticsTxn[],
+  budgets: readonly BudgetTarget[],
+  month: string,
+  opts: { accountIds?: ReadonlySet<number> } = {},
+): BudgetProgress[] {
+  const range: DateRange = { from: `${month}-01`, to: `${month}-31` };
+  const spend = spendingByCategory(txns, { range, accountIds: opts.accountIds });
+  const spentByCat = new Map<number | null, number>(spend.map((s) => [s.categoryId, s.total]));
+
+  return budgets.map((b) => {
+    const actual = spentByCat.get(b.categoryId) ?? 0;
+    const remaining = b.amount - actual;
+    return { categoryId: b.categoryId, budget: b.amount, actual, remaining, over: remaining < 0 };
+  });
+}

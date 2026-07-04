@@ -1,0 +1,8 @@
+Brokerage
+
+Run Date,Account,Action,Symbol,Description,Type,Quantity,Price ($),Commission ($),Fees ($),Accrued Interest ($),Amount ($),Cash Balance ($),Settlement Date
+03/15/2024,Z12345678,DIVIDEND RECEIVED,ABC,ABC INDEX FUND,Cash,0,0,0,0,0,12.34,512.34,03/15/2024
+03/18/2024,Z12345678,YOU BOUGHT,XYZ,XYZ GROWTH FUND,Cash,10,50.00,0,0,0,-500.00,12.34,03/20/2024
+03/29/2024,Z12345678,DIRECT DEPOSIT,,ACME PAYROLL,Cash,0,0,0,0,0,2000.00,2012.34,03/29/2024
+
+"The data and information in this spreadsheet is provided ... Brokerage services provided by Fidelity Brokerage Services LLC."

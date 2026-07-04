@@ -1,0 +1,27 @@
+{
+  "name": "shiso",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shiso — local-first, open-source personal finance dashboards (a Mint clone)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @shiso/desktop dev",
+    "build": "pnpm -r build",
+    "build:desktop": "pnpm --filter @shiso/desktop build",
+    "test": "pnpm -r test",
+    "lint": "eslint .",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.14.0",
+    "@types/node": "^22.9.0",
+    "eslint": "^9.14.0",
+    "prettier": "^3.3.3",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "^8.13.0"
+  }
+}

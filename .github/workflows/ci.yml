@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Runs everywhere: lint, typecheck, unit + backend-integration tests, build.
+  # No native Electron rebuild or display needed — better-sqlite3 uses its Node
+  # prebuilt binary.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm --filter @shiso/desktop typecheck
+      - run: pnpm test
+      - run: pnpm --filter @shiso/desktop build
+
+  # Drives the real Electron app. Needs a native rebuild for Electron's ABI and
+  # a virtual display (xvfb). Separate job so a failure here never blocks the
+  # cheap checks above.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Rebuild better-sqlite3 against Electron's ABI so the app can open the DB.
+      - run: pnpm --filter @shiso/desktop rebuild
+      - run: xvfb-run --auto-servernum pnpm --filter @shiso/desktop test:e2e

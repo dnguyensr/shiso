@@ -1,0 +1,22 @@
+# Normalize all text files to LF in the repository and working tree.
+# LF is the standard for this JS/TS/Node stack and keeps diffs clean across
+# Windows/macOS/Linux contributors. This is the authoritative enforcement —
+# it does not depend on any per-user git config (core.autocrlf).
+* text=auto eol=lf
+
+# Windows-only scripts must stay CRLF to run correctly (none yet — future guard).
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets: never touch line endings.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.sqlite binary

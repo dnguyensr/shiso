@@ -1,0 +1,25 @@
+appId: com.shiso.app
+productName: Shiso
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+# better-sqlite3 is a native module — bundle its unpacked binary.
+asarUnpack:
+  - "**/node_modules/better-sqlite3/**"
+win:
+  target:
+    - nsis
+mac:
+  target:
+    - dmg
+  category: public.app-category.finance
+linux:
+  target:
+    - AppImage
+  category: Finance
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

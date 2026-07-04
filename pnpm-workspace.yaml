@@ -1,0 +1,9 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+
+# Allow build scripts for these trusted native/toolchain deps.
+allowBuilds:
+  esbuild: true
+  better-sqlite3: true
+  electron: true

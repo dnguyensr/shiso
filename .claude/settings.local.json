@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(node --version)",
+      "PowerShell(pnpm --version)",
+      "WebSearch",
+      "Bash(curl -s \"https://raw.githubusercontent.com/simonmichael/hledger/master/examples/csv/wellsfargo-checking.csv.rules\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/simonmichael/hledgersnapshot/master/examples/csv/wellsfargo-checking.csv.rules\")"
+    ]
+  }
+}
