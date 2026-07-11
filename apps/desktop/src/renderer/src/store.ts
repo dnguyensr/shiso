@@ -6,6 +6,7 @@ import type { AnalyticsFilter, TxnQuery } from '../../shared/api';
 export type View =
   | 'dashboard'
   | 'transactions'
+  | 'merchants'
   | 'budgets'
   | 'categories'
   | 'tags'

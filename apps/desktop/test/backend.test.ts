@@ -438,6 +438,60 @@ describe('tags', () => {
   });
 });
 
+describe('merchants', () => {
+  it('derives a merchant for each imported transaction', async () => {
+    const acct = await account('chase-credit');
+    await backend.commitImport({ accountId: acct.id, adapterId: 'chase-credit', csvText: fixture('chase-sample.csv'), filename: 'c.csv' });
+    const rows = (await backend.listTransactions({ limit: 100 })).rows;
+    expect(rows.filter((r) => r.merchant === 'Safeway')).toHaveLength(3);
+    expect(rows.some((r) => r.merchant === 'Shell Oil')).toBe(true);
+    expect(rows.some((r) => r.merchant === 'Rent Mgmt Co')).toBe(true);
+  });
+
+  it('groups spend by merchant with counts, descending, excluding income', async () => {
+    const acct = await account('chase-credit');
+    await backend.commitImport({ accountId: acct.id, adapterId: 'chase-credit', csvText: fixture('chase-sample.csv'), filename: 'c.csv' });
+    const byMerchant = await backend.spendingByMerchant({});
+
+    const safeway = byMerchant.find((m) => m.merchant === 'Safeway')!;
+    expect(safeway).toMatchObject({ count: 3, total: 8420 + 5175 + 7340 });
+    // Rent is the biggest single expense, so it sorts first.
+    expect(byMerchant[0]!.merchant).toBe('Rent Mgmt Co');
+    // The income row (PAYROLL ACME INC, positive, uncategorized) is excluded.
+    expect(byMerchant.some((m) => m.merchant.startsWith('Payroll'))).toBe(false);
+  });
+
+  it('filters transactions by merchant', async () => {
+    const acct = await account('chase-credit');
+    await backend.commitImport({ accountId: acct.id, adapterId: 'chase-credit', csvText: fixture('chase-sample.csv'), filename: 'c.csv' });
+    const page = await backend.listTransactions({ merchant: 'Safeway', limit: 10 });
+    expect(page.total).toBe(3);
+    expect(page.rows.every((r) => r.merchant === 'Safeway')).toBe(true);
+  });
+
+  it('derives on manual entry, honors an override, and re-derives on description edit', async () => {
+    const acct = await account('generic');
+    const t = await backend.createTransaction({ accountId: acct.id, postedDate: '2024-07-01', amount: -1000, description: 'SHELL OIL 555' });
+    expect(t.merchant).toBe('Shell Oil');
+
+    const overridden = await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-07-01',
+      amount: -1000,
+      description: 'SHELL OIL 555',
+      merchant: 'Shell',
+    });
+    expect(overridden.merchant).toBe('Shell');
+
+    // Editing the description re-derives the merchant.
+    const edited = await backend.updateTransaction(t.id, { description: 'SAFEWAY #123' });
+    expect(edited.merchant).toBe('Safeway');
+    // An explicit merchant on edit wins; clearing it re-derives from the current description.
+    expect((await backend.updateTransaction(t.id, { merchant: 'Custom Co' })).merchant).toBe('Custom Co');
+    expect((await backend.updateTransaction(t.id, { merchant: '' })).merchant).toBe('Safeway');
+  });
+});
+
 describe('rules', () => {
   it('applies rules to uncategorized transactions', async () => {
     const acct = await account('chase-credit');

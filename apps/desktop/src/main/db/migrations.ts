@@ -115,7 +115,19 @@ CREATE TABLE transaction_splits (
 CREATE INDEX idx_split_txn ON transaction_splits(transaction_id);
 `;
 
+/**
+ * Merchant normalization: a cleaned display name derived from each description,
+ * so transactions can be grouped/reported by who you paid. Populated by the
+ * backend (deriveMerchant) on import + manual entry, and backfilled for existing
+ * rows on startup.
+ */
+const MERCHANTS = /* sql */ `
+ALTER TABLE transactions ADD COLUMN merchant TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_txn_merchant ON transactions(merchant);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
+  { version: 3, name: 'merchants', sql: MERCHANTS },
 ];

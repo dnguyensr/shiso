@@ -12,6 +12,8 @@ export {
 } from './dateRange.js';
 // Hashing / normalization
 export { fnv1a64, normalizeDescription, contentHash, saltedContentHash } from './hash.js';
+// Merchant normalization
+export { deriveMerchant } from './merchant.js';
 // Domain types
 export type { ParsedTransaction, RowError, ParseResult, CategoryKind } from './types.js';
 // Adapters

@@ -36,6 +36,7 @@ interface TxnForm {
   postedDate: string;
   amount: string;
   description: string;
+  merchant: string;
   category: string; // CAT_AUTO | CAT_NONE | stringified id
   isTransfer: boolean;
   notes: string;
@@ -49,6 +50,7 @@ function blankForm(accountId?: number): TxnForm {
     postedDate: todayISO(),
     amount: '',
     description: '',
+    merchant: '',
     category: CAT_AUTO,
     isTransfer: false,
     notes: '',
@@ -61,6 +63,7 @@ function formFromTxn(t: TransactionDTO): TxnForm {
     postedDate: t.postedDate,
     amount: formatMinor(t.amount),
     description: t.description,
+    merchant: t.merchant,
     category: t.categoryId == null ? CAT_NONE : String(t.categoryId),
     isTransfer: t.isTransfer,
     notes: t.notes,
@@ -77,6 +80,7 @@ export default function Transactions() {
   const [reviewOnly, setReviewOnly] = useState(false);
   const [tagId, setTagId] = useState<number | undefined>(undefined);
   const [categoryId, setCategoryId] = useState<number | null | undefined>(drill?.categoryId);
+  const [merchant, setMerchant] = useState<string | undefined>(drill?.merchant);
   const [accountIds, setAccountIds] = useState<number[]>(drill?.accountIds ?? []);
   const [from, setFrom] = useState<string | undefined>(drill?.from);
   const [to, setTo] = useState<string | undefined>(drill?.to);
@@ -102,6 +106,7 @@ export default function Transactions() {
     needsReview: reviewOnly || undefined,
     categoryId,
     tagId,
+    merchant,
     accountIds: accountIds.length ? accountIds : undefined,
     from,
     to,
@@ -272,14 +277,22 @@ export default function Transactions() {
       notes: form.notes,
     };
     const tagIds = [...selectedTagIds];
+    const merchantInput = form.merchant.trim();
     if (editTxn) {
       const categoryId = form.category === CAT_NONE ? null : Number(form.category);
-      updateTxn.mutate({ id: editTxn.id, patch: { ...base, categoryId }, tagIds });
-    } else if (form.category === CAT_AUTO) {
-      createTxn.mutate({ input: base, tagIds }); // omit categoryId -> rules apply, mirroring import
+      const patch: UpdateTxnInput = { ...base, categoryId };
+      // Only send merchant when the user changed it; otherwise a description edit
+      // re-derives it on the backend.
+      if (merchantInput !== editTxn.merchant) patch.merchant = merchantInput;
+      updateTxn.mutate({ id: editTxn.id, patch, tagIds });
     } else {
-      const categoryId = form.category === CAT_NONE ? null : Number(form.category);
-      createTxn.mutate({ input: { ...base, categoryId }, tagIds });
+      // Omit categoryId on 'auto' so rules apply, mirroring import.
+      const input: CreateTxnInput =
+        form.category === CAT_AUTO
+          ? { ...base }
+          : { ...base, categoryId: form.category === CAT_NONE ? null : Number(form.category) };
+      if (merchantInput) input.merchant = merchantInput; // else backend derives
+      createTxn.mutate({ input, tagIds });
     }
   };
 
@@ -302,11 +315,13 @@ export default function Transactions() {
   // A date/account scope can only arrive via drill-down; surface it as clearable chips.
   const scopeChips: string[] = [];
   if (from || to) scopeChips.push(`${from ?? '…'} → ${to ?? '…'}`);
+  if (merchant) scopeChips.push(`Merchant: ${merchant || '(no merchant)'}`);
   for (const id of accountIds) scopeChips.push(accountName.get(id) ?? `Account ${id}`);
   const scoped = scopeChips.length > 0;
   const clearScope = () => {
     setFrom(undefined);
     setTo(undefined);
+    setMerchant(undefined);
     setAccountIds([]);
   };
 
@@ -615,6 +630,15 @@ export default function Transactions() {
                 value={form.description}
                 onChange={(e) => patchForm({ description: e.target.value })}
                 placeholder="Coffee shop"
+              />
+            </Field>
+            <Field label="Merchant">
+              <input
+                className={inputClass}
+                data-testid="txn-form-merchant"
+                value={form.merchant}
+                onChange={(e) => patchForm({ merchant: e.target.value })}
+                placeholder={editTxn ? '' : 'Auto-derived from description'}
               />
             </Field>
             <Field label="Category">

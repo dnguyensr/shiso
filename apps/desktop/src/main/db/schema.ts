@@ -65,6 +65,8 @@ export const transactions = sqliteTable(
     amount: integer('amount').notNull(),
     description: text('description').notNull().default(''),
     normalizedDescription: text('normalized_description').notNull().default(''),
+    // Cleaned display name derived from the description (deriveMerchant).
+    merchant: text('merchant').notNull().default(''),
     balance: integer('balance'),
     externalId: text('external_id'),
     contentHash: text('content_hash').notNull(),
@@ -80,6 +82,7 @@ export const transactions = sqliteTable(
   },
   (t) => ({
     byAccountDate: index('idx_txn_account_date').on(t.accountId, t.postedDate),
+    byMerchant: index('idx_txn_merchant').on(t.merchant),
     uniqExternal: uniqueIndex('uniq_txn_account_external').on(t.accountId, t.externalId),
     uniqHash: uniqueIndex('uniq_txn_account_hash').on(t.accountId, t.contentHash),
   }),

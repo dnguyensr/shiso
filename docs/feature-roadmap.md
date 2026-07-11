@@ -77,9 +77,11 @@ or deferred.
 
 ### Tier 2 — High value, pure computation on local history
 
-5. **Merchant normalization + merchant view.** `normalizedDescription` is already
-   computed; promote it to a first-class merchant and add per-merchant reporting.
-   Also makes rules and recurring detection sharper.
+5. ✅ **Merchant normalization + merchant view.** *Done.* `deriveMerchant` (core) cleans
+   each description into a merchant, stored on `transactions.merchant` (migration v3,
+   backfilled on startup), populated on import + manual entry and user-overridable in the
+   edit modal. New `spendingByMerchant` analytics + a **Merchants** view (spend + count per
+   merchant, drill-through to filtered transactions). Sharpens recurring detection next.
 6. **Recurring transaction detection.** Pure function over local history — detect
    subscriptions/recurring merchants, surface upcoming, flag price changes. Feeds
    bills without needing sync.

@@ -2,6 +2,7 @@ import Dashboard from './views/Dashboard';
 import Accounts from './views/Accounts';
 import ImportWizard from './views/ImportWizard';
 import Transactions from './views/Transactions';
+import Merchants from './views/Merchants';
 import Budgets from './views/Budgets';
 import Categories from './views/Categories';
 import Tags from './views/Tags';
@@ -17,6 +18,7 @@ import { useAppStore, type View } from './store';
 const NAV: { id: View; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '📊' },
   { id: 'transactions', label: 'Transactions', icon: '📃' },
+  { id: 'merchants', label: 'Merchants', icon: '🏪' },
   { id: 'budgets', label: 'Budgets', icon: '🎯' },
   { id: 'categories', label: 'Categories', icon: '🏷️' },
   { id: 'tags', label: 'Tags', icon: '🔖' },
@@ -88,6 +90,7 @@ export default function App() {
       <main className="flex-1 overflow-y-auto">
         {view === 'dashboard' && <Dashboard />}
         {view === 'transactions' && <Transactions />}
+        {view === 'merchants' && <Merchants />}
         {view === 'budgets' && <Budgets />}
         {view === 'categories' && <Categories />}
         {view === 'tags' && <Tags />}

@@ -82,6 +82,8 @@ export interface TransactionDTO {
   balance: number | null;
   externalId: string | null;
   notes: string;
+  /** Cleaned display name derived from the description (grouped in the Merchants view). */
+  merchant: string;
   /** 'manual' rows were hand-entered; 'import' rows came from a CSV batch. */
   source: 'import' | 'manual';
   /** Number of split lines overlaying this transaction; 0 = a plain single-category row. */
@@ -116,6 +118,8 @@ export interface CreateTxnInput {
   categoryId?: number | null;
   isTransfer?: boolean;
   notes?: string;
+  /** Override the auto-derived merchant; omit/empty to derive from the description. */
+  merchant?: string;
 }
 
 /** Partial edit of any transaction. Only present keys change. Editing the date,
@@ -128,6 +132,8 @@ export interface UpdateTxnInput {
   categoryId?: number | null;
   isTransfer?: boolean;
   notes?: string;
+  /** Set the merchant explicitly; empty re-derives from the (new) description. */
+  merchant?: string;
 }
 
 /** The fields a bulk edit can set across many transactions at once. */
@@ -189,6 +195,8 @@ export interface TxnQuery {
   categoryId?: number | null;
   /** Only transactions carrying this tag. */
   tagId?: number;
+  /** Only transactions with this exact merchant (for Merchants drill-down). */
+  merchant?: string;
   search?: string;
   needsReview?: boolean;
   limit?: number;
@@ -210,6 +218,12 @@ export interface NamedCategoryTotal {
   categoryId: number | null;
   categoryName: string;
   total: number;
+}
+
+export interface MerchantTotal {
+  merchant: string;
+  total: number; // positive minor units of spending
+  count: number; // number of transactions
 }
 
 export interface RuleDTO {
@@ -355,6 +369,8 @@ export interface ShisoApi {
 
   // Analytics
   spendingByCategory(filter: AnalyticsFilter): Promise<NamedCategoryTotal[]>;
+  /** Total spend + transaction count per merchant, descending. */
+  spendingByMerchant(filter: AnalyticsFilter): Promise<MerchantTotal[]>;
   cashFlow(filter: AnalyticsFilter): Promise<MonthlyCashFlow[]>;
   netWorth(filter: AnalyticsFilter): Promise<NetWorthPoint[]>;
 
@@ -414,6 +430,7 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'copyBudgets',
   'budgetProgress',
   'spendingByCategory',
+  'spendingByMerchant',
   'cashFlow',
   'netWorth',
   'exportData',

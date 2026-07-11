@@ -7,6 +7,7 @@ import {
   createDedupContext,
   categorize,
   normalizeDescription,
+  deriveMerchant,
   saltedContentHash,
   wouldCreateCycle,
   findCategoryConflict,
@@ -50,6 +51,7 @@ import type {
   ImportPreview,
   ImportRequest,
   ImportResult,
+  MerchantTotal,
   NamedCategoryTotal,
   ReviewItemDTO,
   RuleDTO,
@@ -156,6 +158,25 @@ export function createBackend(db: DB): ShisoApi {
     for (const c of db.select().from(categories).all()) map.set(c.id, c.kind);
     return map;
   };
+
+  // One-time backfill: fill `merchant` for rows that predate the column (a SQL
+  // migration can't run deriveMerchant). Idempotent — only touches empty
+  // merchants that have a description, so it no-ops on every start after the first.
+  const backfillMerchants = () => {
+    const rows = db
+      .select({ id: transactions.id, description: transactions.description })
+      .from(transactions)
+      .where(and(eq(transactions.merchant, ''), ne(transactions.description, '')))
+      .all();
+    if (rows.length === 0) return;
+    db.transaction(() => {
+      for (const r of rows) {
+        const m = deriveMerchant(r.description);
+        if (m) db.update(transactions).set({ merchant: m }).where(eq(transactions.id, r.id)).run();
+      }
+    });
+  };
+  backfillMerchants();
 
   // ---- accounts ------------------------------------------------------------
 
@@ -396,6 +417,7 @@ export function createBackend(db: DB): ShisoApi {
             amount: t.amount,
             description: t.description,
             normalizedDescription: t.normalizedDescription,
+            merchant: deriveMerchant(t.description),
             balance: t.balance ?? null,
             externalId: t.externalId ?? null,
             contentHash: t.contentHash,
@@ -445,6 +467,7 @@ export function createBackend(db: DB): ShisoApi {
           : eq(transactions.categoryId, query.categoryId),
       );
     if (query.needsReview) conds.push(eq(transactions.needsReview, true));
+    if (query.merchant !== undefined) conds.push(eq(transactions.merchant, query.merchant));
     if (query.search) conds.push(like(transactions.normalizedDescription, `%${query.search.toLowerCase()}%`));
     if (query.tagId != null) {
       conds.push(
@@ -531,6 +554,7 @@ export function createBackend(db: DB): ShisoApi {
     if (!acct) throw new Error(`Unknown account: ${input.accountId}`);
     const description = input.description ?? '';
     const normalized = normalizeDescription(description);
+    const merchant = input.merchant?.trim() || deriveMerchant(description);
     // Manual rows salt their hash so duplicates are allowed and they never trip
     // the (account, content_hash) dedup index.
     const contentHash = saltedContentHash(input.postedDate, input.amount, normalized, randomUUID());
@@ -547,6 +571,7 @@ export function createBackend(db: DB): ShisoApi {
         amount: input.amount,
         description,
         normalizedDescription: normalized,
+        merchant,
         contentHash,
         categoryId,
         isTransfer: input.isTransfer ?? false,
@@ -577,6 +602,14 @@ export function createBackend(db: DB): ShisoApi {
     if (patch.categoryId !== undefined) set.categoryId = patch.categoryId;
     if (patch.isTransfer !== undefined) set.isTransfer = patch.isTransfer;
     if (patch.notes !== undefined) set.notes = patch.notes;
+
+    // Merchant: explicit value wins (empty re-derives); otherwise a changed
+    // description re-derives it.
+    if (patch.merchant !== undefined) {
+      set.merchant = patch.merchant.trim() || deriveMerchant(patch.description ?? current.description);
+    } else if (patch.description !== undefined) {
+      set.merchant = deriveMerchant(patch.description);
+    }
 
     // Editing a hashable field re-salts the content hash: the edit can't collide
     // with the dedup index, and the row opts out of future re-import matching.
@@ -915,6 +948,28 @@ export function createBackend(db: DB): ShisoApi {
     }));
   };
 
+  const spendingByMerchant = async (filter: AnalyticsFilter): Promise<MerchantTotal[]> => {
+    const rows = analyticsRows(filter);
+    const kinds = categoryKinds();
+    const byMerchant = new Map<string, { total: number; count: number }>();
+    for (const t of rows) {
+      if (t.isTransfer) continue;
+      const kind = t.categoryId != null ? kinds.get(t.categoryId) ?? null : null;
+      // Expense side only, mirroring spendingByCategory: expense-kind rows always
+      // count (a refund nets down), uncategorized rows only on their spending side.
+      if (kind === 'transfer' || kind === 'income') continue;
+      if (kind == null && t.amount >= 0) continue;
+      const acc = byMerchant.get(t.merchant) ?? { total: 0, count: 0 };
+      acc.total += -t.amount;
+      acc.count += 1;
+      byMerchant.set(t.merchant, acc);
+    }
+    return [...byMerchant.entries()]
+      .map(([merchant, v]) => ({ merchant, total: v.total, count: v.count }))
+      .filter((m) => m.total !== 0)
+      .sort((a, b) => b.total - a.total);
+  };
+
   const cashFlow = async (filter: AnalyticsFilter) => {
     const rows = analyticsRows(filter);
     return cashFlowByMonth(toAnalyticsTxns(rows), {
@@ -1039,6 +1094,7 @@ export function createBackend(db: DB): ShisoApi {
     copyBudgets,
     budgetProgress,
     spendingByCategory,
+    spendingByMerchant,
     cashFlow,
     netWorth,
     exportData,
@@ -1063,6 +1119,7 @@ function toTransactionDTO(
     balance: t.balance,
     externalId: t.externalId,
     notes: t.notes,
+    merchant: t.merchant,
     source: t.source,
     splitCount,
     tags,
