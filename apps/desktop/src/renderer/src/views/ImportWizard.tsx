@@ -2,26 +2,46 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Field, PageHeader, Empty, inputClass } from '../components/ui';
+import { useAppStore } from '../store';
 import type { ImportPreview } from '../../../shared/api';
 
 export default function ImportWizard() {
   const qc = useQueryClient();
+  const setView = useAppStore((s) => s.setView);
+  const lastAdapterByAccount = useAppStore((s) => s.lastAdapterByAccount);
+  const rememberAdapter = useAppStore((s) => s.rememberAdapter);
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api.listAccounts() });
   const adapters = useQuery({ queryKey: ['adapters'], queryFn: () => api.listAdapters() });
 
   const [accountId, setAccountId] = useState<number | null>(null);
-  const [adapterId, setAdapterId] = useState<string>('');
+  const [adapterOverride, setAdapterOverride] = useState<string>('');
   const [csvText, setCsvText] = useState('');
   const [filename, setFilename] = useState('');
+  const [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [committed, setCommitted] = useState<string | null>(null);
 
   const account = accounts.data?.find((a) => a.id === accountId) ?? null;
-  const effectiveAdapter = adapterId || account?.adapterId || 'generic';
+  // Precedence: an explicit override for this session, then the adapter last used
+  // for this account, then the account's configured adapter, then generic.
+  const effectiveAdapter =
+    adapterOverride || (accountId != null ? lastAdapterByAccount[accountId] : '') || account?.adapterId || 'generic';
+
+  const batches = useQuery({
+    queryKey: ['importBatches', accountId],
+    queryFn: () => api.listImportBatches(accountId!),
+    enabled: accountId != null,
+  });
+
+  const selectAccount = (id: number | null) => {
+    setAccountId(id);
+    setAdapterOverride(''); // let the remembered/account adapter take over
+    setPreview(null);
+    setCommitted(null);
+  };
 
   const doPreview = useMutation({
-    mutationFn: () =>
-      api.previewImport({ accountId: accountId!, adapterId: effectiveAdapter, csvText, filename }),
+    mutationFn: () => api.previewImport({ accountId: accountId!, adapterId: effectiveAdapter, csvText, filename }),
     onSuccess: (p) => {
       setPreview(p);
       setCommitted(null);
@@ -29,19 +49,25 @@ export default function ImportWizard() {
   });
 
   const doCommit = useMutation({
-    mutationFn: () =>
-      api.commitImport({ accountId: accountId!, adapterId: effectiveAdapter, csvText, filename }),
+    mutationFn: () => api.commitImport({ accountId: accountId!, adapterId: effectiveAdapter, csvText, filename }),
     onSuccess: (r) => {
+      if (accountId != null) rememberAdapter(accountId, effectiveAdapter);
       setCommitted(
-        `Imported ${r.inserted} transaction(s) — ${r.duplicates} duplicate(s) skipped, ${r.review} flagged for review.`,
+        `Imported ${r.inserted} transaction(s) — ${r.duplicates} duplicate(s) skipped, ${r.review} flagged for review${
+          r.errors ? `, ${r.errors} row(s) skipped due to errors` : ''
+        }.`,
       );
       setPreview(null);
       qc.invalidateQueries();
     },
   });
 
-  function onFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+  const undo = useMutation({
+    mutationFn: (batchId: number) => api.undoImport(batchId),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+
+  function loadFile(file: File | undefined) {
     if (!file) return;
     setFilename(file.name);
     const reader = new FileReader();
@@ -59,44 +85,120 @@ export default function ImportWizard() {
         <Empty title="Add an account first" hint="Go to Accounts to create one, then come back to import." />
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <Card title="1. Choose file & account" className="lg:col-span-1">
-            <div className="space-y-3">
-              <Field label="Account">
-                <select
-                  className={inputClass}
-                  value={accountId ?? ''}
-                  onChange={(e) => setAccountId(e.target.value ? Number(e.target.value) : null)}
+          <div className="space-y-6 lg:col-span-1">
+            <Card title="1. Choose file & account">
+              <div className="space-y-3">
+                <Field label="Account">
+                  <select
+                    className={inputClass}
+                    data-testid="import-account"
+                    value={accountId ?? ''}
+                    onChange={(e) => selectAccount(e.target.value ? Number(e.target.value) : null)}
+                  >
+                    <option value="">Select…</option>
+                    {accounts.data!.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Adapter">
+                  <select
+                    className={inputClass}
+                    data-testid="import-adapter"
+                    value={effectiveAdapter}
+                    onChange={(e) => setAdapterOverride(e.target.value)}
+                  >
+                    {(adapters.data ?? []).map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="mt-1 text-xs text-emerald-700 hover:underline dark:text-emerald-400"
+                    onClick={() => setView('adapters')}
+                  >
+                    Format doesn't match? Edit adapters…
+                  </button>
+                </Field>
+                <div
+                  data-testid="import-dropzone"
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragging(true);
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragging(false);
+                    loadFile(e.dataTransfer.files?.[0]);
+                  }}
+                  className={`rounded-lg border border-dashed p-4 text-center text-sm transition ${
+                    dragging
+                      ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 >
-                  <option value="">Select…</option>
-                  {accounts.data!.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
+                  <p className="mb-2 text-slate-500">Drag a CSV here, or</p>
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    data-testid="import-file"
+                    onChange={(e) => loadFile(e.target.files?.[0])}
+                    className="text-sm"
+                  />
+                  {filename && (
+                    <p className="mt-2 text-xs text-slate-500" data-testid="import-filename">
+                      Loaded: {filename}
+                    </p>
+                  )}
+                </div>
+                <Button onClick={() => doPreview.mutate()} disabled={!ready || doPreview.isPending} testId="import-preview">
+                  {doPreview.isPending ? 'Parsing…' : 'Preview'}
+                </Button>
+              </div>
+            </Card>
+
+            {accountId != null && (batches.data?.length ?? 0) > 0 && (
+              <Card title="Recent imports">
+                <ul className="space-y-1" data-testid="import-batches">
+                  {batches.data!.map((b) => (
+                    <li
+                      key={b.id}
+                      className="flex items-center justify-between gap-2 border-t border-slate-100 py-1.5 text-sm first:border-t-0 dark:border-slate-800"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium" title={b.filename}>
+                          {b.filename || '(unnamed)'}
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          {b.importedAt} · {b.rowCount} row{b.rowCount === 1 ? '' : 's'}
+                        </div>
+                      </div>
+                      <button
+                        className="shrink-0 text-xs text-rose-600 hover:underline"
+                        data-testid={`import-undo-${b.id}`}
+                        disabled={undo.isPending}
+                        onClick={() => confirm(`Undo import of "${b.filename}"? This removes its ${b.rowCount} row(s).`) && undo.mutate(b.id)}
+                      >
+                        Undo
+                      </button>
+                    </li>
                   ))}
-                </select>
-              </Field>
-              <Field label="Adapter (override)">
-                <select className={inputClass} value={effectiveAdapter} onChange={(e) => setAdapterId(e.target.value)}>
-                  {(adapters.data ?? []).map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="CSV file">
-                <input type="file" accept=".csv,text/csv" onChange={onFile} className="text-sm" />
-              </Field>
-              {filename && <p className="text-xs text-slate-500">Loaded: {filename}</p>}
-              <Button onClick={() => doPreview.mutate()} disabled={!ready || doPreview.isPending}>
-                {doPreview.isPending ? 'Parsing…' : 'Preview'}
-              </Button>
-            </div>
-          </Card>
+                </ul>
+              </Card>
+            )}
+          </div>
 
           <Card title="2. Preview & confirm" className="lg:col-span-2">
             {committed && (
-              <div className="mb-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+              <div
+                className="mb-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+                data-testid="import-committed"
+              >
                 {committed}
               </div>
             )}
@@ -112,10 +214,25 @@ export default function ImportWizard() {
                   <span className="text-emerald-600">{preview.counts.new} new</span>
                   <span className="text-slate-500">{preview.counts.duplicate} duplicate</span>
                   <span className="text-amber-600">{preview.counts.review} to review</span>
-                  {preview.errors.length > 0 && (
-                    <span className="text-rose-600">{preview.errors.length} error(s)</span>
-                  )}
+                  {preview.errors.length > 0 && <span className="text-rose-600">{preview.errors.length} error(s)</span>}
                 </div>
+
+                {preview.errors.length > 0 && (
+                  <div
+                    className="mb-3 max-h-32 overflow-y-auto rounded-lg border border-rose-200 bg-rose-50/60 p-2 text-xs dark:border-rose-900 dark:bg-rose-950/20"
+                    data-testid="import-errors"
+                  >
+                    <p className="mb-1 font-medium text-rose-700 dark:text-rose-300">
+                      These rows couldn't be parsed and will be skipped — you can still import the rest:
+                    </p>
+                    {preview.errors.slice(0, 30).map((e, i) => (
+                      <div key={i} className="text-rose-700 dark:text-rose-300">
+                        line {e.sourceLine}: {e.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">
                   <table className="w-full text-sm">
                     <thead className="sticky top-0 bg-slate-50 text-left text-xs uppercase text-slate-400 dark:bg-slate-800">
@@ -143,7 +260,11 @@ export default function ImportWizard() {
                   </table>
                 </div>
                 <div className="mt-4 flex justify-end">
-                  <Button onClick={() => doCommit.mutate()} disabled={doCommit.isPending || preview.counts.new + preview.counts.review === 0}>
+                  <Button
+                    onClick={() => doCommit.mutate()}
+                    disabled={doCommit.isPending || preview.counts.new + preview.counts.review === 0}
+                    testId="import-commit"
+                  >
                     {doCommit.isPending ? 'Importing…' : `Import ${preview.counts.new + preview.counts.review} transaction(s)`}
                   </Button>
                 </div>

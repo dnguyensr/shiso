@@ -1,16 +1,21 @@
-import { and, asc, desc, eq, gte, inArray, like, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, like, lte, ne, sql } from 'drizzle-orm';
 import {
   parseCsv,
   parseAdapterConfig,
   classifyTransactions,
   createDedupContext,
   categorize,
+  wouldCreateCycle,
+  findCategoryConflict,
+  ruleMatcherSchema,
   spendingByCategory as calcSpending,
   cashFlowByMonth,
   netWorthOverTime,
   budgetProgress as calcBudgetProgress,
   type Rule,
+  type RuleMatcher,
   type AnalyticsTxn,
+  type CategoryKind,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -20,25 +25,34 @@ import {
   categories,
   importBatches,
   rules,
+  tags,
+  transactionTags,
   transactions,
 } from './db/schema.js';
 import type {
   AccountDTO,
   AdapterDTO,
   AnalyticsFilter,
+  BudgetDTO,
   BudgetProgressDTO,
   CategoryDTO,
   CreateAccountInput,
+  CreateCategoryInput,
   CreateRuleInput,
+  ExportBundle,
+  ImportBatchDTO,
   ImportPreview,
   ImportRequest,
   ImportResult,
   NamedCategoryTotal,
+  ReviewItemDTO,
   RuleDTO,
   ShisoApi,
   TransactionDTO,
   TxnPage,
   TxnQuery,
+  UpdateCategoryInput,
+  UpdateRuleInput,
 } from '../shared/api.js';
 
 /**
@@ -65,14 +79,18 @@ export function createBackend(db: DB): ShisoApi {
         enabled: r.enabled,
       }));
 
-  const toAnalyticsTxns = (rows: (typeof transactions.$inferSelect)[]): AnalyticsTxn[] =>
-    rows.map((t) => ({
+  const toAnalyticsTxns = (rows: (typeof transactions.$inferSelect)[]): AnalyticsTxn[] => {
+    const kinds = categoryKinds();
+    return rows.map((t) => ({
       postedDate: t.postedDate,
       amount: t.amount,
       accountId: t.accountId,
       categoryId: t.categoryId,
       isTransfer: t.isTransfer,
+      // Kind drives income-vs-expense so refunds net correctly; null = uncategorized.
+      kind: t.categoryId != null ? kinds.get(t.categoryId) ?? null : null,
     }));
+  };
 
   const analyticsRows = (filter: AnalyticsFilter): (typeof transactions.$inferSelect)[] => {
     const conds = [];
@@ -89,6 +107,12 @@ export function createBackend(db: DB): ShisoApi {
   const categoryNames = (): Map<number, string> => {
     const map = new Map<number, string>();
     for (const c of db.select().from(categories).all()) map.set(c.id, c.name);
+    return map;
+  };
+
+  const categoryKinds = (): Map<number, CategoryKind> => {
+    const map = new Map<number, CategoryKind>();
+    for (const c of db.select().from(categories).all()) map.set(c.id, c.kind);
     return map;
   };
 
@@ -143,6 +167,12 @@ export function createBackend(db: DB): ShisoApi {
 
   const saveAdapter = async (adapter: AdapterDTO): Promise<AdapterDTO> => {
     const config = parseAdapterConfig(adapter.config); // validate before persisting
+    const [existing] = db.select().from(adapters).where(eq(adapters.id, adapter.id)).all();
+    if (existing?.builtin) {
+      // Built-ins are read-only defaults; editing one must be saved under a new id
+      // (the editor's clone flow does this). Refuse to clobber it.
+      throw new Error('Cannot overwrite a built-in adapter — save it as a new adapter');
+    }
     db.insert(adapters)
       .values({ id: adapter.id, name: adapter.name, builtin: false, config })
       .onConflictDoUpdate({ target: adapters.id, set: { name: adapter.name, config } })
@@ -150,10 +180,87 @@ export function createBackend(db: DB): ShisoApi {
     return { ...adapter, builtin: false, config };
   };
 
+  const deleteAdapter = async (id: string): Promise<void> => {
+    const [existing] = db.select().from(adapters).where(eq(adapters.id, id)).all();
+    if (!existing) return;
+    if (existing.builtin) throw new Error('Cannot delete a built-in adapter');
+    db.delete(adapters).where(eq(adapters.id, id)).run();
+  };
+
   // ---- categories ----------------------------------------------------------
 
   const listCategories = async (): Promise<CategoryDTO[]> =>
     db.select().from(categories).orderBy(asc(categories.name)).all() as CategoryDTO[];
+
+  /** Validate that `parentId` (when set) refers to an existing category and that
+   * pointing `id` at it would not create a cycle. `id` is undefined for creates. */
+  const assertValidParent = (parentId: number, id?: number) => {
+    const nodes = db.select({ id: categories.id, parentId: categories.parentId }).from(categories).all();
+    if (!nodes.some((n) => n.id === parentId)) throw new Error(`Unknown parent category: ${parentId}`);
+    if (id !== undefined && wouldCreateCycle(nodes, id, parentId))
+      throw new Error('Re-parenting would create a cycle');
+  };
+
+  /** Enforce the hard rule: no two categories with the same name in the same
+   * place. ("similar" is only a UI warning, so it's intentionally allowed here.) */
+  const assertNoDuplicate = (name: string, parentId: number | null, id?: number) => {
+    const nodes = db.select({ id: categories.id, name: categories.name, parentId: categories.parentId }).from(categories).all();
+    const conflict = findCategoryConflict(nodes, { name, parentId }, id);
+    if (conflict?.type === 'duplicate') throw new Error(`A category named "${name.trim()}" already exists here`);
+  };
+
+  const createCategory = async (input: CreateCategoryInput): Promise<CategoryDTO> => {
+    const name = input.name.trim();
+    if (!name) throw new Error('Category name is required');
+    const parentId = input.parentId ?? null;
+    if (parentId != null) assertValidParent(parentId);
+    assertNoDuplicate(name, parentId);
+    const [row] = db
+      .insert(categories)
+      .values({ name, kind: input.kind ?? 'expense', parentId })
+      .returning()
+      .all();
+    return row as CategoryDTO;
+  };
+
+  const updateCategory = async (id: number, patch: UpdateCategoryInput): Promise<CategoryDTO> => {
+    if (patch.parentId != null) assertValidParent(patch.parentId, id);
+    // A rename or re-parent must not collide with a sibling of the same name.
+    if (patch.name !== undefined || patch.parentId !== undefined) {
+      const [current] = db.select().from(categories).where(eq(categories.id, id)).all();
+      if (current) {
+        const name = (patch.name ?? current.name).trim();
+        const parentId = patch.parentId !== undefined ? patch.parentId : current.parentId;
+        assertNoDuplicate(name, parentId, id);
+      }
+    }
+    const [row] = db
+      .update(categories)
+      .set({
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.kind !== undefined ? { kind: patch.kind } : {}),
+        ...(patch.parentId !== undefined ? { parentId: patch.parentId } : {}),
+      })
+      .where(eq(categories.id, id))
+      .returning()
+      .all();
+    if (!row) throw new Error(`Unknown category: ${id}`);
+    return row as CategoryDTO;
+  };
+
+  const deleteCategory = async (id: number): Promise<void> => {
+    db.transaction(() => {
+      const [cat] = db.select().from(categories).where(eq(categories.id, id)).all();
+      if (!cat) return;
+      // Reassign this category's transactions and promote its children to its own
+      // parent (null = Uncategorized), so nothing is orphaned or dangling. Budgets
+      // and rules referencing it cascade away via their FKs.
+      const heir = cat.parentId;
+      db.update(transactions).set({ categoryId: heir }).where(eq(transactions.categoryId, id)).run();
+      db.update(categories).set({ parentId: heir }).where(eq(categories.parentId, id)).run();
+      db.delete(categories).where(eq(categories.id, id)).run();
+    });
+  };
 
   // ---- import --------------------------------------------------------------
 
@@ -273,6 +380,14 @@ export function createBackend(db: DB): ShisoApi {
     });
   };
 
+  const listImportBatches = async (accountId: number): Promise<ImportBatchDTO[]> =>
+    db
+      .select()
+      .from(importBatches)
+      .where(eq(importBatches.accountId, accountId))
+      .orderBy(desc(importBatches.id))
+      .all() as ImportBatchDTO[];
+
   // ---- transactions --------------------------------------------------------
 
   const listTransactions = async (query: TxnQuery): Promise<TxnPage> => {
@@ -280,8 +395,14 @@ export function createBackend(db: DB): ShisoApi {
     if (query.accountIds?.length) conds.push(inArray(transactions.accountId, query.accountIds));
     if (query.from) conds.push(gte(transactions.postedDate, query.from));
     if (query.to) conds.push(lte(transactions.postedDate, query.to));
-    if (query.categoryId !== undefined && query.categoryId !== null)
-      conds.push(eq(transactions.categoryId, query.categoryId));
+    // Distinguish "no category filter" (undefined) from "only uncategorized"
+    // (null) so the dashboard's Uncategorized slice can drill in.
+    if (query.categoryId !== undefined)
+      conds.push(
+        query.categoryId === null
+          ? isNull(transactions.categoryId)
+          : eq(transactions.categoryId, query.categoryId),
+      );
     if (query.needsReview) conds.push(eq(transactions.needsReview, true));
     if (query.search) conds.push(like(transactions.normalizedDescription, `%${query.search.toLowerCase()}%`));
     const where = conds.length ? and(...conds) : undefined;
@@ -336,38 +457,126 @@ export function createBackend(db: DB): ShisoApi {
     }
   };
 
+  const reviewCount = async (): Promise<number> =>
+    db.select({ n: sql<number>`count(*)` }).from(transactions).where(eq(transactions.needsReview, true)).get()?.n ?? 0;
+
+  const listReviewQueue = async (): Promise<ReviewItemDTO[]> => {
+    const flagged = db
+      .select()
+      .from(transactions)
+      .where(eq(transactions.needsReview, true))
+      .orderBy(desc(transactions.postedDate), desc(transactions.id))
+      .all();
+    return flagged.map((t) => {
+      // The rows it resembles: same account + date + amount, already established.
+      const matches = db
+        .select()
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.accountId, t.accountId),
+            eq(transactions.postedDate, t.postedDate),
+            eq(transactions.amount, t.amount),
+            ne(transactions.id, t.id),
+            eq(transactions.needsReview, false),
+          ),
+        )
+        .all();
+      return { transaction: toTransactionDTO(t), matches: matches.map(toTransactionDTO) };
+    });
+  };
+
+  const mergeReview = async (reviewId: number, targetId: number): Promise<void> => {
+    db.transaction(() => {
+      const [review] = db.select().from(transactions).where(eq(transactions.id, reviewId)).all();
+      const [target] = db.select().from(transactions).where(eq(transactions.id, targetId)).all();
+      if (!review || !target) return;
+      // Keep the established row; carry over a category if it lacked one and note
+      // the alternate description, then drop the flagged duplicate.
+      const notes = [target.notes, review.notes, review.description !== target.description ? `alt: ${review.description}` : '']
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join(' | ');
+      db.update(transactions)
+        .set({ categoryId: target.categoryId ?? review.categoryId, notes })
+        .where(eq(transactions.id, targetId))
+        .run();
+      db.delete(transactions).where(eq(transactions.id, reviewId)).run();
+    });
+  };
+
   // ---- rules ---------------------------------------------------------------
 
+  const toRuleDTO = (r: typeof rules.$inferSelect): RuleDTO => ({
+    id: r.id,
+    priority: r.priority,
+    matcher: r.matcher as RuleDTO['matcher'],
+    categoryId: r.categoryId,
+    enabled: r.enabled,
+  });
+
   const listRules = async (): Promise<RuleDTO[]> =>
-    db
-      .select()
-      .from(rules)
-      .orderBy(asc(rules.priority))
-      .all()
-      .map((r) => ({
-        id: r.id,
-        priority: r.priority,
-        matcher: r.matcher as RuleDTO['matcher'],
-        categoryId: r.categoryId,
-        enabled: r.enabled,
-      }));
+    db.select().from(rules).orderBy(asc(rules.priority)).all().map(toRuleDTO);
 
   const createRule = async (input: CreateRuleInput): Promise<RuleDTO> => {
+    const matcher = ruleMatcherSchema.parse(input.matcher); // reject empty/invalid matchers
     const priority =
       input.priority ??
       (db.select({ m: sql<number>`coalesce(max(priority), 0)` }).from(rules).all()[0]?.m ?? 0) + 10;
     const [row] = db
       .insert(rules)
-      .values({ priority, matcher: input.matcher, categoryId: input.categoryId, enabled: true })
+      .values({ priority, matcher, categoryId: input.categoryId, enabled: true })
       .returning()
       .all();
-    return {
-      id: row!.id,
-      priority: row!.priority,
-      matcher: row!.matcher as RuleDTO['matcher'],
-      categoryId: row!.categoryId,
-      enabled: row!.enabled,
-    };
+    return toRuleDTO(row!);
+  };
+
+  const updateRule = async (id: number, patch: UpdateRuleInput): Promise<RuleDTO> => {
+    const matcher = patch.matcher !== undefined ? ruleMatcherSchema.parse(patch.matcher) : undefined;
+    const [row] = db
+      .update(rules)
+      .set({
+        ...(matcher !== undefined ? { matcher } : {}),
+        ...(patch.categoryId !== undefined ? { categoryId: patch.categoryId } : {}),
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+      })
+      .where(eq(rules.id, id))
+      .returning()
+      .all();
+    if (!row) throw new Error(`Unknown rule: ${id}`);
+    return toRuleDTO(row);
+  };
+
+  const deleteRule = async (id: number): Promise<void> => {
+    db.delete(rules).where(eq(rules.id, id)).run();
+  };
+
+  const reorderRules = async (orderedIds: number[]): Promise<void> => {
+    db.transaction(() => {
+      orderedIds.forEach((id, i) => {
+        db.update(rules).set({ priority: (i + 1) * 10 }).where(eq(rules.id, id)).run();
+      });
+    });
+  };
+
+  const toggleRule = async (id: number, enabled: boolean): Promise<void> => {
+    db.update(rules).set({ enabled }).where(eq(rules.id, id)).run();
+  };
+
+  const testRule = async (matcher: RuleMatcher): Promise<number> => {
+    const probe: Rule = { id: -1, priority: 0, matcher: ruleMatcherSchema.parse(matcher), categoryId: -1, enabled: true };
+    const rows = db
+      .select({
+        normalizedDescription: transactions.normalizedDescription,
+        amount: transactions.amount,
+        accountId: transactions.accountId,
+      })
+      .from(transactions)
+      .all();
+    let count = 0;
+    for (const t of rows) if (categorize(t, [probe]) !== null) count++;
+    return count;
   };
 
   const applyRules = async (): Promise<number> => {
@@ -400,6 +609,41 @@ export function createBackend(db: DB): ShisoApi {
       .values({ categoryId, month, amount })
       .onConflictDoUpdate({ target: [budgets.categoryId, budgets.month], set: { amount } })
       .run();
+  };
+
+  const listBudgets = async (month: string): Promise<BudgetDTO[]> => {
+    const names = categoryNames();
+    return db
+      .select()
+      .from(budgets)
+      .where(eq(budgets.month, month))
+      .all()
+      .map((b) => ({
+        categoryId: b.categoryId,
+        categoryName: names.get(b.categoryId) ?? 'Unknown',
+        month: b.month,
+        amount: b.amount,
+      }));
+  };
+
+  const deleteBudget = async (categoryId: number, month: string): Promise<void> => {
+    db.delete(budgets)
+      .where(and(eq(budgets.categoryId, categoryId), eq(budgets.month, month)))
+      .run();
+  };
+
+  const copyBudgets = async (fromMonth: string, toMonth: string): Promise<number> => {
+    const source = db.select().from(budgets).where(eq(budgets.month, fromMonth)).all();
+    if (source.length === 0) return 0;
+    db.transaction(() => {
+      for (const b of source) {
+        db.insert(budgets)
+          .values({ categoryId: b.categoryId, month: toMonth, amount: b.amount })
+          .onConflictDoUpdate({ target: [budgets.categoryId, budgets.month], set: { amount: b.amount } })
+          .run();
+      }
+    });
+    return source.length;
   };
 
   const budgetProgress = async (month: string, filter: AnalyticsFilter = {}): Promise<BudgetProgressDTO[]> => {
@@ -445,6 +689,55 @@ export function createBackend(db: DB): ShisoApi {
     return netWorthOverTime(toAnalyticsTxns(rows), seeds);
   };
 
+  // ---- data management -----------------------------------------------------
+
+  const EXPORT_VERSION = 1;
+
+  const exportData = async (): Promise<ExportBundle> => ({
+    version: EXPORT_VERSION,
+    exportedAt: new Date().toISOString(),
+    accounts: db.select().from(accounts).all(),
+    adapters: db.select().from(adapters).all(),
+    categories: db.select().from(categories).all(),
+    importBatches: db.select().from(importBatches).all(),
+    transactions: db.select().from(transactions).all(),
+    rules: db.select().from(rules).all(),
+    budgets: db.select().from(budgets).all(),
+    tags: db.select().from(tags).all(),
+    transactionTags: db.select().from(transactionTags).all(),
+  });
+
+  const importData = async (bundle: ExportBundle): Promise<void> => {
+    if (!bundle || typeof bundle !== 'object') throw new Error('Invalid backup file');
+    if (bundle.version !== EXPORT_VERSION) {
+      throw new Error(`Unsupported backup version: ${bundle.version ?? 'missing'} (expected ${EXPORT_VERSION})`);
+    }
+    // Ids are preserved, so insert parents before children and wipe in reverse.
+    const rows = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+    db.transaction(() => {
+      db.delete(transactionTags).run();
+      db.delete(tags).run();
+      db.delete(budgets).run();
+      db.delete(rules).run();
+      db.delete(transactions).run();
+      db.delete(importBatches).run();
+      db.delete(categories).run();
+      db.delete(adapters).run();
+      db.delete(accounts).run();
+
+      // Row-at-a-time keeps us clear of SQLite's bound-variable limit on big sets.
+      for (const r of rows<typeof accounts.$inferInsert>(bundle.accounts)) db.insert(accounts).values(r).run();
+      for (const r of rows<typeof categories.$inferInsert>(bundle.categories)) db.insert(categories).values(r).run();
+      for (const r of rows<typeof adapters.$inferInsert>(bundle.adapters)) db.insert(adapters).values(r).run();
+      for (const r of rows<typeof importBatches.$inferInsert>(bundle.importBatches)) db.insert(importBatches).values(r).run();
+      for (const r of rows<typeof transactions.$inferInsert>(bundle.transactions)) db.insert(transactions).values(r).run();
+      for (const r of rows<typeof rules.$inferInsert>(bundle.rules)) db.insert(rules).values(r).run();
+      for (const r of rows<typeof budgets.$inferInsert>(bundle.budgets)) db.insert(budgets).values(r).run();
+      for (const r of rows<typeof tags.$inferInsert>(bundle.tags)) db.insert(tags).values(r).run();
+      for (const r of rows<typeof transactionTags.$inferInsert>(bundle.transactionTags)) db.insert(transactionTags).values(r).run();
+    });
+  };
+
   return {
     listAccounts,
     createAccount,
@@ -452,22 +745,40 @@ export function createBackend(db: DB): ShisoApi {
     deleteAccount,
     listAdapters,
     saveAdapter,
+    deleteAdapter,
     listCategories,
+    createCategory,
+    updateCategory,
+    deleteCategory,
     previewImport,
     commitImport,
     undoImport,
+    listImportBatches,
     listTransactions,
     setTransactionCategory,
     setTransactionTransfer,
     resolveReview,
+    reviewCount,
+    listReviewQueue,
+    mergeReview,
     listRules,
     createRule,
+    updateRule,
+    deleteRule,
+    reorderRules,
+    toggleRule,
+    testRule,
     applyRules,
     setBudget,
+    listBudgets,
+    deleteBudget,
+    copyBudgets,
     budgetProgress,
     spendingByCategory,
     cashFlow,
     netWorth,
+    exportData,
+    importData,
   };
 }
 

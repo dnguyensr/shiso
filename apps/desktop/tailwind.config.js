@@ -1,7 +1,9 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   content: ['./src/renderer/index.html', './src/renderer/src/**/*.{ts,tsx}'],
-  darkMode: 'media',
+  // Class-based so an explicit in-app toggle can override the OS setting; the
+  // store stamps `.dark` on <html> (mirroring prefers-color-scheme in 'system').
+  darkMode: 'class',
   theme: {
     extend: {
       colors: {

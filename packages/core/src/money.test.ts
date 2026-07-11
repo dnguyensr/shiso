@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseAmountToMinor, formatMinor } from './money.js';
+import { parseAmountToMinor, formatMinor, formatMoney } from './money.js';
 
 describe('parseAmountToMinor', () => {
   it('parses plain decimals', () => {
@@ -37,5 +37,22 @@ describe('parseAmountToMinor', () => {
     expect(formatMinor(123456)).toBe('1234.56');
     expect(formatMinor(-99)).toBe('-0.99');
     expect(formatMinor(1250, 1)).toBe('1250');
+  });
+});
+
+describe('formatMoney', () => {
+  it('formats two-decimal currencies (USD/EUR)', () => {
+    expect(formatMoney(123456, 'USD', 'en-US')).toBe('$1,234.56');
+    expect(formatMoney(-123456, 'USD', 'en-US')).toBe('-$1,234.56');
+    expect(formatMoney(100000, 'EUR', 'en-US')).toBe('€1,000.00');
+  });
+
+  it('formats zero-decimal currencies without a fractional part (JPY)', () => {
+    // 1250 minor units at 0-decimal scaling = ¥1,250.
+    expect(formatMoney(1250, 'JPY', 'en-US')).toBe('¥1,250');
+  });
+
+  it('falls back to USD formatting for a malformed currency code', () => {
+    expect(formatMoney(1000, 'US', 'en-US')).toBe('$10.00');
   });
 });

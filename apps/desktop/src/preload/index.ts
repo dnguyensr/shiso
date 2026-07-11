@@ -14,8 +14,17 @@ const api = Object.fromEntries(
   ]),
 ) as unknown as ShisoApi;
 
+export interface FileResult {
+  ok: boolean;
+  path?: string;
+  canceled?: boolean;
+  error?: string;
+}
+
 const platform = {
   revealDataFile: () => ipcRenderer.invoke('shiso:reveal-data-file'),
+  backupToFile: (): Promise<FileResult> => ipcRenderer.invoke('shiso:export-data'),
+  restoreFromFile: (): Promise<FileResult> => ipcRenderer.invoke('shiso:import-data'),
 };
 
 contextBridge.exposeInMainWorld('shiso', api);

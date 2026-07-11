@@ -56,9 +56,42 @@ Requires Node.js >= 20 and pnpm.
 ```bash
 pnpm install
 pnpm dev          # launch the desktop app in dev mode
-pnpm test         # run unit tests (core)
+pnpm test         # run unit + backend-integration tests
 pnpm build        # build all packages
+pnpm lint         # eslint
 ```
+
+### Native module: switching between Node and Electron (`better-sqlite3`)
+
+`better-sqlite3` is a native addon, and there is **one** compiled binary that can
+match only **one** runtime ABI at a time:
+
+| Runtime | Uses the binary | ABI (`NODE_MODULE_VERSION`) |
+| --- | --- | --- |
+| **The app** (`pnpm dev`, Playwright E2E) | Electron's bundled Node | Electron 33 → **130** |
+| **Tests / smoke** (`pnpm test`, `pnpm --filter @shiso/desktop smoke`) | your system Node | Node 24 → **137** |
+
+If you see `Error: … was compiled against a different Node.js version using
+NODE_MODULE_VERSION 137 … requires 130` (or the reverse), the binary is built for
+the wrong runtime. Rebuild it for the one you want — both rebuilds **download a
+prebuilt binary** (no C++ toolchain needed):
+
+```bash
+# → to run the app (Electron ABI):
+pnpm --filter @shiso/desktop run rebuild:electron
+
+# → to run tests / smoke (Node ABI):
+pnpm --filter @shiso/desktop run rebuild:node
+```
+
+So a typical loop is: `run rebuild:electron` → `pnpm dev`; then `run rebuild:node`
+→ `pnpm test`; and back again. Note that **`pnpm install` and `pnpm test` leave
+the binary in the Node ABI** (they run the default install script), so rebuild for
+Electron again before launching the app.
+
+> Use `run rebuild:electron` — a bare `pnpm … rebuild` invokes pnpm's *built-in*
+> rebuild command (Node ABI) instead of the script, which is the opposite of what
+> you want when targeting Electron.
 
 ## License
 

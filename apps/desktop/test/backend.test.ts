@@ -114,6 +114,39 @@ describe('import undo', () => {
     await backend.undoImport(result.batchId!);
     expect((await backend.listTransactions({ limit: 1000 })).total).toBe(0);
   });
+
+  it('lists batches per account (most recent first) and undo removes exactly one', async () => {
+    const a = await account('generic');
+    const b = await account('generic');
+    await backend.commitImport({
+      accountId: a.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,ONE,-10.00\n',
+      filename: 'one.csv',
+    });
+    const second = await backend.commitImport({
+      accountId: a.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-02-01,TWO,-20.00\n2024-02-02,THREE,-30.00\n',
+      filename: 'two.csv',
+    });
+    // A batch on the other account must not show up under account A.
+    await backend.commitImport({
+      accountId: b.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-03-01,OTHER,-5.00\n',
+      filename: 'other.csv',
+    });
+
+    const batches = await backend.listImportBatches(a.id);
+    expect(batches.map((x) => x.filename)).toEqual(['two.csv', 'one.csv']); // newest first
+    expect(batches[0]).toMatchObject({ accountId: a.id, rowCount: 2, adapterId: 'generic' });
+
+    // Undo the second batch: only its two rows (and its batch record) disappear.
+    await backend.undoImport(second.batchId!);
+    expect((await backend.listImportBatches(a.id)).map((x) => x.filename)).toEqual(['one.csv']);
+    expect((await backend.listTransactions({ accountIds: [a.id], limit: 100 })).total).toBe(1);
+  });
 });
 
 describe('rules', () => {
@@ -147,6 +180,446 @@ describe('rules', () => {
   });
 });
 
+describe('budgets', () => {
+  async function groceriesId() {
+    return (await backend.listCategories()).find((c) => c.name === 'Groceries')!.id;
+  }
+
+  it('set / list / delete round-trip', async () => {
+    const cat = await groceriesId();
+    expect(await backend.listBudgets('2024-02')).toHaveLength(0);
+
+    await backend.setBudget(cat, '2024-02', 50000);
+    const listed = await backend.listBudgets('2024-02');
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ categoryId: cat, amount: 50000, categoryName: 'Groceries' });
+
+    // setBudget on the same (category, month) updates rather than duplicating.
+    await backend.setBudget(cat, '2024-02', 60000);
+    const after = await backend.listBudgets('2024-02');
+    expect(after).toHaveLength(1);
+    expect(after[0]!.amount).toBe(60000);
+
+    await backend.deleteBudget(cat, '2024-02');
+    expect(await backend.listBudgets('2024-02')).toHaveLength(0);
+  });
+
+  it('copyBudgets clones targets into a new month and upserts collisions', async () => {
+    const cats = await backend.listCategories();
+    const groceries = cats.find((c) => c.name === 'Groceries')!.id;
+    const gas = cats.find((c) => c.name === 'Gas & Fuel')!.id;
+    await backend.setBudget(groceries, '2024-01', 40000);
+    await backend.setBudget(gas, '2024-01', 15000);
+    // Pre-existing target in the destination month should be overwritten by the copy.
+    await backend.setBudget(groceries, '2024-02', 99999);
+
+    const copied = await backend.copyBudgets('2024-01', '2024-02');
+    expect(copied).toBe(2);
+    const feb = await backend.listBudgets('2024-02');
+    expect(feb).toHaveLength(2);
+    expect(feb.find((b) => b.categoryId === groceries)!.amount).toBe(40000);
+    expect(feb.find((b) => b.categoryId === gas)!.amount).toBe(15000);
+
+    // Copying from an empty month is a no-op.
+    expect(await backend.copyBudgets('2023-12', '2024-03')).toBe(0);
+  });
+
+  it('progress counts only the target month, not adjacent months', async () => {
+    const acct = await account('generic');
+    const cat = await groceriesId();
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText:
+        'Date,Description,Amount\n2024-01-31,SAFEWAY,-30.00\n2024-02-05,SAFEWAY,-45.00\n2024-03-01,SAFEWAY,-70.00\n',
+      filename: 'g.csv',
+    });
+    await backend.createRule({ matcher: { descriptionContains: 'safeway' }, categoryId: cat });
+    await backend.applyRules();
+    await backend.setBudget(cat, '2024-02', 10000);
+
+    const progress = await backend.budgetProgress('2024-02');
+    const row = progress.find((p) => p.categoryId === cat)!;
+    // Only the Feb 5 ($45) row counts — Jan 31 and Mar 1 are excluded.
+    expect(row.actual).toBe(4500);
+    expect(row.budget).toBe(10000);
+    expect(row.remaining).toBe(5500);
+    expect(row.over).toBe(false);
+  });
+});
+
+describe('data export / import', () => {
+  it('round-trips the whole dataset (export -> mutate -> import restores identically)', async () => {
+    const acct = await backend.createAccount({ name: 'Chk', adapterId: 'generic', type: 'checking', startingBalance: 1000 });
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,SAFEWAY,-40.00\n2024-01-02,PAYCHECK,1500.00\n',
+      filename: 'x.csv',
+    });
+    const groceries = (await backend.listCategories()).find((c) => c.name === 'Groceries')!;
+    await backend.createRule({ matcher: { descriptionContains: 'safeway' }, categoryId: groceries.id });
+    await backend.applyRules();
+    await backend.setBudget(groceries.id, '2024-01', 20000);
+
+    const bundle = await backend.exportData();
+    const accountsBefore = await backend.listAccounts();
+    const txnsBefore = (await backend.listTransactions({ limit: 100 })).rows;
+    const rulesBefore = await backend.listRules();
+    const budgetsBefore = await backend.listBudgets('2024-01');
+
+    // Destroy some state (cascades transactions + import batches away).
+    await backend.deleteAccount(acct.id);
+    expect((await backend.listTransactions({ limit: 100 })).total).toBe(0);
+
+    // Restore from the bundle.
+    await backend.importData(bundle);
+    expect(await backend.listAccounts()).toEqual(accountsBefore);
+    expect((await backend.listTransactions({ limit: 100 })).rows).toEqual(txnsBefore);
+    expect(await backend.listRules()).toEqual(rulesBefore);
+    expect(await backend.listBudgets('2024-01')).toEqual(budgetsBefore);
+
+    // A re-export equals the original (ignoring the timestamp) — a true round-trip.
+    const after = await backend.exportData();
+    expect(after.accounts).toEqual(bundle.accounts);
+    expect(after.categories).toEqual(bundle.categories);
+    expect(after.transactions).toEqual(bundle.transactions);
+    expect(after.rules).toEqual(bundle.rules);
+    expect(after.budgets).toEqual(bundle.budgets);
+  });
+
+  it('rejects a bundle with an unsupported version', async () => {
+    await expect(backend.importData({ version: 99 } as unknown as Parameters<typeof backend.importData>[0])).rejects.toThrow(
+      /version/i,
+    );
+  });
+});
+
+describe('accounts', () => {
+  it('edits an account with a partial patch, leaving other fields intact', async () => {
+    const acct = await backend.createAccount({
+      name: 'Old',
+      institution: 'Chase',
+      type: 'checking',
+      adapterId: 'generic',
+      startingBalance: 1000,
+    });
+
+    const updated = await backend.updateAccount(acct.id, {
+      name: 'New Name',
+      type: 'savings',
+      startingBalance: 250000,
+      startingBalanceDate: '2024-01-01',
+    });
+    expect(updated).toMatchObject({
+      id: acct.id,
+      name: 'New Name',
+      type: 'savings',
+      startingBalance: 250000,
+      startingBalanceDate: '2024-01-01',
+      institution: 'Chase', // untouched
+      adapterId: 'generic', // untouched
+    });
+
+    // The change is persisted, not just returned.
+    const listed = (await backend.listAccounts()).find((a) => a.id === acct.id)!;
+    expect(listed.name).toBe('New Name');
+    expect(listed.startingBalance).toBe(250000);
+  });
+});
+
+describe('review queue', () => {
+  // Import a base row, then a same date+amount row with a different description,
+  // which the deduper flags for review.
+  async function seedReview() {
+    const acct = await account('generic');
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,STORE A,-10.00\n',
+      filename: 'a.csv',
+    });
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,STORE B,-10.00\n',
+      filename: 'b.csv',
+    });
+    return acct;
+  }
+
+  it('pairs each flagged row with the existing row it resembles', async () => {
+    await seedReview();
+    expect(await backend.reviewCount()).toBe(1);
+    const queue = await backend.listReviewQueue();
+    expect(queue).toHaveLength(1);
+    expect(queue[0]!.transaction.description).toBe('STORE B');
+    expect(queue[0]!.matches).toHaveLength(1);
+    expect(queue[0]!.matches[0]!.description).toBe('STORE A');
+  });
+
+  it('keep clears the flag; count reflects the change', async () => {
+    await seedReview();
+    const item = (await backend.listReviewQueue())[0]!;
+    await backend.resolveReview(item.transaction.id, true);
+    expect(await backend.reviewCount()).toBe(0);
+    expect(await backend.listReviewQueue()).toHaveLength(0);
+    // The row is still present, just no longer flagged.
+    expect((await backend.listTransactions({ limit: 10 })).total).toBe(2);
+  });
+
+  it('discard deletes the flagged row', async () => {
+    await seedReview();
+    const item = (await backend.listReviewQueue())[0]!;
+    await backend.resolveReview(item.transaction.id, false);
+    expect(await backend.reviewCount()).toBe(0);
+    expect((await backend.listTransactions({ limit: 10 })).total).toBe(1);
+    expect((await backend.listTransactions({ limit: 10 })).rows[0]!.description).toBe('STORE A');
+  });
+
+  it('merge enriches the kept row and removes the duplicate', async () => {
+    await seedReview();
+    const item = (await backend.listReviewQueue())[0]!;
+    const target = item.matches[0]!;
+    // Give the flagged row a category the target lacks, to prove it carries over.
+    const groceries = (await backend.listCategories()).find((c) => c.name === 'Groceries')!;
+    await backend.setTransactionCategory(item.transaction.id, groceries.id);
+
+    await backend.mergeReview(item.transaction.id, target.id);
+    expect(await backend.reviewCount()).toBe(0);
+    const rows = (await backend.listTransactions({ limit: 10 })).rows;
+    expect(rows).toHaveLength(1); // the duplicate is gone
+    const kept = rows[0]!;
+    expect(kept.id).toBe(target.id);
+    expect(kept.categoryId).toBe(groceries.id); // carried over
+    expect(kept.notes).toContain('alt: STORE B'); // alternate description noted
+  });
+});
+
+describe('adapters', () => {
+  const userAdapter = (id: string) => ({
+    id,
+    name: 'My Bank',
+    builtin: false,
+    config: {
+      columns: { date: 'Date', description: 'Description' },
+      amount: { kind: 'signed', column: 'Amount' },
+      dateFormat: 'YYYY-MM-DD',
+    },
+  });
+
+  it('save -> list -> import round-trip for a user adapter', async () => {
+    const saved = await backend.saveAdapter(userAdapter('my-bank'));
+    expect(saved.builtin).toBe(false);
+    expect((await backend.listAdapters()).some((a) => a.id === 'my-bank')).toBe(true);
+
+    const acct = await backend.createAccount({ name: 'chk', adapterId: 'my-bank', type: 'checking' });
+    const res = await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'my-bank',
+      csvText: 'Date,Description,Amount\n2024-01-01,COFFEE,-4.50\n',
+      filename: 'x.csv',
+    });
+    expect(res.inserted).toBe(1);
+  });
+
+  it('rejects an invalid config', async () => {
+    await expect(
+      backend.saveAdapter({ id: 'broken', name: 'Broken', builtin: false, config: { columns: {} } }),
+    ).rejects.toThrow();
+    expect((await backend.listAdapters()).some((a) => a.id === 'broken')).toBe(false);
+  });
+
+  it('refuses to overwrite or delete a built-in', async () => {
+    const builtin = (await backend.listAdapters()).find((a) => a.builtin)!;
+    await expect(backend.saveAdapter({ ...builtin, builtin: false })).rejects.toThrow(/built-in/i);
+    await expect(backend.deleteAdapter(builtin.id)).rejects.toThrow(/built-in/i);
+    // Still present and still marked builtin.
+    expect((await backend.listAdapters()).find((a) => a.id === builtin.id)!.builtin).toBe(true);
+  });
+
+  it('deletes a user adapter', async () => {
+    await backend.saveAdapter(userAdapter('temp'));
+    await backend.deleteAdapter('temp');
+    expect((await backend.listAdapters()).some((a) => a.id === 'temp')).toBe(false);
+    // Deleting a non-existent id is a no-op.
+    await expect(backend.deleteAdapter('temp')).resolves.toBeUndefined();
+  });
+});
+
+describe('rules management', () => {
+  // Two transactions; "SAFEWAY GAS" matches both a 'safeway' and a 'gas' rule.
+  async function seed() {
+    const acct = await account('generic');
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,SUPER SAFEWAY STORE,-40.00\n2024-01-02,SAFEWAY GAS,-30.00\n',
+      filename: 'g.csv',
+    });
+    const cats = await backend.listCategories();
+    return {
+      acct,
+      groceries: cats.find((c) => c.name === 'Groceries')!.id,
+      gas: cats.find((c) => c.name === 'Gas & Fuel')!.id,
+    };
+  }
+
+  const gasTxn = async () => (await backend.listTransactions({ search: 'safeway gas', limit: 10 })).rows[0]!;
+
+  it('reorder changes which rule wins the overlap', async () => {
+    const { groceries, gas } = await seed();
+    const grocRule = await backend.createRule({ matcher: { descriptionContains: 'safeway' }, categoryId: groceries });
+    const gasRule = await backend.createRule({ matcher: { descriptionContains: 'gas' }, categoryId: gas });
+
+    // Created in order -> grocery rule has the lower priority, so it wins.
+    await backend.applyRules();
+    expect((await gasTxn()).categoryId).toBe(groceries);
+
+    // Put the gas rule first, reset the row, re-apply: now gas wins.
+    await backend.reorderRules([gasRule.id, grocRule.id]);
+    await backend.setTransactionCategory((await gasTxn()).id, null);
+    await backend.applyRules();
+    expect((await gasTxn()).categoryId).toBe(gas);
+  });
+
+  it('toggle disables a rule so it stops categorizing', async () => {
+    const { groceries } = await seed();
+    const rule = await backend.createRule({ matcher: { descriptionContains: 'safeway' }, categoryId: groceries });
+    await backend.toggleRule(rule.id, false);
+    expect(await backend.applyRules()).toBe(0);
+    expect((await backend.listRules())[0]!.enabled).toBe(false);
+
+    await backend.toggleRule(rule.id, true);
+    expect(await backend.applyRules()).toBe(2); // both safeway rows now categorized
+  });
+
+  it('update changes matcher + category; delete removes the rule', async () => {
+    const { groceries, gas } = await seed();
+    const rule = await backend.createRule({ matcher: { descriptionContains: 'safeway' }, categoryId: groceries });
+
+    // Narrow the matcher to only the gas row and point it at Gas & Fuel.
+    await backend.updateRule(rule.id, { matcher: { descriptionContains: 'safeway gas' }, categoryId: gas });
+    await backend.applyRules();
+    expect((await gasTxn()).categoryId).toBe(gas);
+    // The grocery-only row went untouched by the narrowed rule.
+    const store = (await backend.listTransactions({ search: 'super safeway', limit: 10 })).rows[0]!;
+    expect(store.categoryId).toBeNull();
+
+    await backend.deleteRule(rule.id);
+    expect(await backend.listRules()).toHaveLength(0);
+  });
+
+  it('update rejects an empty matcher', async () => {
+    const { groceries } = await seed();
+    const rule = await backend.createRule({ matcher: { descriptionContains: 'safeway' }, categoryId: groceries });
+    await expect(backend.updateRule(rule.id, { matcher: {} })).rejects.toThrow();
+  });
+
+  it('testRule counts matching transactions without mutating anything', async () => {
+    await seed();
+    expect(await backend.testRule({ descriptionContains: 'safeway' })).toBe(2);
+    expect(await backend.testRule({ descriptionContains: 'gas' })).toBe(1);
+    expect(await backend.testRule({ amountMin: -3500 })).toBe(1); // only the -30.00 row is >= -35.00
+    // A dry run categorizes nothing.
+    expect((await backend.listTransactions({ categoryId: null, limit: 10 })).total).toBe(2);
+  });
+});
+
+describe('categories', () => {
+  const byName = async (name: string) => (await backend.listCategories()).find((c) => c.name === name)!;
+
+  it('create / rename / re-kind / reparent round-trip', async () => {
+    const food = await byName('Food & Dining');
+    const created = await backend.createCategory({ name: 'Pet Care', kind: 'expense' });
+    expect(created).toMatchObject({ name: 'Pet Care', kind: 'expense', parentId: null });
+
+    // Rename + change kind, then nest under an existing parent.
+    await backend.updateCategory(created.id, { name: 'Pets', kind: 'income' });
+    await backend.updateCategory(created.id, { parentId: food.id });
+    const after = await byName('Pets');
+    expect(after).toMatchObject({ name: 'Pets', kind: 'income', parentId: food.id });
+
+    // Detach back to the root.
+    await backend.updateCategory(created.id, { parentId: null });
+    expect((await byName('Pets')).parentId).toBeNull();
+  });
+
+  it('rejects a reparent that would create a cycle', async () => {
+    const food = await byName('Food & Dining');
+    const groceries = await byName('Groceries'); // child of Food & Dining
+    await expect(backend.updateCategory(food.id, { parentId: groceries.id })).rejects.toThrow(/cycle/i);
+    // The tree is unchanged after the rejected update.
+    expect((await byName('Food & Dining')).parentId).toBeNull();
+  });
+
+  it('rejects an unknown parent', async () => {
+    const groceries = await byName('Groceries');
+    await expect(backend.updateCategory(groceries.id, { parentId: 999999 })).rejects.toThrow(/parent/i);
+  });
+
+  it('blocks an exact duplicate but allows the same name under a different parent', async () => {
+    const food = await byName('Food & Dining');
+    // "Groceries" already exists under Food & Dining -> exact duplicate, blocked.
+    await expect(backend.createCategory({ name: 'groceries', parentId: food.id })).rejects.toThrow(/already exists/i);
+    // Same name at the root is only "similar" -> allowed.
+    const rootGroceries = await backend.createCategory({ name: 'Groceries', parentId: null });
+    expect(rootGroceries).toMatchObject({ name: 'Groceries', parentId: null });
+  });
+
+  it('blocks a rename that collides with a sibling', async () => {
+    const restaurants = await byName('Restaurants'); // sibling of Groceries under Food & Dining
+    await expect(backend.updateCategory(restaurants.id, { name: 'Groceries' })).rejects.toThrow(/already exists/i);
+    // Renaming to its own name is fine (self is ignored).
+    await expect(backend.updateCategory(restaurants.id, { name: 'Restaurants' })).resolves.toMatchObject({
+      name: 'Restaurants',
+    });
+  });
+
+  it('delete reassigns transactions to the parent, then to Uncategorized at the root', async () => {
+    const acct = await account('generic');
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,SAFEWAY,-40.00\n',
+      filename: 'g.csv',
+    });
+    const food = await byName('Food & Dining');
+    const groceries = await byName('Groceries');
+    const txn = (await backend.listTransactions({ limit: 10 })).rows[0]!;
+    await backend.setTransactionCategory(txn.id, groceries.id);
+
+    // Deleting a child moves its transactions up to the parent.
+    await backend.deleteCategory(groceries.id);
+    expect((await backend.listTransactions({ limit: 10 })).rows[0]!.categoryId).toBe(food.id);
+
+    // Deleting a root sends its transactions to Uncategorized (null).
+    await backend.deleteCategory(food.id);
+    expect((await backend.listTransactions({ limit: 10 })).rows[0]!.categoryId).toBeNull();
+  });
+
+  it('delete promotes children to the deleted category\'s parent', async () => {
+    const food = await byName('Food & Dining'); // root, has Groceries/Restaurants/Coffee Shops
+    await backend.deleteCategory(food.id);
+    // Former children become top-level rather than dangling under a missing id.
+    const restaurants = await byName('Restaurants');
+    expect(restaurants.parentId).toBeNull();
+    expect((await backend.listCategories()).some((c) => c.name === 'Food & Dining')).toBe(false);
+  });
+
+  it('delete cascades budgets and rules that referenced the category', async () => {
+    const groceries = await byName('Groceries');
+    await backend.setBudget(groceries.id, '2024-02', 50000);
+    await backend.createRule({ matcher: { descriptionContains: 'safeway' }, categoryId: groceries.id });
+    expect(await backend.listBudgets('2024-02')).toHaveLength(1);
+    expect(await backend.listRules()).toHaveLength(1);
+
+    await backend.deleteCategory(groceries.id);
+    expect(await backend.listBudgets('2024-02')).toHaveLength(0);
+    expect(await backend.listRules()).toHaveLength(0);
+  });
+});
+
 describe('analytics', () => {
   it('computes spending, cash flow, and net worth from imported data', async () => {
     const acct = await backend.createAccount({ name: 'chk', adapterId: 'chase-credit', type: 'checking', startingBalance: 0 });
@@ -170,6 +643,93 @@ describe('analytics', () => {
     const networth = await backend.netWorth({});
     const last = networth[networth.length - 1]!;
     expect(last.total).toBe(320000 - 8420 - 4510 - 5175 - 150000 + 320000 - 7340);
+  });
+
+  it('filters spending and cash flow by date range and account subset', async () => {
+    const a = await backend.createAccount({ name: 'A', adapterId: 'generic', type: 'checking' });
+    const b = await backend.createAccount({ name: 'B', adapterId: 'generic', type: 'checking' });
+    await backend.commitImport({
+      accountId: a.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-15,GROCERY,-40.00\n2024-02-10,GROCERY,-25.00\n',
+      filename: 'a.csv',
+    });
+    await backend.commitImport({
+      accountId: b.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-20,GAS,-30.00\n',
+      filename: 'b.csv',
+    });
+
+    // Whole dataset: 40 + 25 + 30 = 95.00 of spending.
+    const all = await backend.spendingByCategory({});
+    expect(all.reduce((s, r) => s + r.total, 0)).toBe(9500);
+
+    // Date range excludes the January rows -> only the $25 Feb grocery.
+    const feb = await backend.spendingByCategory({ from: '2024-02-01' });
+    expect(feb.reduce((s, r) => s + r.total, 0)).toBe(2500);
+
+    // Account subset: only account A -> 40 + 25 = 65.00.
+    const onlyA = await backend.spendingByCategory({ accountIds: [a.id] });
+    expect(onlyA.reduce((s, r) => s + r.total, 0)).toBe(6500);
+
+    // Combined date + account: account A in Feb -> 25.00.
+    const aFeb = await backend.spendingByCategory({ accountIds: [a.id], from: '2024-02-01' });
+    expect(aFeb.reduce((s, r) => s + r.total, 0)).toBe(2500);
+
+    // Cash flow honors the account subset too (account B: one $30 January expense).
+    const cfB = await backend.cashFlow({ accountIds: [b.id] });
+    expect(cfB).toHaveLength(1);
+    expect(cfB[0]!.month).toBe('2024-01');
+    expect(cfB[0]!.expense).toBe(3000);
+  });
+
+  it('listTransactions distinguishes uncategorized from a specific category', async () => {
+    const acct = await account('generic');
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,SAFEWAY,-40.00\n2024-01-02,MYSTERY,-10.00\n',
+      filename: 'g.csv',
+    });
+    const groceries = (await backend.listCategories()).find((c) => c.name === 'Groceries')!;
+    await backend.createRule({ matcher: { descriptionContains: 'safeway' }, categoryId: groceries.id });
+    await backend.applyRules();
+
+    // Undefined -> everything; null -> only the still-uncategorized row; id -> that category.
+    expect((await backend.listTransactions({ limit: 10 })).total).toBe(2);
+    const uncat = await backend.listTransactions({ categoryId: null, limit: 10 });
+    expect(uncat.rows).toHaveLength(1);
+    expect(uncat.rows[0]!.description).toBe('MYSTERY');
+    const cat = await backend.listTransactions({ categoryId: groceries.id, limit: 10 });
+    expect(cat.rows).toHaveLength(1);
+    expect(cat.rows[0]!.description).toBe('SAFEWAY');
+  });
+
+  it('nets a refund against spending in the same expense category (can go negative)', async () => {
+    const acct = await account('generic');
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,STORE PURCHASE,-50.00\n2024-01-10,STORE REFUND,80.00\n',
+      filename: 'r.csv',
+    });
+    const shopping = (await backend.listCategories()).find((c) => c.name === 'Shopping')!;
+    await backend.createRule({ matcher: { descriptionContains: 'store' }, categoryId: shopping.id });
+    await backend.applyRules();
+
+    // 50 spent - 80 refunded = -30 net spend.
+    const spending = await backend.spendingByCategory({});
+    expect(spending.find((s) => s.categoryId === shopping.id)!.total).toBe(-3000);
+
+    // Budget "actual" reflects the net; over-refunded is under budget.
+    await backend.setBudget(shopping.id, '2024-01', 10000);
+    const progress = await backend.budgetProgress('2024-01');
+    expect(progress.find((p) => p.categoryId === shopping.id)!.actual).toBe(-3000);
+
+    // The refund reduces expense in cash flow rather than inflating income.
+    const cashflow = await backend.cashFlow({});
+    expect(cashflow[0]!).toMatchObject({ month: '2024-01', income: 0, expense: -3000 });
   });
 
   it('excludes transfers from spending and cash flow', async () => {

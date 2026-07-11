@@ -1,9 +1,14 @@
+import type { CategoryKind } from '../types.js';
+
 /**
  * Dashboard analytics. All functions are pure and operate on a minimal
  * transaction shape, so they are unit-tested without a database and reused by
  * every dashboard (spending, cash flow, net worth, budgets). Amounts are in
- * minor units; spending is negative, income positive. Transfers between the
- * user's own accounts are excluded from income/expense views.
+ * minor units, signed. Income/expense is decided by the transaction's *category
+ * kind* (falling back to the amount sign when uncategorized), so a refund posted
+ * into an expense category nets *down* that category's spending rather than
+ * showing up as income — a category's net spend can therefore go negative.
+ * Transfers between the user's own accounts are excluded from income/expense.
  */
 
 export interface AnalyticsTxn {
@@ -12,6 +17,22 @@ export interface AnalyticsTxn {
   accountId: number;
   categoryId: number | null;
   isTransfer: boolean;
+  /** The category's kind. Drives income-vs-expense classification; when absent
+   * (uncategorized) the amount sign is used instead. */
+  kind?: CategoryKind | null;
+}
+
+/**
+ * Which cash-flow bucket a transaction contributes to. An expense-kind category
+ * always contributes to `expense` (a positive refund therefore *reduces* it);
+ * an income-kind category to `income`; a transfer-kind category is skipped.
+ * Uncategorized rows fall back to the amount sign.
+ */
+function bucketFor(kind: CategoryKind | null | undefined, amount: number): 'income' | 'expense' | 'skip' {
+  if (kind === 'transfer') return 'skip';
+  if (kind === 'expense') return 'expense';
+  if (kind === 'income') return 'income';
+  return amount < 0 ? 'expense' : 'income';
 }
 
 export interface DateRange {
@@ -48,7 +69,13 @@ export interface CategoryTotal {
   total: number; // positive minor units of spending
 }
 
-/** Total spending per category (expenses only) over the filtered set, descending. */
+/**
+ * Net spending per category over the filtered set, descending. Every transaction
+ * in an expense-kind category counts (a refund nets the total *down*, possibly
+ * below zero); uncategorized rows count only their negative (spending) side.
+ * Income/transfer categories are excluded. Categories that net to exactly zero
+ * are dropped so charts don't show empty slices.
+ */
 export function spendingByCategory(
   txns: readonly AnalyticsTxn[],
   opts: { range?: DateRange; accountIds?: ReadonlySet<number> } = {},
@@ -56,12 +83,12 @@ export function spendingByCategory(
   const filtered = filterTxns(txns, opts);
   const totals = new Map<number | null, number>();
   for (const t of filtered) {
-    if (t.amount >= 0) continue; // spending only
-    const key = t.categoryId;
-    totals.set(key, (totals.get(key) ?? 0) + -t.amount);
+    if (bucketFor(t.kind, t.amount) !== 'expense') continue;
+    totals.set(t.categoryId, (totals.get(t.categoryId) ?? 0) + -t.amount);
   }
   return [...totals.entries()]
     .map(([categoryId, total]) => ({ categoryId, total }))
+    .filter((c) => c.total !== 0)
     .sort((a, b) => b.total - a.total);
 }
 
@@ -80,9 +107,14 @@ export function cashFlowByMonth(
   const filtered = filterTxns(txns, opts);
   const byMonth = new Map<string, { income: number; expense: number }>();
   for (const t of filtered) {
+    const bucket = bucketFor(t.kind, t.amount);
+    if (bucket === 'skip') continue;
     const m = monthOf(t.postedDate);
     const acc = byMonth.get(m) ?? { income: 0, expense: 0 };
-    if (t.amount >= 0) acc.income += t.amount;
+    // Refunds in an expense category reduce expense; reversals in an income
+    // category reduce income — so each side can dip negative, but net still
+    // equals the signed sum.
+    if (bucket === 'income') acc.income += t.amount;
     else acc.expense += -t.amount;
     byMonth.set(m, acc);
   }

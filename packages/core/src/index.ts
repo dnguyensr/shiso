@@ -1,7 +1,15 @@
 // Money
-export { parseAmountToMinor, formatMinor, type Minor, type ParseAmountOptions } from './money.js';
+export { parseAmountToMinor, formatMinor, formatMoney, type Minor, type ParseAmountOptions } from './money.js';
 // Dates
 export { parseDate } from './dates.js';
+export {
+  resolveDateRange,
+  monthBounds,
+  currentMonth,
+  shiftMonth,
+  DATE_RANGE_PRESETS,
+  type DateRangePreset,
+} from './dateRange.js';
 // Hashing / normalization
 export { fnv1a64, normalizeDescription, contentHash } from './hash.js';
 // Domain types
@@ -17,6 +25,12 @@ export {
   type InstitutionAdapter,
 } from './adapters/types.js';
 export { BUILTIN_ADAPTERS } from './adapters/builtin.js';
+export {
+  sampleCsv,
+  inferAdapter,
+  type CsvSample,
+  type InferResult,
+} from './adapters/infer.js';
 // Importer
 export { parseCsv } from './importer/parseCsv.js';
 // Dedup
@@ -55,3 +69,16 @@ export {
 } from './analytics/analytics.js';
 // Categories
 export { DEFAULT_CATEGORIES, type SeedCategory } from './categories.js';
+export {
+  wouldCreateCycle,
+  orderCategoryTree,
+  type CategoryNode,
+  type CategoryTreeItem,
+} from './categoryTree.js';
+export {
+  findCategoryConflict,
+  editDistance,
+  type NamedCategory,
+  type CategoryConflict,
+  type CategoryConflictType,
+} from './categoryConflicts.js';

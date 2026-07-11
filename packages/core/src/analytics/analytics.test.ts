@@ -37,6 +37,38 @@ describe('cashFlowByMonth', () => {
   });
 });
 
+describe('kind-aware netting of refunds', () => {
+  // A purchase and a larger refund, both in the same expense-kind category.
+  const refunded: AnalyticsTxn[] = [
+    { postedDate: '2024-01-05', amount: -5000, accountId: 1, categoryId: 20, isTransfer: false, kind: 'expense' },
+    { postedDate: '2024-01-18', amount: 8000, accountId: 1, categoryId: 20, isTransfer: false, kind: 'expense' },
+  ];
+
+  it('nets the refund against category spending and allows it to go negative', () => {
+    // 5000 spent - 8000 refunded = -3000 net spend.
+    expect(spendingByCategory(refunded)).toEqual([{ categoryId: 20, total: -3000 }]);
+  });
+
+  it('a refund reduces expense in cash flow rather than showing up as income', () => {
+    expect(cashFlowByMonth(refunded)).toEqual([{ month: '2024-01', income: 0, expense: -3000, net: 3000 }]);
+  });
+
+  it('budget actual reflects the net (over-refunded shows as under budget)', () => {
+    const [row] = budgetProgress(refunded, [{ categoryId: 20, amount: 10000 }], '2024-01');
+    expect(row).toEqual({ categoryId: 20, budget: 10000, actual: -3000, remaining: 13000, over: false });
+  });
+
+  it('a reversal in an income category reduces income, not expense', () => {
+    const income: AnalyticsTxn[] = [
+      { postedDate: '2024-03-01', amount: 200000, accountId: 1, categoryId: 1, isTransfer: false, kind: 'income' },
+      { postedDate: '2024-03-15', amount: -50000, accountId: 1, categoryId: 1, isTransfer: false, kind: 'income' },
+    ];
+    expect(cashFlowByMonth(income)).toEqual([{ month: '2024-03', income: 150000, expense: 0, net: 150000 }]);
+    // Income categories never appear in the spending breakdown.
+    expect(spendingByCategory(income)).toEqual([]);
+  });
+});
+
 describe('netWorthOverTime', () => {
   it('tracks running balances per account including transfers', () => {
     const points = netWorthOverTime(txns, [

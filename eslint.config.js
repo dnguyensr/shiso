@@ -21,4 +21,11 @@ export default tseslint.config(
       globals: { module: 'writable', require: 'readonly', __dirname: 'readonly', process: 'readonly' },
     },
   },
+  {
+    // Node-run tooling scripts (native-rebuild helpers, etc.).
+    files: ['**/scripts/**/*.{js,mjs}'],
+    languageOptions: {
+      globals: { console: 'readonly', process: 'readonly' },
+    },
+  },
 );

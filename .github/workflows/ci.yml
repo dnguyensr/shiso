@@ -38,5 +38,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # Rebuild better-sqlite3 against Electron's ABI so the app can open the DB.
-      - run: pnpm --filter @shiso/desktop rebuild
+      # NB: `run rebuild:electron` (the script) — a bare `rebuild` would hit pnpm's
+      # built-in rebuild and target the Node ABI instead, which Electron can't load.
+      - run: pnpm --filter @shiso/desktop run rebuild:electron
       - run: xvfb-run --auto-servernum pnpm --filter @shiso/desktop test:e2e

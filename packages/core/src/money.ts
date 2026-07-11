@@ -92,3 +92,21 @@ export function formatMinor(value: Minor, minorUnitsPerMajor = 100): string {
   const minor = abs % minorUnitsPerMajor;
   return `${sign}${major}.${String(minor).padStart(decimals, '0')}`;
 }
+
+/**
+ * Format integer minor units as a localized currency string. The minor-units
+ * exponent is taken from the currency itself (USD/EUR → 2, JPY → 0, BHD → 3),
+ * which matches how amounts are scaled on import, so a JPY account renders "¥1,000"
+ * and a USD one "$1,234.56". Unknown/malformed currency codes fall back to USD
+ * formatting rather than throwing.
+ */
+export function formatMoney(value: Minor, currency = 'USD', locale?: string): string {
+  let fmt: Intl.NumberFormat;
+  try {
+    fmt = new Intl.NumberFormat(locale, { style: 'currency', currency });
+  } catch {
+    fmt = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' });
+  }
+  const decimals = fmt.resolvedOptions().maximumFractionDigits ?? 2;
+  return fmt.format(value / 10 ** decimals);
+}

@@ -5,7 +5,16 @@
       "PowerShell(pnpm --version)",
       "WebSearch",
       "Bash(curl -s \"https://raw.githubusercontent.com/simonmichael/hledger/master/examples/csv/wellsfargo-checking.csv.rules\")",
-      "Bash(curl -s \"https://raw.githubusercontent.com/simonmichael/hledgersnapshot/master/examples/csv/wellsfargo-checking.csv.rules\")"
+      "Bash(curl -s \"https://raw.githubusercontent.com/simonmichael/hledgersnapshot/master/examples/csv/wellsfargo-checking.csv.rules\")",
+      "PowerShell($env:Path = \"$env:ProgramFiles\\\\nodejs;$env:APPDATA\\\\npm;$env:Path\"; pnpm lint 2>&1 | Select-Object -Last 20)",
+      "Bash(pnpm --filter @shiso/desktop test)",
+      "Bash(pnpm lint *)",
+      "Bash(pnpm build *)",
+      "Bash(pnpm test *)",
+      "Bash(node -e \"const p=require\\('./apps/desktop/package.json'\\); console.log\\('scripts:',JSON.stringify\\(p.scripts,null,2\\)\\); console.log\\('devDeps:',JSON.stringify\\(p.devDependencies,null,2\\)\\); console.log\\('deps:',JSON.stringify\\(p.dependencies,null,2\\)\\);\")",
+      "Bash(pnpm --filter @shiso/desktop run rebuild:electron)",
+      "Bash(pnpm --filter @shiso/desktop run rebuild:node)",
+      "Bash(pnpm rebuild better-sqlite3)"
     ]
   }
 }

@@ -1,20 +1,47 @@
-import { useState } from 'react';
 import Dashboard from './views/Dashboard';
 import Accounts from './views/Accounts';
 import ImportWizard from './views/ImportWizard';
 import Transactions from './views/Transactions';
-
-type View = 'dashboard' | 'transactions' | 'accounts' | 'import';
+import Budgets from './views/Budgets';
+import Categories from './views/Categories';
+import Rules from './views/Rules';
+import Review from './views/Review';
+import AdapterEditor from './views/AdapterEditor';
+import Settings from './views/Settings';
+import { useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from './api';
+import { useAppStore, type View } from './store';
 
 const NAV: { id: View; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '📊' },
   { id: 'transactions', label: 'Transactions', icon: '📃' },
+  { id: 'budgets', label: 'Budgets', icon: '🎯' },
+  { id: 'categories', label: 'Categories', icon: '🏷️' },
+  { id: 'rules', label: 'Rules', icon: '⚡' },
+  { id: 'review', label: 'Review', icon: '🔍' },
   { id: 'accounts', label: 'Accounts', icon: '🏦' },
+  { id: 'adapters', label: 'Adapters', icon: '🧩' },
   { id: 'import', label: 'Import CSV', icon: '⬆️' },
+  { id: 'settings', label: 'Settings', icon: '⚙️' },
 ];
 
 export default function App() {
-  const [view, setView] = useState<View>('dashboard');
+  const view = useAppStore((s) => s.view);
+  const setView = useAppStore((s) => s.setView);
+  const themePref = useAppStore((s) => s.theme);
+  const applyTheme = useAppStore((s) => s.applyTheme);
+  const reviewCount = useQuery({ queryKey: ['reviewCount'], queryFn: () => api.reviewCount() });
+
+  // Apply the theme on mount and whenever the preference changes; while on
+  // 'system', also follow live OS theme changes.
+  useEffect(() => {
+    applyTheme();
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = () => applyTheme();
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, [applyTheme, themePref]);
 
   return (
     <div className="flex h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -24,6 +51,8 @@ export default function App() {
           {NAV.map((item) => (
             <button
               key={item.id}
+              data-testid={`nav-${item.id}`}
+              aria-current={view === item.id ? 'page' : undefined}
               onClick={() => setView(item.id)}
               className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium transition ${
                 view === item.id
@@ -33,6 +62,16 @@ export default function App() {
             >
               <span aria-hidden>{item.icon}</span>
               {item.label}
+              {item.id === 'review' && (reviewCount.data ?? 0) > 0 && (
+                <span
+                  data-testid="nav-review-badge"
+                  className={`ml-auto rounded-full px-2 py-0.5 text-xs font-semibold ${
+                    view === item.id ? 'bg-white/20 text-white' : 'bg-amber-500 text-white'
+                  }`}
+                >
+                  {reviewCount.data}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -47,7 +86,13 @@ export default function App() {
       <main className="flex-1 overflow-y-auto">
         {view === 'dashboard' && <Dashboard />}
         {view === 'transactions' && <Transactions />}
+        {view === 'budgets' && <Budgets />}
+        {view === 'categories' && <Categories />}
+        {view === 'rules' && <Rules />}
+        {view === 'review' && <Review />}
         {view === 'accounts' && <Accounts />}
+        {view === 'adapters' && <AdapterEditor />}
+        {view === 'settings' && <Settings />}
         {view === 'import' && <ImportWizard />}
       </main>
     </div>

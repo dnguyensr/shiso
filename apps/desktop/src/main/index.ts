@@ -1,4 +1,5 @@
-import { app, BrowserWindow, shell, ipcMain } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, dialog } from 'electron';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openDatabase, type ShisoDb } from './db/client.js';
 import { createBackend } from './backend.js';
@@ -47,10 +48,45 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   dbHandle = openDatabase(databasePath());
-  registerIpc(createBackend(dbHandle.db));
+  const backend = createBackend(dbHandle.db);
+  registerIpc(backend);
 
   // Expose the DB file location so the renderer can offer "reveal data file".
   ipcMain.handle('shiso:reveal-data-file', () => shell.showItemInFolder(databasePath()));
+
+  // Backup: export the whole dataset to a user-chosen JSON file.
+  ipcMain.handle('shiso:export-data', async () => {
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      title: 'Save Shiso backup',
+      defaultPath: `shiso-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (canceled || !filePath) return { ok: false, canceled: true };
+    try {
+      const bundle = await backend.exportData();
+      await writeFile(filePath, JSON.stringify(bundle, null, 2), 'utf8');
+      return { ok: true, path: filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // Restore: replace the dataset from a user-chosen JSON backup (destructive).
+  ipcMain.handle('shiso:import-data', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      title: 'Restore Shiso backup',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    const file = filePaths[0];
+    if (canceled || !file) return { ok: false, canceled: true };
+    try {
+      await backend.importData(JSON.parse(await readFile(file, 'utf8')));
+      return { ok: true, path: file };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
 
   createWindow();
 
