@@ -149,6 +149,295 @@ describe('import undo', () => {
   });
 });
 
+describe('manual transactions', () => {
+  const catByName = async (name: string) => (await backend.listCategories()).find((c) => c.name === name)!;
+
+  it('creates a hand-entered transaction and auto-applies rules', async () => {
+    const acct = await account('generic');
+    const gas = await catByName('Gas & Fuel');
+    await backend.createRule({ matcher: { descriptionContains: 'shell' }, categoryId: gas.id });
+
+    const created = await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-05-01',
+      amount: -3200,
+      description: 'SHELL OIL',
+    });
+    expect(created).toMatchObject({ source: 'manual', amount: -3200, categoryId: gas.id });
+    const page = await backend.listTransactions({ limit: 10 });
+    expect(page.total).toBe(1);
+    expect(page.rows[0]!.source).toBe('manual');
+  });
+
+  it('honors an explicit null category (opting out of a matching rule)', async () => {
+    const acct = await account('generic');
+    const gas = await catByName('Gas & Fuel');
+    await backend.createRule({ matcher: { descriptionContains: 'shell' }, categoryId: gas.id });
+    const created = await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-05-01',
+      amount: -3200,
+      description: 'SHELL OIL',
+      categoryId: null,
+    });
+    expect(created.categoryId).toBeNull();
+  });
+
+  it('permits duplicate manual entries (salted hash bypasses dedup)', async () => {
+    const acct = await account('generic');
+    const mk = () =>
+      backend.createTransaction({ accountId: acct.id, postedDate: '2024-05-01', amount: -450, description: 'COFFEE' });
+    await mk();
+    await mk();
+    expect((await backend.listTransactions({ limit: 10 })).total).toBe(2);
+  });
+
+  it('rejects a create for an unknown account', async () => {
+    await expect(
+      backend.createTransaction({ accountId: 9999, postedDate: '2024-05-01', amount: -100, description: 'X' }),
+    ).rejects.toThrow(/account/i);
+  });
+
+  it('edits fields; changing amount/date/description re-hashes and stays searchable', async () => {
+    const acct = await account('generic');
+    const created = await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-05-01',
+      amount: -1000,
+      description: 'OLD',
+    });
+    const groceries = await catByName('Groceries');
+    const updated = await backend.updateTransaction(created.id, {
+      postedDate: '2024-05-02',
+      amount: -1500,
+      description: 'NEW',
+      categoryId: groceries.id,
+      notes: 'fixed',
+    });
+    expect(updated).toMatchObject({
+      postedDate: '2024-05-02',
+      amount: -1500,
+      description: 'NEW',
+      categoryId: groceries.id,
+      notes: 'fixed',
+    });
+    expect((await backend.listTransactions({ search: 'new', limit: 10 })).total).toBe(1);
+  });
+
+  it('editing a row to match another does not violate the dedup index', async () => {
+    const acct = await account('generic');
+    const a = await backend.createTransaction({ accountId: acct.id, postedDate: '2024-05-01', amount: -1000, description: 'A' });
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-05-01', amount: -1000, description: 'B' });
+    // Make A identical to B — salting means no unique (account, hash) collision.
+    const updated = await backend.updateTransaction(a.id, { description: 'B' });
+    expect(updated.description).toBe('B');
+    expect((await backend.listTransactions({ limit: 10 })).total).toBe(2);
+  });
+
+  it('rejects an edit for an unknown transaction', async () => {
+    await expect(backend.updateTransaction(9999, { amount: -1 })).rejects.toThrow(/transaction/i);
+  });
+
+  it('deletes a transaction', async () => {
+    const acct = await account('generic');
+    const created = await backend.createTransaction({ accountId: acct.id, postedDate: '2024-05-01', amount: -100, description: 'X' });
+    await backend.deleteTransaction(created.id);
+    expect((await backend.listTransactions({ limit: 10 })).total).toBe(0);
+  });
+
+  it('bulk updates category/transfer and bulk deletes', async () => {
+    const acct = await account('generic');
+    const groceries = await catByName('Groceries');
+    const ids: number[] = [];
+    for (const d of ['A', 'B', 'C']) {
+      const t = await backend.createTransaction({ accountId: acct.id, postedDate: '2024-05-01', amount: -100, description: d });
+      ids.push(t.id);
+    }
+    const changed = await backend.bulkUpdateTransactions(ids.slice(0, 2), { categoryId: groceries.id, isTransfer: true });
+    expect(changed).toBe(2);
+    const rows = (await backend.listTransactions({ limit: 10 })).rows;
+    expect(rows.filter((r) => r.categoryId === groceries.id)).toHaveLength(2);
+    expect(rows.filter((r) => r.isTransfer)).toHaveLength(2);
+
+    const removed = await backend.bulkDeleteTransactions(ids);
+    expect(removed).toBe(3);
+    expect((await backend.listTransactions({ limit: 10 })).total).toBe(0);
+  });
+
+  it('bulk ops on an empty id list are no-ops', async () => {
+    expect(await backend.bulkUpdateTransactions([], { isTransfer: true })).toBe(0);
+    expect(await backend.bulkDeleteTransactions([])).toBe(0);
+  });
+});
+
+describe('transaction splits', () => {
+  const catId = async (name: string) => (await backend.listCategories()).find((c) => c.name === name)!.id;
+
+  it('reallocates spending across categories and leaves net worth unchanged', async () => {
+    const acct = await backend.createAccount({ name: 'chk', adapterId: 'generic', type: 'checking', startingBalance: 100000 });
+    const food = await catId('Food & Dining');
+    const groceries = await catId('Groceries');
+    const gas = await catId('Gas & Fuel');
+    const t = await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-06-15',
+      amount: -10000,
+      description: 'COSTCO',
+      categoryId: food,
+    });
+
+    // Before splitting, the whole $100 is attributed to the parent category.
+    let spend = await backend.spendingByCategory({});
+    expect(spend.find((s) => s.categoryId === food)?.total).toBe(10000);
+
+    await backend.setTransactionSplits(t.id, [
+      { categoryId: groceries, amount: -6000 },
+      { categoryId: gas, amount: -4000 },
+    ]);
+
+    spend = await backend.spendingByCategory({});
+    expect(spend.find((s) => s.categoryId === food)).toBeUndefined(); // parent category no longer counts
+    expect(spend.find((s) => s.categoryId === groceries)?.total).toBe(6000);
+    expect(spend.find((s) => s.categoryId === gas)?.total).toBe(4000);
+
+    // Net worth is unaffected: 100000 - 10000 = 90000 (splits sum to the parent).
+    const nw = await backend.netWorth({});
+    expect(nw[nw.length - 1]!.total).toBe(90000);
+
+    // The list surfaces the split count.
+    const row = (await backend.listTransactions({ limit: 10 })).rows.find((r) => r.id === t.id)!;
+    expect(row.splitCount).toBe(2);
+  });
+
+  it('rejects splits that do not sum to the transaction total', async () => {
+    const acct = await account('generic');
+    const groceries = await catId('Groceries');
+    const t = await backend.createTransaction({ accountId: acct.id, postedDate: '2024-06-15', amount: -10000, description: 'X' });
+    await expect(
+      backend.setTransactionSplits(t.id, [
+        { categoryId: groceries, amount: -6000 },
+        { categoryId: null, amount: -3000 },
+      ]),
+    ).rejects.toThrow(/sum/i);
+    // Nothing was written on the rejected call.
+    expect(await backend.listTransactionSplits(t.id)).toHaveLength(0);
+  });
+
+  it('re-splitting replaces prior lines; clearing restores the parent category', async () => {
+    const acct = await account('generic');
+    const groceries = await catId('Groceries');
+    const gas = await catId('Gas & Fuel');
+    const t = await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-06-15',
+      amount: -10000,
+      description: 'X',
+      categoryId: groceries,
+    });
+    await backend.setTransactionSplits(t.id, [
+      { categoryId: groceries, amount: -7000 },
+      { categoryId: gas, amount: -3000 },
+    ]);
+    // Re-split with different lines -> old lines are gone, not appended.
+    await backend.setTransactionSplits(t.id, [
+      { categoryId: groceries, amount: -6000 },
+      { categoryId: gas, amount: -4000 },
+    ]);
+    expect(await backend.listTransactionSplits(t.id)).toHaveLength(2);
+
+    await backend.clearTransactionSplits(t.id);
+    expect(await backend.listTransactionSplits(t.id)).toHaveLength(0);
+    // The parent's own category is used again once splits are gone.
+    const spend = await backend.spendingByCategory({});
+    expect(spend.find((s) => s.categoryId === groceries)?.total).toBe(10000);
+  });
+
+  it('deleting the parent cascades its splits', async () => {
+    const acct = await account('generic');
+    const groceries = await catId('Groceries');
+    const gas = await catId('Gas & Fuel');
+    const t = await backend.createTransaction({ accountId: acct.id, postedDate: '2024-06-15', amount: -10000, description: 'X' });
+    await backend.setTransactionSplits(t.id, [
+      { categoryId: groceries, amount: -6000 },
+      { categoryId: gas, amount: -4000 },
+    ]);
+    await backend.deleteTransaction(t.id);
+    expect(await backend.listTransactionSplits(t.id)).toHaveLength(0);
+  });
+
+  it('rejects splits for an unknown transaction', async () => {
+    await expect(backend.setTransactionSplits(9999, [{ categoryId: null, amount: -1 }])).rejects.toThrow(/transaction/i);
+  });
+});
+
+describe('tags', () => {
+  async function txn() {
+    const acct = await account('generic');
+    return backend.createTransaction({ accountId: acct.id, postedDate: '2024-07-01', amount: -500, description: 'X' });
+  }
+
+  it('creates tags, rejects duplicates, and renames', async () => {
+    const t = await backend.createTag('Vacation');
+    expect(t).toMatchObject({ name: 'Vacation' });
+    await expect(backend.createTag('  vacation  ')).resolves.toMatchObject({ name: 'vacation' }); // case-sensitive, distinct
+    await expect(backend.createTag('Vacation')).rejects.toThrow(/exists/i);
+    await expect(backend.createTag('   ')).rejects.toThrow(/required/i);
+
+    const renamed = await backend.renameTag(t.id, 'Travel');
+    expect(renamed.name).toBe('Travel');
+    // Renaming onto an existing name is rejected.
+    await backend.createTag('Work');
+    await expect(backend.renameTag(t.id, 'Work')).rejects.toThrow(/exists/i);
+  });
+
+  it('sets a transaction’s tags (idempotent replace) and surfaces them on the row', async () => {
+    const t = await txn();
+    const a = await backend.createTag('a');
+    const b = await backend.createTag('b');
+    await backend.setTransactionTags(t.id, [a.id, b.id, a.id]); // duplicate id ignored
+    let row = (await backend.listTransactions({ limit: 10 })).rows.find((r) => r.id === t.id)!;
+    expect(row.tags.map((x) => x.name).sort()).toEqual(['a', 'b']);
+
+    // Replacing the set removes the old tags.
+    await backend.setTransactionTags(t.id, [b.id]);
+    row = (await backend.listTransactions({ limit: 10 })).rows.find((r) => r.id === t.id)!;
+    expect(row.tags.map((x) => x.name)).toEqual(['b']);
+  });
+
+  it('reports usage counts and filters transactions by tag', async () => {
+    const acct = await account('generic');
+    const t1 = await backend.createTransaction({ accountId: acct.id, postedDate: '2024-07-01', amount: -100, description: 'ONE' });
+    const t2 = await backend.createTransaction({ accountId: acct.id, postedDate: '2024-07-02', amount: -200, description: 'TWO' });
+    const travel = await backend.createTag('travel');
+    const unused = await backend.createTag('unused');
+    await backend.setTransactionTags(t1.id, [travel.id]);
+    await backend.setTransactionTags(t2.id, [travel.id]);
+
+    const tags = await backend.listTags();
+    expect(tags.find((x) => x.id === travel.id)!.count).toBe(2);
+    expect(tags.find((x) => x.id === unused.id)!.count).toBe(0);
+
+    const filtered = await backend.listTransactions({ tagId: travel.id, limit: 10 });
+    expect(filtered.total).toBe(2);
+    const none = await backend.listTransactions({ tagId: unused.id, limit: 10 });
+    expect(none.total).toBe(0);
+  });
+
+  it('deleting a tag removes it from its transactions', async () => {
+    const t = await txn();
+    const tag = await backend.createTag('temp');
+    await backend.setTransactionTags(t.id, [tag.id]);
+    await backend.deleteTag(tag.id);
+    const row = (await backend.listTransactions({ limit: 10 })).rows.find((r) => r.id === t.id)!;
+    expect(row.tags).toHaveLength(0);
+    expect(await backend.listTags()).toHaveLength(0);
+  });
+
+  it('rejects setting tags on an unknown transaction', async () => {
+    await expect(backend.setTransactionTags(9999, [])).rejects.toThrow(/transaction/i);
+  });
+});
+
 describe('rules', () => {
   it('applies rules to uncategorized transactions', async () => {
     const acct = await account('chase-credit');

@@ -4,6 +4,7 @@ import ImportWizard from './views/ImportWizard';
 import Transactions from './views/Transactions';
 import Budgets from './views/Budgets';
 import Categories from './views/Categories';
+import Tags from './views/Tags';
 import Rules from './views/Rules';
 import Review from './views/Review';
 import AdapterEditor from './views/AdapterEditor';
@@ -18,6 +19,7 @@ const NAV: { id: View; label: string; icon: string }[] = [
   { id: 'transactions', label: 'Transactions', icon: '📃' },
   { id: 'budgets', label: 'Budgets', icon: '🎯' },
   { id: 'categories', label: 'Categories', icon: '🏷️' },
+  { id: 'tags', label: 'Tags', icon: '🔖' },
   { id: 'rules', label: 'Rules', icon: '⚡' },
   { id: 'review', label: 'Review', icon: '🔍' },
   { id: 'accounts', label: 'Accounts', icon: '🏦' },
@@ -88,6 +90,7 @@ export default function App() {
         {view === 'transactions' && <Transactions />}
         {view === 'budgets' && <Budgets />}
         {view === 'categories' && <Categories />}
+        {view === 'tags' && <Tags />}
         {view === 'rules' && <Rules />}
         {view === 'review' && <Review />}
         {view === 'accounts' && <Accounts />}

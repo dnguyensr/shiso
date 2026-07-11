@@ -95,4 +95,27 @@ CREATE TABLE transaction_tags (
 CREATE UNIQUE INDEX uniq_txn_tag ON transaction_tags(transaction_id, tag_id);
 `;
 
-export const MIGRATIONS: Migration[] = [{ version: 1, name: 'init', sql: INIT }];
+/**
+ * Editable ledger: hand-entered transactions and splits. `source` distinguishes
+ * manual rows (which salt their content hash, so duplicates are allowed and they
+ * opt out of import dedup) from imported ones. `transaction_splits` is an overlay
+ * that reallocates a transaction's amount across categories — the parent row keeps
+ * its bank-line invariants; splits sum to the parent amount.
+ */
+const EDITABLE_LEDGER = /* sql */ `
+ALTER TABLE transactions ADD COLUMN source TEXT NOT NULL DEFAULT 'import';
+
+CREATE TABLE transaction_splits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+  category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+  amount INTEGER NOT NULL,
+  notes TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX idx_split_txn ON transaction_splits(transaction_id);
+`;
+
+export const MIGRATIONS: Migration[] = [
+  { version: 1, name: 'init', sql: INIT },
+  { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
+];

@@ -26,3 +26,18 @@ export function normalizeDescription(raw: string): string {
 export function contentHash(postedDate: string, amountMinor: number, normalizedDescription: string): string {
   return fnv1a64(`${postedDate}|${amountMinor}|${normalizedDescription}`);
 }
+
+/**
+ * Content hash for a hand-entered or edited transaction. A caller-supplied salt
+ * (e.g. a uuid) makes the hash unique so these rows never collide on the
+ * (account, content_hash) dedup index — duplicate manual entries are allowed and
+ * the row opts out of re-import dedup. See docs/editable-ledger-plan.md.
+ */
+export function saltedContentHash(
+  postedDate: string,
+  amountMinor: number,
+  normalizedDescription: string,
+  salt: string,
+): string {
+  return fnv1a64(`${postedDate}|${amountMinor}|${normalizedDescription}|${salt}`);
+}

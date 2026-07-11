@@ -60,6 +60,16 @@ export interface AdapterDTO {
   config: unknown;
 }
 
+export interface TagDTO {
+  id: number;
+  name: string;
+}
+
+/** A tag plus how many transactions carry it (for the Tags management view). */
+export interface TagWithCount extends TagDTO {
+  count: number;
+}
+
 export interface TransactionDTO {
   id: number;
   accountId: number;
@@ -72,6 +82,58 @@ export interface TransactionDTO {
   balance: number | null;
   externalId: string | null;
   notes: string;
+  /** 'manual' rows were hand-entered; 'import' rows came from a CSV batch. */
+  source: 'import' | 'manual';
+  /** Number of split lines overlaying this transaction; 0 = a plain single-category row. */
+  splitCount: number;
+  /** Tags attached to this transaction. */
+  tags: TagDTO[];
+}
+
+/** A split line reallocating part of a transaction's amount to a category. */
+export interface SplitDTO {
+  id: number;
+  transactionId: number;
+  categoryId: number | null;
+  amount: number; // signed minor units
+  notes: string;
+}
+
+/** One line to write when (re)splitting a transaction. */
+export interface SplitInput {
+  categoryId: number | null;
+  amount: number; // signed minor units; lines must sum to the transaction amount
+  notes?: string;
+}
+
+/** Fields for a hand-entered transaction. Omitting `categoryId` auto-applies rules
+ * (as import does); passing `null` forces uncategorized. */
+export interface CreateTxnInput {
+  accountId: number;
+  postedDate: string;
+  amount: number;
+  description: string;
+  categoryId?: number | null;
+  isTransfer?: boolean;
+  notes?: string;
+}
+
+/** Partial edit of any transaction. Only present keys change. Editing the date,
+ * amount, or description re-salts the content hash (the row then opts out of dedup). */
+export interface UpdateTxnInput {
+  accountId?: number;
+  postedDate?: string;
+  amount?: number;
+  description?: string;
+  categoryId?: number | null;
+  isTransfer?: boolean;
+  notes?: string;
+}
+
+/** The fields a bulk edit can set across many transactions at once. */
+export interface BulkTxnPatch {
+  categoryId?: number | null;
+  isTransfer?: boolean;
 }
 
 export interface ImportRequest {
@@ -125,6 +187,8 @@ export interface TxnQuery {
   to?: string;
   /** Undefined = no category filter; null = only uncategorized; number = that category. */
   categoryId?: number | null;
+  /** Only transactions carrying this tag. */
+  tagId?: number;
   search?: string;
   needsReview?: boolean;
   limit?: number;
@@ -198,6 +262,7 @@ export interface ExportBundle {
   categories: unknown[];
   importBatches: unknown[];
   transactions: unknown[];
+  transactionSplits: unknown[];
   rules: unknown[];
   budgets: unknown[];
   tags: unknown[];
@@ -234,8 +299,31 @@ export interface ShisoApi {
 
   // Transactions
   listTransactions(query: TxnQuery): Promise<TxnPage>;
+  /** Hand-enter a transaction (source='manual'). */
+  createTransaction(input: CreateTxnInput): Promise<TransactionDTO>;
+  /** Edit any transaction's fields; re-salts the content hash if date/amount/description change. */
+  updateTransaction(id: number, patch: UpdateTxnInput): Promise<TransactionDTO>;
+  deleteTransaction(id: number): Promise<void>;
+  /** Apply the same category/transfer patch to many rows; returns the number changed. */
+  bulkUpdateTransactions(ids: number[], patch: BulkTxnPatch): Promise<number>;
+  /** Delete many rows at once; returns the number removed. */
+  bulkDeleteTransactions(ids: number[]): Promise<number>;
   setTransactionCategory(id: number, categoryId: number | null, makeRule?: boolean): Promise<void>;
   setTransactionTransfer(id: number, isTransfer: boolean): Promise<void>;
+  /** Replace a transaction's split lines; the lines must sum to its amount. */
+  setTransactionSplits(txnId: number, splits: SplitInput[]): Promise<void>;
+  /** Remove all split lines, restoring the transaction's own category. */
+  clearTransactionSplits(txnId: number): Promise<void>;
+  listTransactionSplits(txnId: number): Promise<SplitDTO[]>;
+
+  // Tags
+  /** All tags with usage counts, ordered by name. */
+  listTags(): Promise<TagWithCount[]>;
+  createTag(name: string): Promise<TagDTO>;
+  renameTag(id: number, name: string): Promise<TagDTO>;
+  deleteTag(id: number): Promise<void>;
+  /** Replace the set of tags on a transaction. */
+  setTransactionTags(txnId: number, tagIds: number[]): Promise<void>;
   resolveReview(id: number, keep: boolean): Promise<void>;
   /** Flagged near-duplicates paired with the rows they resemble. */
   listReviewQueue(): Promise<ReviewItemDTO[]>;
@@ -293,8 +381,21 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'undoImport',
   'listImportBatches',
   'listTransactions',
+  'createTransaction',
+  'updateTransaction',
+  'deleteTransaction',
+  'bulkUpdateTransactions',
+  'bulkDeleteTransactions',
   'setTransactionCategory',
   'setTransactionTransfer',
+  'setTransactionSplits',
+  'clearTransactionSplits',
+  'listTransactionSplits',
+  'listTags',
+  'createTag',
+  'renameTag',
+  'deleteTag',
+  'setTransactionTags',
   'resolveReview',
   'listReviewQueue',
   'reviewCount',

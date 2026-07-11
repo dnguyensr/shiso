@@ -73,6 +73,10 @@ export const transactions = sqliteTable(
     needsReview: integer('needs_review', { mode: 'boolean' }).notNull().default(false),
     importBatchId: integer('import_batch_id').references(() => importBatches.id, { onDelete: 'set null' }),
     notes: text('notes').notNull().default(''),
+    // 'manual' rows salt their content hash (duplicates allowed, opt out of dedup).
+    source: text('source', { enum: ['import', 'manual'] })
+      .notNull()
+      .default('import'),
   },
   (t) => ({
     byAccountDate: index('idx_txn_account_date').on(t.accountId, t.postedDate),
@@ -106,6 +110,28 @@ export const budgets = sqliteTable(
   }),
 );
 
+/**
+ * Split lines overlaying a transaction: each line reallocates part of the parent's
+ * amount to a category. When a transaction has any splits, its own category_id is
+ * ignored by analytics and the split lines are used instead. Lines sum to the
+ * parent amount (enforced in the backend), so net worth is unaffected.
+ */
+export const transactionSplits = sqliteTable(
+  'transaction_splits',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    transactionId: integer('transaction_id')
+      .notNull()
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    categoryId: integer('category_id').references(() => categories.id, { onDelete: 'set null' }),
+    amount: integer('amount').notNull(),
+    notes: text('notes').notNull().default(''),
+  },
+  (t) => ({
+    byTxn: index('idx_split_txn').on(t.transactionId),
+  }),
+);
+
 export const tags = sqliteTable('tags', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   name: text('name').notNull().unique(),
@@ -132,3 +158,5 @@ export type Transaction = typeof transactions.$inferSelect;
 export type NewTransaction = typeof transactions.$inferInsert;
 export type Category = typeof categories.$inferSelect;
 export type AdapterRow = typeof adapters.$inferSelect;
+export type TransactionSplit = typeof transactionSplits.$inferSelect;
+export type NewTransactionSplit = typeof transactionSplits.$inferInsert;

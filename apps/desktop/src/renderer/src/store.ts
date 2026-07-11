@@ -8,6 +8,7 @@ export type View =
   | 'transactions'
   | 'budgets'
   | 'categories'
+  | 'tags'
   | 'rules'
   | 'review'
   | 'accounts'

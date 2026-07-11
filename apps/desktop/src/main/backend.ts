@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNull, like, lte, ne, sql } from 'drizzle-orm';
 import {
   parseCsv,
@@ -5,6 +6,8 @@ import {
   classifyTransactions,
   createDedupContext,
   categorize,
+  normalizeDescription,
+  saltedContentHash,
   wouldCreateCycle,
   findCategoryConflict,
   ruleMatcherSchema,
@@ -26,6 +29,7 @@ import {
   importBatches,
   rules,
   tags,
+  transactionSplits,
   transactionTags,
   transactions,
 } from './db/schema.js';
@@ -35,10 +39,12 @@ import type {
   AnalyticsFilter,
   BudgetDTO,
   BudgetProgressDTO,
+  BulkTxnPatch,
   CategoryDTO,
   CreateAccountInput,
   CreateCategoryInput,
   CreateRuleInput,
+  CreateTxnInput,
   ExportBundle,
   ImportBatchDTO,
   ImportPreview,
@@ -48,11 +54,16 @@ import type {
   ReviewItemDTO,
   RuleDTO,
   ShisoApi,
+  SplitDTO,
+  SplitInput,
+  TagDTO,
+  TagWithCount,
   TransactionDTO,
   TxnPage,
   TxnQuery,
   UpdateCategoryInput,
   UpdateRuleInput,
+  UpdateTxnInput,
 } from '../shared/api.js';
 
 /**
@@ -81,15 +92,45 @@ export function createBackend(db: DB): ShisoApi {
 
   const toAnalyticsTxns = (rows: (typeof transactions.$inferSelect)[]): AnalyticsTxn[] => {
     const kinds = categoryKinds();
-    return rows.map((t) => ({
-      postedDate: t.postedDate,
-      amount: t.amount,
-      accountId: t.accountId,
-      categoryId: t.categoryId,
-      isTransfer: t.isTransfer,
-      // Kind drives income-vs-expense so refunds net correctly; null = uncategorized.
-      kind: t.categoryId != null ? kinds.get(t.categoryId) ?? null : null,
-    }));
+    const kindOf = (categoryId: number | null) => (categoryId != null ? kinds.get(categoryId) ?? null : null);
+    // Split lines override a transaction's own category for spending/cash-flow.
+    // The splits table only holds rows for explicitly-split transactions, so it's
+    // small — load it whole rather than risk SQLite's bound-variable limit.
+    const splitsByTxn = new Map<number, (typeof transactionSplits.$inferSelect)[]>();
+    for (const s of db.select().from(transactionSplits).all()) {
+      const arr = splitsByTxn.get(s.transactionId);
+      if (arr) arr.push(s);
+      else splitsByTxn.set(s.transactionId, [s]);
+    }
+    const out: AnalyticsTxn[] = [];
+    for (const t of rows) {
+      const splits = splitsByTxn.get(t.id);
+      if (splits && splits.length > 0) {
+        // Expand into one row per split line. Lines sum to the parent amount, so
+        // net worth is unchanged while spending is attributed per split category.
+        for (const s of splits) {
+          out.push({
+            postedDate: t.postedDate,
+            amount: s.amount,
+            accountId: t.accountId,
+            categoryId: s.categoryId,
+            isTransfer: t.isTransfer,
+            kind: kindOf(s.categoryId),
+          });
+        }
+      } else {
+        out.push({
+          postedDate: t.postedDate,
+          amount: t.amount,
+          accountId: t.accountId,
+          categoryId: t.categoryId,
+          isTransfer: t.isTransfer,
+          // Kind drives income-vs-expense so refunds net correctly; null = uncategorized.
+          kind: kindOf(t.categoryId),
+        });
+      }
+    }
+    return out;
   };
 
   const analyticsRows = (filter: AnalyticsFilter): (typeof transactions.$inferSelect)[] => {
@@ -405,6 +446,14 @@ export function createBackend(db: DB): ShisoApi {
       );
     if (query.needsReview) conds.push(eq(transactions.needsReview, true));
     if (query.search) conds.push(like(transactions.normalizedDescription, `%${query.search.toLowerCase()}%`));
+    if (query.tagId != null) {
+      conds.push(
+        inArray(
+          transactions.id,
+          db.select({ id: transactionTags.transactionId }).from(transactionTags).where(eq(transactionTags.tagId, query.tagId)),
+        ),
+      );
+    }
     const where = conds.length ? and(...conds) : undefined;
 
     const total =
@@ -419,7 +468,35 @@ export function createBackend(db: DB): ShisoApi {
       .offset(query.offset ?? 0)
       .all();
 
-    return { total, rows: rows.map(toTransactionDTO) };
+    // Split counts + tags for just this page (grouped), so the list can render
+    // both without an extra query per row.
+    const counts = new Map<number, number>();
+    const tagsByTxn = new Map<number, TagDTO[]>();
+    if (rows.length) {
+      const pageIds = rows.map((r) => r.id);
+      const grouped = db
+        .select({ txnId: transactionSplits.transactionId, n: sql<number>`count(*)` })
+        .from(transactionSplits)
+        .where(inArray(transactionSplits.transactionId, pageIds))
+        .groupBy(transactionSplits.transactionId)
+        .all();
+      for (const g of grouped) counts.set(g.txnId, g.n);
+
+      const tagRows = db
+        .select({ txnId: transactionTags.transactionId, id: tags.id, name: tags.name })
+        .from(transactionTags)
+        .innerJoin(tags, eq(tags.id, transactionTags.tagId))
+        .where(inArray(transactionTags.transactionId, pageIds))
+        .orderBy(asc(tags.name))
+        .all();
+      for (const tr of tagRows) {
+        const arr = tagsByTxn.get(tr.txnId);
+        if (arr) arr.push({ id: tr.id, name: tr.name });
+        else tagsByTxn.set(tr.txnId, [{ id: tr.id, name: tr.name }]);
+      }
+    }
+
+    return { total, rows: rows.map((r) => toTransactionDTO(r, counts.get(r.id) ?? 0, tagsByTxn.get(r.id) ?? [])) };
   };
 
   const setTransactionCategory = async (
@@ -447,6 +524,171 @@ export function createBackend(db: DB): ShisoApi {
 
   const setTransactionTransfer = async (id: number, isTransfer: boolean): Promise<void> => {
     db.update(transactions).set({ isTransfer }).where(eq(transactions.id, id)).run();
+  };
+
+  const createTransaction = async (input: CreateTxnInput): Promise<TransactionDTO> => {
+    const acct = db.select().from(accounts).where(eq(accounts.id, input.accountId)).get();
+    if (!acct) throw new Error(`Unknown account: ${input.accountId}`);
+    const description = input.description ?? '';
+    const normalized = normalizeDescription(description);
+    // Manual rows salt their hash so duplicates are allowed and they never trip
+    // the (account, content_hash) dedup index.
+    const contentHash = saltedContentHash(input.postedDate, input.amount, normalized, randomUUID());
+    // Omitted category -> auto-apply rules, exactly as import does; explicit null stays uncategorized.
+    const categoryId =
+      input.categoryId !== undefined
+        ? input.categoryId
+        : categorize({ normalizedDescription: normalized, amount: input.amount, accountId: input.accountId }, loadRules());
+    const [row] = db
+      .insert(transactions)
+      .values({
+        accountId: input.accountId,
+        postedDate: input.postedDate,
+        amount: input.amount,
+        description,
+        normalizedDescription: normalized,
+        contentHash,
+        categoryId,
+        isTransfer: input.isTransfer ?? false,
+        notes: input.notes ?? '',
+        source: 'manual',
+      })
+      .returning()
+      .all();
+    return toTransactionDTO(row!);
+  };
+
+  const updateTransaction = async (id: number, patch: UpdateTxnInput): Promise<TransactionDTO> => {
+    const current = db.select().from(transactions).where(eq(transactions.id, id)).get();
+    if (!current) throw new Error(`Unknown transaction: ${id}`);
+    if (patch.accountId !== undefined) {
+      const acct = db.select().from(accounts).where(eq(accounts.id, patch.accountId)).get();
+      if (!acct) throw new Error(`Unknown account: ${patch.accountId}`);
+    }
+
+    const set: Partial<typeof transactions.$inferInsert> = {};
+    if (patch.accountId !== undefined) set.accountId = patch.accountId;
+    if (patch.postedDate !== undefined) set.postedDate = patch.postedDate;
+    if (patch.amount !== undefined) set.amount = patch.amount;
+    if (patch.description !== undefined) {
+      set.description = patch.description;
+      set.normalizedDescription = normalizeDescription(patch.description);
+    }
+    if (patch.categoryId !== undefined) set.categoryId = patch.categoryId;
+    if (patch.isTransfer !== undefined) set.isTransfer = patch.isTransfer;
+    if (patch.notes !== undefined) set.notes = patch.notes;
+
+    // Editing a hashable field re-salts the content hash: the edit can't collide
+    // with the dedup index, and the row opts out of future re-import matching.
+    if (patch.postedDate !== undefined || patch.amount !== undefined || patch.description !== undefined) {
+      set.contentHash = saltedContentHash(
+        patch.postedDate ?? current.postedDate,
+        patch.amount ?? current.amount,
+        set.normalizedDescription ?? current.normalizedDescription,
+        randomUUID(),
+      );
+    }
+
+    const [row] = db.update(transactions).set(set).where(eq(transactions.id, id)).returning().all();
+    return toTransactionDTO(row!);
+  };
+
+  const deleteTransaction = async (id: number): Promise<void> => {
+    // Any splits cascade via the FK.
+    db.delete(transactions).where(eq(transactions.id, id)).run();
+  };
+
+  const bulkUpdateTransactions = async (ids: number[], patch: BulkTxnPatch): Promise<number> => {
+    if (ids.length === 0) return 0;
+    const set: Partial<typeof transactions.$inferInsert> = {};
+    if (patch.categoryId !== undefined) set.categoryId = patch.categoryId;
+    if (patch.isTransfer !== undefined) set.isTransfer = patch.isTransfer;
+    if (Object.keys(set).length === 0) return 0;
+    return db.update(transactions).set(set).where(inArray(transactions.id, ids)).run().changes;
+  };
+
+  const bulkDeleteTransactions = async (ids: number[]): Promise<number> => {
+    if (ids.length === 0) return 0;
+    return db.delete(transactions).where(inArray(transactions.id, ids)).run().changes;
+  };
+
+  const toSplitDTO = (s: typeof transactionSplits.$inferSelect): SplitDTO => ({
+    id: s.id,
+    transactionId: s.transactionId,
+    categoryId: s.categoryId,
+    amount: s.amount,
+    notes: s.notes,
+  });
+
+  const listTransactionSplits = async (txnId: number): Promise<SplitDTO[]> =>
+    db.select().from(transactionSplits).where(eq(transactionSplits.transactionId, txnId)).orderBy(asc(transactionSplits.id)).all().map(toSplitDTO);
+
+  const setTransactionSplits = async (txnId: number, splits: SplitInput[]): Promise<void> => {
+    const txn = db.select().from(transactions).where(eq(transactions.id, txnId)).get();
+    if (!txn) throw new Error(`Unknown transaction: ${txnId}`);
+    if (splits.length === 0) throw new Error('A split needs at least one line (use clearTransactionSplits to remove).');
+    const sum = splits.reduce((acc, s) => acc + s.amount, 0);
+    if (sum !== txn.amount) {
+      throw new Error(`Split amounts must sum to the transaction total (${txn.amount}); got ${sum}.`);
+    }
+    // Replace wholesale so re-splitting is idempotent.
+    db.transaction(() => {
+      db.delete(transactionSplits).where(eq(transactionSplits.transactionId, txnId)).run();
+      for (const s of splits) {
+        db.insert(transactionSplits)
+          .values({ transactionId: txnId, categoryId: s.categoryId, amount: s.amount, notes: s.notes ?? '' })
+          .run();
+      }
+    });
+  };
+
+  const clearTransactionSplits = async (txnId: number): Promise<void> => {
+    db.delete(transactionSplits).where(eq(transactionSplits.transactionId, txnId)).run();
+  };
+
+  // ---- tags ----------------------------------------------------------------
+
+  const listTags = async (): Promise<TagWithCount[]> =>
+    db
+      .select({ id: tags.id, name: tags.name, count: sql<number>`count(${transactionTags.transactionId})` })
+      .from(tags)
+      .leftJoin(transactionTags, eq(transactionTags.tagId, tags.id))
+      .groupBy(tags.id)
+      .orderBy(asc(tags.name))
+      .all();
+
+  const createTag = async (name: string): Promise<TagDTO> => {
+    const n = name.trim();
+    if (!n) throw new Error('Tag name is required');
+    if (db.select().from(tags).where(eq(tags.name, n)).get()) throw new Error(`A tag named "${n}" already exists`);
+    const [row] = db.insert(tags).values({ name: n }).returning().all();
+    return { id: row!.id, name: row!.name };
+  };
+
+  const renameTag = async (id: number, name: string): Promise<TagDTO> => {
+    const n = name.trim();
+    if (!n) throw new Error('Tag name is required');
+    if (db.select().from(tags).where(and(eq(tags.name, n), ne(tags.id, id))).get())
+      throw new Error(`A tag named "${n}" already exists`);
+    const [row] = db.update(tags).set({ name: n }).where(eq(tags.id, id)).returning().all();
+    if (!row) throw new Error(`Unknown tag: ${id}`);
+    return { id: row.id, name: row.name };
+  };
+
+  const deleteTag = async (id: number): Promise<void> => {
+    // transaction_tags rows cascade via the FK.
+    db.delete(tags).where(eq(tags.id, id)).run();
+  };
+
+  const setTransactionTags = async (txnId: number, tagIds: number[]): Promise<void> => {
+    if (!db.select().from(transactions).where(eq(transactions.id, txnId)).get())
+      throw new Error(`Unknown transaction: ${txnId}`);
+    db.transaction(() => {
+      db.delete(transactionTags).where(eq(transactionTags.transactionId, txnId)).run();
+      for (const tagId of new Set(tagIds)) {
+        db.insert(transactionTags).values({ transactionId: txnId, tagId }).onConflictDoNothing().run();
+      }
+    });
   };
 
   const resolveReview = async (id: number, keep: boolean): Promise<void> => {
@@ -482,7 +724,7 @@ export function createBackend(db: DB): ShisoApi {
           ),
         )
         .all();
-      return { transaction: toTransactionDTO(t), matches: matches.map(toTransactionDTO) };
+      return { transaction: toTransactionDTO(t), matches: matches.map((m) => toTransactionDTO(m)) };
     });
   };
 
@@ -691,7 +933,10 @@ export function createBackend(db: DB): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 1;
+  const EXPORT_VERSION = 2;
+  // Versions this build can restore. v1 bundles predate the editable-ledger tables;
+  // their missing `transactionSplits` (and per-row `source`) default to empty/'import'.
+  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2]);
 
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
@@ -701,6 +946,7 @@ export function createBackend(db: DB): ShisoApi {
     categories: db.select().from(categories).all(),
     importBatches: db.select().from(importBatches).all(),
     transactions: db.select().from(transactions).all(),
+    transactionSplits: db.select().from(transactionSplits).all(),
     rules: db.select().from(rules).all(),
     budgets: db.select().from(budgets).all(),
     tags: db.select().from(tags).all(),
@@ -709,8 +955,10 @@ export function createBackend(db: DB): ShisoApi {
 
   const importData = async (bundle: ExportBundle): Promise<void> => {
     if (!bundle || typeof bundle !== 'object') throw new Error('Invalid backup file');
-    if (bundle.version !== EXPORT_VERSION) {
-      throw new Error(`Unsupported backup version: ${bundle.version ?? 'missing'} (expected ${EXPORT_VERSION})`);
+    if (!SUPPORTED_IMPORT_VERSIONS.has(bundle.version)) {
+      throw new Error(
+        `Unsupported backup version: ${bundle.version ?? 'missing'} (expected ${[...SUPPORTED_IMPORT_VERSIONS].join(' or ')})`,
+      );
     }
     // Ids are preserved, so insert parents before children and wipe in reverse.
     const rows = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
@@ -719,6 +967,7 @@ export function createBackend(db: DB): ShisoApi {
       db.delete(tags).run();
       db.delete(budgets).run();
       db.delete(rules).run();
+      db.delete(transactionSplits).run();
       db.delete(transactions).run();
       db.delete(importBatches).run();
       db.delete(categories).run();
@@ -731,6 +980,8 @@ export function createBackend(db: DB): ShisoApi {
       for (const r of rows<typeof adapters.$inferInsert>(bundle.adapters)) db.insert(adapters).values(r).run();
       for (const r of rows<typeof importBatches.$inferInsert>(bundle.importBatches)) db.insert(importBatches).values(r).run();
       for (const r of rows<typeof transactions.$inferInsert>(bundle.transactions)) db.insert(transactions).values(r).run();
+      // Splits reference transactions; absent in v1 bundles (defaults to []).
+      for (const r of rows<typeof transactionSplits.$inferInsert>(bundle.transactionSplits)) db.insert(transactionSplits).values(r).run();
       for (const r of rows<typeof rules.$inferInsert>(bundle.rules)) db.insert(rules).values(r).run();
       for (const r of rows<typeof budgets.$inferInsert>(bundle.budgets)) db.insert(budgets).values(r).run();
       for (const r of rows<typeof tags.$inferInsert>(bundle.tags)) db.insert(tags).values(r).run();
@@ -755,8 +1006,21 @@ export function createBackend(db: DB): ShisoApi {
     undoImport,
     listImportBatches,
     listTransactions,
+    createTransaction,
+    updateTransaction,
+    deleteTransaction,
+    bulkUpdateTransactions,
+    bulkDeleteTransactions,
     setTransactionCategory,
     setTransactionTransfer,
+    setTransactionSplits,
+    clearTransactionSplits,
+    listTransactionSplits,
+    listTags,
+    createTag,
+    renameTag,
+    deleteTag,
+    setTransactionTags,
     resolveReview,
     reviewCount,
     listReviewQueue,
@@ -782,7 +1046,11 @@ export function createBackend(db: DB): ShisoApi {
   };
 }
 
-function toTransactionDTO(t: typeof transactions.$inferSelect): TransactionDTO {
+function toTransactionDTO(
+  t: typeof transactions.$inferSelect,
+  splitCount = 0,
+  tags: TagDTO[] = [],
+): TransactionDTO {
   return {
     id: t.id,
     accountId: t.accountId,
@@ -795,5 +1063,8 @@ function toTransactionDTO(t: typeof transactions.$inferSelect): TransactionDTO {
     balance: t.balance,
     externalId: t.externalId,
     notes: t.notes,
+    source: t.source,
+    splitCount,
+    tags,
   };
 }

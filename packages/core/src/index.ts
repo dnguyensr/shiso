@@ -11,7 +11,7 @@ export {
   type DateRangePreset,
 } from './dateRange.js';
 // Hashing / normalization
-export { fnv1a64, normalizeDescription, contentHash } from './hash.js';
+export { fnv1a64, normalizeDescription, contentHash, saltedContentHash } from './hash.js';
 // Domain types
 export type { ParsedTransaction, RowError, ParseResult, CategoryKind } from './types.js';
 // Adapters
