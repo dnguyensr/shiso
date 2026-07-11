@@ -7,6 +7,8 @@ export type View =
   | 'dashboard'
   | 'transactions'
   | 'merchants'
+  | 'recurring'
+  | 'reports'
   | 'budgets'
   | 'categories'
   | 'tags'

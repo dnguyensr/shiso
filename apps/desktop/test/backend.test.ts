@@ -492,6 +492,28 @@ describe('merchants', () => {
   });
 });
 
+describe('recurring', () => {
+  it('detects a monthly recurring merchant from manual entries', async () => {
+    const acct = await account('generic');
+    for (const d of ['2024-01-10', '2024-02-10', '2024-03-10', '2024-04-10']) {
+      await backend.createTransaction({ accountId: acct.id, postedDate: d, amount: -1549, description: 'NETFLIX.COM' });
+    }
+    const recurring = await backend.listRecurring();
+    const netflix = recurring.find((r) => r.merchant === 'Netflix.com')!;
+    expect(netflix).toMatchObject({ cadence: 'monthly', occurrences: 4, amountVaries: false });
+    expect(netflix.nextDate.startsWith('2024-05')).toBe(true);
+  });
+
+  it('excludes transfers from recurring detection', async () => {
+    const acct = await account('generic');
+    for (const d of ['2024-01-10', '2024-02-10', '2024-03-10']) {
+      const t = await backend.createTransaction({ accountId: acct.id, postedDate: d, amount: -50000, description: 'MOVE TO SAVINGS' });
+      await backend.setTransactionTransfer(t.id, true);
+    }
+    expect(await backend.listRecurring()).toHaveLength(0);
+  });
+});
+
 describe('rules', () => {
   it('applies rules to uncategorized transactions', async () => {
     const acct = await account('chase-credit');
@@ -565,6 +587,46 @@ describe('budgets', () => {
 
     // Copying from an empty month is a no-op.
     expect(await backend.copyBudgets('2023-12', '2024-03')).toBe(0);
+  });
+
+  it('a group budget on a parent category aggregates its whole subtree', async () => {
+    const acct = await account('generic');
+    const cats = await backend.listCategories();
+    const food = cats.find((c) => c.name === 'Food & Dining')!;
+    const groceries = cats.find((c) => c.name === 'Groceries')!;
+    const restaurants = cats.find((c) => c.name === 'Restaurants')!;
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-02-05', amount: -4000, description: 'A', categoryId: groceries.id });
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-02-06', amount: -3000, description: 'B', categoryId: restaurants.id });
+
+    await backend.setBudget(food.id, '2024-02', 10000);
+    const row = (await backend.budgetProgress('2024-02')).find((p) => p.categoryId === food.id)!;
+    expect(row.actual).toBe(7000); // groceries 4000 + restaurants 3000 across the subtree
+    expect(row.budget).toBe(10000);
+    expect(row.remaining).toBe(3000);
+  });
+
+  it('rollover carries the unspent balance into later months', async () => {
+    const acct = await account('generic');
+    const groceries = (await backend.listCategories()).find((c) => c.name === 'Groceries')!;
+    // Jan: budget 100.00 (rollover), spend 60.00 -> 40.00 leftover.
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-01-10', amount: -6000, description: 'Jan', categoryId: groceries.id });
+    await backend.setBudget(groceries.id, '2024-01', 10000, true);
+    // Feb: budget 100.00 (rollover), spend 30.00.
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-02-10', amount: -3000, description: 'Feb', categoryId: groceries.id });
+    await backend.setBudget(groceries.id, '2024-02', 10000, true);
+
+    const feb = (await backend.budgetProgress('2024-02')).find((p) => p.categoryId === groceries.id)!;
+    expect(feb).toMatchObject({ carryIn: 4000, baseBudget: 10000, budget: 14000, actual: 3000, remaining: 11000, rollover: true });
+  });
+
+  it('does not carry when rollover is off', async () => {
+    const acct = await account('generic');
+    const groceries = (await backend.listCategories()).find((c) => c.name === 'Groceries')!;
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-01-10', amount: -6000, description: 'Jan', categoryId: groceries.id });
+    await backend.setBudget(groceries.id, '2024-01', 10000, false);
+    await backend.setBudget(groceries.id, '2024-02', 10000, false);
+    const feb = (await backend.budgetProgress('2024-02')).find((p) => p.categoryId === groceries.id)!;
+    expect(feb).toMatchObject({ carryIn: 0, budget: 10000 });
   });
 
   it('progress counts only the target month, not adjacent months', async () => {
@@ -982,6 +1044,10 @@ describe('analytics', () => {
     const cashflow = await backend.cashFlow({});
     expect(cashflow.map((m) => m.month)).toEqual(['2024-01', '2024-02']);
     expect(cashflow[0]!.income).toBe(320000);
+
+    // Income side: the two PAYROLL rows are uncategorized income (positive amounts).
+    const income = await backend.incomeByCategory({});
+    expect(income).toEqual([{ categoryId: null, categoryName: 'Uncategorized', total: 640000 }]);
 
     const networth = await backend.netWorth({});
     const last = networth[networth.length - 1]!;

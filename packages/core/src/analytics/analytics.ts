@@ -92,6 +92,28 @@ export function spendingByCategory(
     .sort((a, b) => b.total - a.total);
 }
 
+/**
+ * Net income per category over the filtered set, descending. The mirror of
+ * spendingByCategory: only income-bucket rows count (an income-kind category
+ * always, or a positive uncategorized amount), and a reversal nets the total
+ * down. Categories that net to exactly zero are dropped.
+ */
+export function incomeByCategory(
+  txns: readonly AnalyticsTxn[],
+  opts: { range?: DateRange; accountIds?: ReadonlySet<number> } = {},
+): CategoryTotal[] {
+  const filtered = filterTxns(txns, opts);
+  const totals = new Map<number | null, number>();
+  for (const t of filtered) {
+    if (bucketFor(t.kind, t.amount) !== 'income') continue;
+    totals.set(t.categoryId, (totals.get(t.categoryId) ?? 0) + t.amount);
+  }
+  return [...totals.entries()]
+    .map(([categoryId, total]) => ({ categoryId, total }))
+    .filter((c) => c.total !== 0)
+    .sort((a, b) => b.total - a.total);
+}
+
 export interface MonthlyCashFlow {
   month: string; // 'YYYY-MM'
   income: number; // positive minor units
@@ -191,31 +213,48 @@ export function netWorthOverTime(
 
 export interface BudgetTarget {
   categoryId: number;
-  amount: number; // positive minor units, monthly target
+  amount: number; // positive minor units, this month's target
+  /** Rolled-over balance from prior months (added to the effective budget). Default 0. */
+  carryIn?: number;
 }
 
 export interface BudgetProgress {
   categoryId: number;
-  budget: number;
-  actual: number; // positive minor units spent
+  baseBudget: number; // this month's own target
+  carryIn: number; // rolled-over balance (0 when not a rollover budget)
+  budget: number; // effective target = baseBudget + carryIn
+  actual: number; // positive minor units spent (subtree total for a group budget)
   remaining: number; // budget - actual (negative = over budget)
   over: boolean;
 }
 
-/** Actual-vs-budget for a single month. */
+/**
+ * Actual-vs-budget for a single month. A budget on a parent ("group") category
+ * counts its whole subtree when `opts.descendants` maps the category to its
+ * descendant ids. `carryIn` on a target (computed upstream from prior months)
+ * makes the effective budget compound for rollover budgets.
+ */
 export function budgetProgress(
   txns: readonly AnalyticsTxn[],
   budgets: readonly BudgetTarget[],
   month: string,
-  opts: { accountIds?: ReadonlySet<number> } = {},
+  opts: { accountIds?: ReadonlySet<number>; descendants?: ReadonlyMap<number, readonly number[]> } = {},
 ): BudgetProgress[] {
   const range: DateRange = { from: `${month}-01`, to: `${month}-31` };
   const spend = spendingByCategory(txns, { range, accountIds: opts.accountIds });
   const spentByCat = new Map<number | null, number>(spend.map((s) => [s.categoryId, s.total]));
 
+  const actualFor = (categoryId: number): number => {
+    let total = spentByCat.get(categoryId) ?? 0;
+    for (const d of opts.descendants?.get(categoryId) ?? []) total += spentByCat.get(d) ?? 0;
+    return total;
+  };
+
   return budgets.map((b) => {
-    const actual = spentByCat.get(b.categoryId) ?? 0;
-    const remaining = b.amount - actual;
-    return { categoryId: b.categoryId, budget: b.amount, actual, remaining, over: remaining < 0 };
+    const carryIn = b.carryIn ?? 0;
+    const budget = b.amount + carryIn;
+    const actual = actualFor(b.categoryId);
+    const remaining = budget - actual;
+    return { categoryId: b.categoryId, baseBudget: b.amount, carryIn, budget, actual, remaining, over: remaining < 0 };
   });
 }

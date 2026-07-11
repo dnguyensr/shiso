@@ -7,6 +7,7 @@ export {
   monthBounds,
   currentMonth,
   shiftMonth,
+  previousRange,
   DATE_RANGE_PRESETS,
   type DateRangePreset,
 } from './dateRange.js';
@@ -14,6 +15,13 @@ export {
 export { fnv1a64, normalizeDescription, contentHash, saltedContentHash } from './hash.js';
 // Merchant normalization
 export { deriveMerchant } from './merchant.js';
+// Recurring detection
+export {
+  detectRecurring,
+  type RecurringTxn,
+  type RecurringSeries,
+  type Cadence,
+} from './recurring.js';
 // Domain types
 export type { ParsedTransaction, RowError, ParseResult, CategoryKind } from './types.js';
 // Adapters
@@ -57,6 +65,7 @@ export {
   monthOf,
   filterTxns,
   spendingByCategory,
+  incomeByCategory,
   cashFlowByMonth,
   netWorthOverTime,
   budgetProgress,

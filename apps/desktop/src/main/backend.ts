@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, isNull, like, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, like, lt, lte, ne, sql } from 'drizzle-orm';
 import {
   parseCsv,
   parseAdapterConfig,
@@ -8,18 +8,22 @@ import {
   categorize,
   normalizeDescription,
   deriveMerchant,
+  detectRecurring,
   saltedContentHash,
   wouldCreateCycle,
   findCategoryConflict,
   ruleMatcherSchema,
   spendingByCategory as calcSpending,
+  incomeByCategory as calcIncome,
   cashFlowByMonth,
   netWorthOverTime,
+  monthBounds,
   budgetProgress as calcBudgetProgress,
   type Rule,
   type RuleMatcher,
   type AnalyticsTxn,
   type CategoryKind,
+  type RecurringSeries,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -157,6 +161,30 @@ export function createBackend(db: DB): ShisoApi {
     const map = new Map<number, CategoryKind>();
     for (const c of db.select().from(categories).all()) map.set(c.id, c.kind);
     return map;
+  };
+
+  /** Map each category to all of its descendant ids (for group/parent budgets). */
+  const buildDescendants = (): Map<number, number[]> => {
+    const cats = db.select({ id: categories.id, parentId: categories.parentId }).from(categories).all();
+    const childrenOf = new Map<number, number[]>();
+    for (const c of cats) {
+      if (c.parentId != null) {
+        const arr = childrenOf.get(c.parentId);
+        if (arr) arr.push(c.id);
+        else childrenOf.set(c.parentId, [c.id]);
+      }
+    }
+    const descOf = new Map<number, number[]>();
+    const collect = (id: number): number[] => {
+      const cached = descOf.get(id);
+      if (cached) return cached;
+      const out: number[] = [];
+      for (const child of childrenOf.get(id) ?? []) out.push(child, ...collect(child));
+      descOf.set(id, out);
+      return out;
+    };
+    for (const c of cats) collect(c.id);
+    return descOf;
   };
 
   // One-time backfill: fill `merchant` for rows that predate the column (a SQL
@@ -879,10 +907,10 @@ export function createBackend(db: DB): ShisoApi {
 
   // ---- budgets -------------------------------------------------------------
 
-  const setBudget = async (categoryId: number, month: string, amount: number): Promise<void> => {
+  const setBudget = async (categoryId: number, month: string, amount: number, rollover = false): Promise<void> => {
     db.insert(budgets)
-      .values({ categoryId, month, amount })
-      .onConflictDoUpdate({ target: [budgets.categoryId, budgets.month], set: { amount } })
+      .values({ categoryId, month, amount, rollover })
+      .onConflictDoUpdate({ target: [budgets.categoryId, budgets.month], set: { amount, rollover } })
       .run();
   };
 
@@ -898,6 +926,7 @@ export function createBackend(db: DB): ShisoApi {
         categoryName: names.get(b.categoryId) ?? 'Unknown',
         month: b.month,
         amount: b.amount,
+        rollover: b.rollover,
       }));
   };
 
@@ -913,8 +942,8 @@ export function createBackend(db: DB): ShisoApi {
     db.transaction(() => {
       for (const b of source) {
         db.insert(budgets)
-          .values({ categoryId: b.categoryId, month: toMonth, amount: b.amount })
-          .onConflictDoUpdate({ target: [budgets.categoryId, budgets.month], set: { amount: b.amount } })
+          .values({ categoryId: b.categoryId, month: toMonth, amount: b.amount, rollover: b.rollover })
+          .onConflictDoUpdate({ target: [budgets.categoryId, budgets.month], set: { amount: b.amount, rollover: b.rollover } })
           .run();
       }
     });
@@ -922,16 +951,55 @@ export function createBackend(db: DB): ShisoApi {
   };
 
   const budgetProgress = async (month: string, filter: AnalyticsFilter = {}): Promise<BudgetProgressDTO[]> => {
-    const rows = analyticsRows({ ...filter });
     const budgetRows = db.select().from(budgets).where(eq(budgets.month, month)).all();
+    if (budgetRows.length === 0) return [];
     const names = categoryNames();
-    const progress = calcBudgetProgress(
-      toAnalyticsTxns(rows),
-      budgetRows.map((b) => ({ categoryId: b.categoryId, amount: b.amount })),
-      month,
-      { accountIds: filter.accountIds?.length ? new Set(filter.accountIds) : undefined },
-    );
-    return progress.map((p) => ({ ...p, categoryName: names.get(p.categoryId) ?? 'Unknown' }));
+    const descendants = buildDescendants();
+    const accountSet = filter.accountIds?.length ? new Set(filter.accountIds) : undefined;
+
+    // Load account-filtered history once (rollover needs prior months too) and
+    // memoize per-month subtree spend maps.
+    const analytics = toAnalyticsTxns(analyticsRows({ accountIds: filter.accountIds }));
+    const spendByMonth = new Map<string, Map<number | null, number>>();
+    const spendMapFor = (m: string) => {
+      let map = spendByMonth.get(m);
+      if (!map) {
+        map = new Map(calcSpending(analytics, { range: monthBounds(m), accountIds: accountSet }).map((s) => [s.categoryId, s.total]));
+        spendByMonth.set(m, map);
+      }
+      return map;
+    };
+    const subtreeSpend = (categoryId: number, map: Map<number | null, number>): number => {
+      let total = map.get(categoryId) ?? 0;
+      for (const d of descendants.get(categoryId) ?? []) total += map.get(d) ?? 0;
+      return total;
+    };
+
+    // Rolled-over balance = sum over prior rollover-budget months of (target − subtree spend).
+    const carryInFor = (categoryId: number): number => {
+      const priors = db
+        .select()
+        .from(budgets)
+        .where(and(eq(budgets.categoryId, categoryId), eq(budgets.rollover, true), lt(budgets.month, month)))
+        .all();
+      let carry = 0;
+      for (const p of priors) carry += p.amount - subtreeSpend(categoryId, spendMapFor(p.month));
+      return carry;
+    };
+
+    const targets = budgetRows.map((b) => ({
+      categoryId: b.categoryId,
+      amount: b.amount,
+      carryIn: b.rollover ? carryInFor(b.categoryId) : 0,
+    }));
+
+    const progress = calcBudgetProgress(analytics, targets, month, { accountIds: accountSet, descendants });
+    const rolloverById = new Map(budgetRows.map((b) => [b.categoryId, b.rollover]));
+    return progress.map((p) => ({
+      ...p,
+      categoryName: names.get(p.categoryId) ?? 'Unknown',
+      rollover: rolloverById.get(p.categoryId) ?? false,
+    }));
   };
 
   // ---- analytics -----------------------------------------------------------
@@ -940,6 +1008,18 @@ export function createBackend(db: DB): ShisoApi {
     const rows = analyticsRows(filter);
     const names = categoryNames();
     return calcSpending(toAnalyticsTxns(rows), {
+      accountIds: filter.accountIds?.length ? new Set(filter.accountIds) : undefined,
+    }).map((s) => ({
+      categoryId: s.categoryId,
+      categoryName: s.categoryId === null ? 'Uncategorized' : names.get(s.categoryId) ?? 'Unknown',
+      total: s.total,
+    }));
+  };
+
+  const incomeByCategory = async (filter: AnalyticsFilter): Promise<NamedCategoryTotal[]> => {
+    const rows = analyticsRows(filter);
+    const names = categoryNames();
+    return calcIncome(toAnalyticsTxns(rows), {
       accountIds: filter.accountIds?.length ? new Set(filter.accountIds) : undefined,
     }).map((s) => ({
       categoryId: s.categoryId,
@@ -984,6 +1064,17 @@ export function createBackend(db: DB): ShisoApi {
       .filter((a) => !filter.accountIds?.length || filter.accountIds.includes(a.id))
       .map((a) => ({ accountId: a.id, startingBalance: a.startingBalance }));
     return netWorthOverTime(toAnalyticsTxns(rows), seeds);
+  };
+
+  const listRecurring = async (): Promise<RecurringSeries[]> => {
+    // Recurring patterns span all history; only real spending/income counts, so
+    // transfers and rows without a derived merchant are excluded.
+    const rows = db
+      .select({ merchant: transactions.merchant, postedDate: transactions.postedDate, amount: transactions.amount })
+      .from(transactions)
+      .where(and(ne(transactions.merchant, ''), eq(transactions.isTransfer, false)))
+      .all();
+    return detectRecurring(rows);
   };
 
   // ---- data management -----------------------------------------------------
@@ -1094,9 +1185,11 @@ export function createBackend(db: DB): ShisoApi {
     copyBudgets,
     budgetProgress,
     spendingByCategory,
+    incomeByCategory,
     spendingByMerchant,
     cashFlow,
     netWorth,
+    listRecurring,
     exportData,
     importData,
   };

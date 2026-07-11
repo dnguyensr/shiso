@@ -3,7 +3,10 @@ import type {
   MonthlyCashFlow,
   NetWorthPoint,
   DedupStatus,
+  RecurringSeries,
 } from '@shiso/core';
+
+export type { RecurringSeries } from '@shiso/core';
 
 /**
  * The IPC contract shared by the main process (implementation), the preload
@@ -250,10 +253,13 @@ export interface UpdateRuleInput {
 export interface BudgetProgressDTO {
   categoryId: number;
   categoryName: string;
-  budget: number;
-  actual: number;
+  baseBudget: number; // this month's own target
+  carryIn: number; // rolled-over balance (0 when not a rollover budget)
+  budget: number; // effective target = baseBudget + carryIn
+  actual: number; // subtree total for a group (parent) budget
   remaining: number;
   over: boolean;
+  rollover: boolean;
 }
 
 export interface BudgetDTO {
@@ -261,6 +267,7 @@ export interface BudgetDTO {
   categoryName: string;
   month: string; // 'YYYY-MM'
   amount: number; // positive minor units
+  rollover: boolean;
 }
 
 /**
@@ -360,7 +367,7 @@ export interface ShisoApi {
   applyRules(): Promise<number>;
 
   // Budgets
-  setBudget(categoryId: number, month: string, amount: number): Promise<void>;
+  setBudget(categoryId: number, month: string, amount: number, rollover?: boolean): Promise<void>;
   listBudgets(month: string): Promise<BudgetDTO[]>;
   deleteBudget(categoryId: number, month: string): Promise<void>;
   /** Copy every target from one month into another (upsert); returns count copied. */
@@ -369,10 +376,14 @@ export interface ShisoApi {
 
   // Analytics
   spendingByCategory(filter: AnalyticsFilter): Promise<NamedCategoryTotal[]>;
+  /** Income per category (the mirror of spendingByCategory), descending. */
+  incomeByCategory(filter: AnalyticsFilter): Promise<NamedCategoryTotal[]>;
   /** Total spend + transaction count per merchant, descending. */
   spendingByMerchant(filter: AnalyticsFilter): Promise<MerchantTotal[]>;
   cashFlow(filter: AnalyticsFilter): Promise<MonthlyCashFlow[]>;
   netWorth(filter: AnalyticsFilter): Promise<NetWorthPoint[]>;
+  /** Detected recurring series (subscriptions, bills, paychecks), soonest next date first. */
+  listRecurring(): Promise<RecurringSeries[]>;
 
   // Data management
   exportData(): Promise<ExportBundle>;
@@ -430,9 +441,11 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'copyBudgets',
   'budgetProgress',
   'spendingByCategory',
+  'incomeByCategory',
   'spendingByMerchant',
   'cashFlow',
   'netWorth',
+  'listRecurring',
   'exportData',
   'importData',
 ];

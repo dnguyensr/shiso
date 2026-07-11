@@ -107,6 +107,8 @@ export const budgets = sqliteTable(
       .references(() => categories.id, { onDelete: 'cascade' }),
     month: text('month').notNull(), // 'YYYY-MM'
     amount: integer('amount').notNull(),
+    // When true, unspent/overspent balance carries into later months.
+    rollover: integer('rollover', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => ({
     uniqCatMonth: uniqueIndex('uniq_budget_cat_month').on(t.categoryId, t.month),

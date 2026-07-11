@@ -126,8 +126,18 @@ ALTER TABLE transactions ADD COLUMN merchant TEXT NOT NULL DEFAULT '';
 CREATE INDEX idx_txn_merchant ON transactions(merchant);
 `;
 
+/**
+ * Rollover budgets: when set, a category's unspent (or overspent) balance carries
+ * into the next month, so the effective target compounds. Off by default keeps
+ * existing budgets behaving exactly as before.
+ */
+const BUDGET_ROLLOVER = /* sql */ `
+ALTER TABLE budgets ADD COLUMN rollover INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
   { version: 3, name: 'merchants', sql: MERCHANTS },
+  { version: 4, name: 'budget-rollover', sql: BUDGET_ROLLOVER },
 ];

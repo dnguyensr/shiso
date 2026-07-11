@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   spendingByCategory,
+  incomeByCategory,
   cashFlowByMonth,
   netWorthOverTime,
   budgetProgress,
@@ -24,6 +25,13 @@ describe('spendingByCategory', () => {
       { categoryId: 10, total: 8000 },
       { categoryId: 11, total: 2000 },
     ]);
+  });
+});
+
+describe('incomeByCategory', () => {
+  it('sums income per category, excluding expenses and transfers', () => {
+    const result = incomeByCategory(txns);
+    expect(result).toEqual([{ categoryId: 1, total: 250000 }]);
   });
 });
 
@@ -55,7 +63,7 @@ describe('kind-aware netting of refunds', () => {
 
   it('budget actual reflects the net (over-refunded shows as under budget)', () => {
     const [row] = budgetProgress(refunded, [{ categoryId: 20, amount: 10000 }], '2024-01');
-    expect(row).toEqual({ categoryId: 20, budget: 10000, actual: -3000, remaining: 13000, over: false });
+    expect(row).toEqual({ categoryId: 20, baseBudget: 10000, carryIn: 0, budget: 10000, actual: -3000, remaining: 13000, over: false });
   });
 
   it('a reversal in an income category reduces income, not expense', () => {
@@ -91,6 +99,28 @@ describe('netWorthOverTime', () => {
 describe('budgetProgress', () => {
   it('compares actual spend against monthly targets', () => {
     const result = budgetProgress(txns, [{ categoryId: 10, amount: 6000 }], '2024-01');
-    expect(result[0]).toEqual({ categoryId: 10, budget: 6000, actual: 8000, remaining: -2000, over: true });
+    expect(result[0]).toEqual({
+      categoryId: 10,
+      baseBudget: 6000,
+      carryIn: 0,
+      budget: 6000,
+      actual: 8000,
+      remaining: -2000,
+      over: true,
+    });
+  });
+
+  it('a group budget counts the category subtree (descendants)', () => {
+    // Budget the parent (1) with children 10 (groceries) + 11 (dining) as descendants.
+    const descendants = new Map<number, number[]>([[1, [10, 11]]]);
+    const [row] = budgetProgress(txns, [{ categoryId: 1, amount: 15000 }], '2024-01', { descendants });
+    // Jan groceries 8000 + dining 2000 = 10000 across the subtree.
+    expect(row).toMatchObject({ categoryId: 1, budget: 15000, actual: 10000, remaining: 5000, over: false });
+  });
+
+  it('carryIn compounds the effective budget', () => {
+    const [row] = budgetProgress(txns, [{ categoryId: 10, amount: 6000, carryIn: 2500 }], '2024-01');
+    // Effective 8500 vs actual 8000 -> $5 under.
+    expect(row).toMatchObject({ baseBudget: 6000, carryIn: 2500, budget: 8500, actual: 8000, remaining: 500, over: false });
   });
 });

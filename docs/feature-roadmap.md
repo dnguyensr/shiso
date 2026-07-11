@@ -82,14 +82,23 @@ or deferred.
    backfilled on startup), populated on import + manual entry and user-overridable in the
    edit modal. New `spendingByMerchant` analytics + a **Merchants** view (spend + count per
    merchant, drill-through to filtered transactions). Sharpens recurring detection next.
-6. **Recurring transaction detection.** Pure function over local history — detect
-   subscriptions/recurring merchants, surface upcoming, flag price changes. Feeds
-   bills without needing sync.
-7. **Reports & trends.** Month-over-month / year-over-year comparisons, income
-   breakdown, and a cash-flow **Sankey**. All computable from existing data; extends
-   the analytics module we already have.
-8. **Budget improvements — rollover + category-group budgets.** Extends the current
-   budget model; frequently requested; no external dependency.
+6. ✅ **Recurring transaction detection.** *Done.* `detectRecurring` (core) groups by
+   merchant, finds a dominant cadence (weekly→yearly) in the day-gaps, reports the typical
+   amount + predicted next date, flags variable bills and price changes. Backend
+   `listRecurring` (non-transfer, merchant-bearing rows) + a **Recurring** view (est.
+   monthly spend, due-soon highlighting, price-change badge, drill-through to the merchant).
+7. ✅ **Reports & trends.** *Done.* A **Reports** view: period-vs-previous comparison tiles
+   (income/spending/net, `previousRange` equal-length window), a cash-flow **Sankey**
+   (income sources → total → expense categories + savings), income-by-source donut, and a
+   "biggest spending changes" table. New core `incomeByCategory` + `previousRange`; charts use
+   the dataviz skill's **validated** categorical palette (in `components/palette.ts`) — the old
+   Dashboard palette failed CVD/chroma checks and is a candidate to migrate onto this next.
+8. ✅ **Budget improvements — rollover + category-group budgets.** *Done.* `budgetProgress`
+   is now group-aware (a budget on a parent counts its whole subtree via a descendants map)
+   and rollover-aware (a `rollover` flag, migration v4; unspent/overspent balances carry
+   forward as `carryIn`, compounding the effective budget). The Budgets view shows the
+   expense tree indented, a per-row roll toggle, and a "rolled" carry badge; the Dashboard
+   panel picks up subtree actuals + effective budgets for free.
 
 ### Tier 3 — Valuable but bigger, or partial offline fit
 

@@ -66,6 +66,24 @@ export function monthBounds(month: string): { from: string; to: string } {
 }
 
 /**
+ * The equal-length window immediately before `range`, for period-over-period
+ * comparison (this month vs last, this year vs last, etc.). Returns null when the
+ * range is open-ended (no meaningful "previous" for "all time"). Inclusive dates,
+ * UTC math.
+ */
+export function previousRange(range: DateRange): { from: string; to: string } | null {
+  if (!range.from || !range.to) return null;
+  const DAY = 86400000;
+  const from = Date.parse(`${range.from}T00:00:00Z`);
+  const to = Date.parse(`${range.to}T00:00:00Z`);
+  if (Number.isNaN(from) || Number.isNaN(to) || to < from) return null;
+  const lengthDays = Math.round((to - from) / DAY) + 1; // inclusive
+  const prevTo = from - DAY;
+  const prevFrom = prevTo - (lengthDays - 1) * DAY;
+  return { from: iso(new Date(prevFrom)), to: iso(new Date(prevTo)) };
+}
+
+/**
  * Resolve a preset to a concrete inclusive date range. `today` (ISO
  * 'YYYY-MM-DD') is injected for testability and defaults to the real today.
  * For `custom`, the caller's `from`/`to` are passed through unchanged.

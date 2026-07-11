@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveDateRange, monthBounds, shiftMonth } from './dateRange.js';
+import { resolveDateRange, monthBounds, shiftMonth, previousRange } from './dateRange.js';
 
 // A fixed "today" mid-month in a leap year to exercise boundary math.
 const TODAY = '2024-02-15';
@@ -84,5 +84,28 @@ describe('shiftMonth', () => {
     expect(shiftMonth('2024-12', 1)).toBe('2025-01');
     expect(shiftMonth('2024-01', -1)).toBe('2023-12');
     expect(shiftMonth('2024-03', -14)).toBe('2023-01');
+  });
+});
+
+describe('previousRange', () => {
+  it('returns the equal-length window immediately before (month vs month)', () => {
+    // February 2024 is 29 days -> the 29 days ending Jan 31 (Jan 3 – Jan 31).
+    expect(previousRange({ from: '2024-02-01', to: '2024-02-29' })).toEqual({
+      from: '2024-01-03',
+      to: '2024-01-31',
+    });
+  });
+
+  it('handles a full-year window (equal length, so a leap year dips into the prior year)', () => {
+    // 2024 is 366 days; the equal-length window ends Dec 31 2023 and spans 366 days.
+    expect(previousRange({ from: '2024-01-01', to: '2024-12-31' })).toEqual({
+      from: '2022-12-31',
+      to: '2023-12-31',
+    });
+  });
+
+  it('is null for an open-ended range', () => {
+    expect(previousRange({})).toBeNull();
+    expect(previousRange({ from: '2024-01-01' })).toBeNull();
   });
 });
