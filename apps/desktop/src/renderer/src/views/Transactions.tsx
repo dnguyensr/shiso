@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { parseAmountToMinor, formatMinor } from '@shiso/core';
-import { api, formatCurrency } from '../api';
+import { api, formatCurrency, fileToBase64, formatBytes } from '../api';
 import { Button, Card, Field, Modal, PageHeader, Empty, inputClass, queryState } from '../components/ui';
 import { useAppStore } from '../store';
 import type {
+  AddAttachmentInput,
+  AttachmentDTO,
   BulkTxnPatch,
   CreateTxnInput,
   SplitInput,
@@ -516,6 +518,17 @@ export default function Transactions() {
                             {tg.name}
                           </span>
                         ))}
+                        {t.attachmentCount > 0 && (
+                          <button
+                            type="button"
+                            className="ml-1.5 text-xs text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400"
+                            data-testid={`txn-attachments-${t.id}`}
+                            title={`${t.attachmentCount} attachment${t.attachmentCount > 1 ? 's' : ''}`}
+                            onClick={() => void openEdit(t)}
+                          >
+                            📎{t.attachmentCount > 1 ? ` ${t.attachmentCount}` : ''}
+                          </button>
+                        )}
                       </td>
                       <td>
                         {t.splitCount > 0 ? (
@@ -820,6 +833,8 @@ export default function Transactions() {
               </div>
             )}
 
+            {editTxn && <AttachmentsPanel txnId={editTxn.id} />}
+
             {form.amount !== '' && !amountValid && (
               <p className="text-xs text-rose-600">Enter a valid amount, e.g. -12.34</p>
             )}
@@ -834,6 +849,144 @@ export default function Transactions() {
           </form>
         </Modal>
       )}
+    </div>
+  );
+}
+
+/**
+ * Attach receipts/invoices to a saved transaction. Files are read to base64 in the
+ * renderer and stored in the DB; preview fetches the bytes on demand and builds a
+ * data URL (image previews inline; any type can be downloaded).
+ */
+function AttachmentsPanel({ txnId }: { txnId: number }) {
+  const qc = useQueryClient();
+  const list = useQuery({ queryKey: ['attachments', txnId], queryFn: () => api.listAttachments(txnId) });
+  const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ id: number; url: string; isImage: boolean; filename: string } | null>(null);
+
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['attachments', txnId] });
+    // Keep the transaction list's 📎 count in sync.
+    qc.invalidateQueries({ queryKey: ['transactions'] });
+  };
+  const add = useMutation({
+    mutationFn: (input: AddAttachmentInput) => api.addAttachment(txnId, input),
+    onSuccess: refresh,
+    onError: (e) => setError(e instanceof Error ? e.message : String(e)),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteAttachment(id),
+    onSuccess: (_data, id) => {
+      if (preview?.id === id) setPreview(null);
+      refresh();
+    },
+  });
+
+  const onPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setError(null);
+    const file = e.target.files?.[0];
+    e.target.value = ''; // allow re-picking the same file
+    if (!file) return;
+    try {
+      const data = await fileToBase64(file);
+      add.mutate({ filename: file.name, mimeType: file.type, data });
+    } catch {
+      setError('Could not read that file');
+    }
+  };
+
+  const togglePreview = async (a: AttachmentDTO) => {
+    if (preview?.id === a.id) {
+      setPreview(null);
+      return;
+    }
+    const full = await api.readAttachment(a.id);
+    if (!full) return;
+    const mime = full.mimeType || 'application/octet-stream';
+    setPreview({
+      id: a.id,
+      url: `data:${mime};base64,${full.data}`,
+      isImage: mime.startsWith('image/'),
+      filename: full.filename,
+    });
+  };
+
+  // Non-images can't preview inline — fetch the bytes and save them to Downloads.
+  const download = async (a: AttachmentDTO) => {
+    const full = await api.readAttachment(a.id);
+    if (!full) return;
+    const link = document.createElement('a');
+    link.href = `data:${full.mimeType || 'application/octet-stream'};base64,${full.data}`;
+    link.download = full.filename;
+    link.click();
+  };
+
+  const rows = list.data ?? [];
+
+  return (
+    <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800" data-testid="txn-attachments-panel">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-xs font-medium text-slate-500">Attachments</span>
+        <label className="cursor-pointer text-xs text-emerald-700 underline dark:text-emerald-400">
+          Add file…
+          <input
+            type="file"
+            className="hidden"
+            data-testid="txn-attachment-input"
+            accept="image/*,application/pdf"
+            onChange={(e) => void onPick(e)}
+          />
+        </label>
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="text-xs text-slate-400">No files attached. Add a receipt or invoice (image or PDF).</p>
+      ) : (
+        <ul className="space-y-1">
+          {rows.map((a) => {
+            const isImage = a.mimeType.startsWith('image/');
+            return (
+              <li key={a.id} className="flex items-center gap-2 text-sm" data-testid={`txn-attachment-${a.id}`}>
+                <span className="min-w-0 flex-1 truncate" title={a.filename}>
+                  📎 {a.filename}
+                </span>
+                <span className="whitespace-nowrap text-xs text-slate-400">{formatBytes(a.size)}</span>
+                {isImage ? (
+                  <button type="button" className="text-xs text-emerald-700 hover:underline dark:text-emerald-400" onClick={() => void togglePreview(a)}>
+                    {preview?.id === a.id ? 'hide' : 'view'}
+                  </button>
+                ) : (
+                  <button type="button" className="text-xs text-emerald-700 hover:underline dark:text-emerald-400" onClick={() => void download(a)}>
+                    download
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="text-xs text-rose-500 hover:underline"
+                  data-testid={`txn-attachment-delete-${a.id}`}
+                  onClick={() => confirm(`Remove "${a.filename}"?`) && remove.mutate(a.id)}
+                >
+                  delete
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {preview && (
+        <div className="mt-3" data-testid="txn-attachment-preview">
+          {preview.isImage ? (
+            <img src={preview.url} alt={preview.filename} className="max-h-64 max-w-full rounded border border-slate-200 dark:border-slate-700" />
+          ) : (
+            <a href={preview.url} download={preview.filename} className="text-xs text-emerald-700 underline dark:text-emerald-400">
+              Download {preview.filename} to open
+            </a>
+          )}
+        </div>
+      )}
+
+      {error && <p className="mt-2 text-xs text-rose-600">{error}</p>}
     </div>
   );
 }

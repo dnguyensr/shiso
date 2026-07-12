@@ -147,6 +147,19 @@ async function main() {
   console.log('alerts:', alerts.map((a) => `${a.severity}:${a.kind}:${a.title}`));
   assert.ok(Array.isArray(alerts), 'listAlerts should return an array');
 
+  // 13. Attachments — attach a tiny file to a transaction and read it back.
+  const someTxn = (await backend.listTransactions({ limit: 1 })).rows[0]!;
+  const data = Buffer.from('receipt bytes').toString('base64');
+  const attachment = await backend.addAttachment(someTxn.id, { filename: 'receipt.txt', mimeType: 'text/plain', data });
+  const readBack = await backend.readAttachment(attachment.id);
+  console.log('attachment:', attachment.filename, attachment.size, 'bytes; readable:', readBack?.data === data);
+  assert.equal(readBack?.data, data, 'attachment should read back identically');
+  assert.equal(
+    (await backend.listTransactions({ limit: 1000 })).rows.find((r) => r.id === someTxn.id)?.attachmentCount,
+    1,
+    'transaction should report one attachment',
+  );
+
   close();
   console.log('\n✅ smoke test passed');
 }

@@ -96,8 +96,32 @@ export interface TransactionDTO {
   source: 'import' | 'manual';
   /** Number of split lines overlaying this transaction; 0 = a plain single-category row. */
   splitCount: number;
+  /** Number of files (receipts/invoices) attached to this transaction. */
+  attachmentCount: number;
   /** Tags attached to this transaction. */
   tags: TagDTO[];
+}
+
+/** Metadata for one attached file (never carries the bytes — use `readAttachment`). */
+export interface AttachmentDTO {
+  id: number;
+  transactionId: number;
+  filename: string;
+  mimeType: string;
+  size: number; // original bytes
+  createdAt: string;
+}
+
+/** An attachment's metadata plus its base64-encoded contents, for preview/download. */
+export interface AttachmentData extends AttachmentDTO {
+  data: string; // base64
+}
+
+/** A file to attach to a transaction; `data` is the base64-encoded contents. */
+export interface AddAttachmentInput {
+  filename: string;
+  mimeType?: string;
+  data: string; // base64
 }
 
 /** A split line reallocating part of a transaction's amount to a category. */
@@ -386,6 +410,7 @@ export interface ExportBundle {
   bills: unknown[];
   tags: unknown[];
   transactionTags: unknown[];
+  attachments: unknown[];
 }
 
 export interface ShisoApi {
@@ -434,6 +459,15 @@ export interface ShisoApi {
   /** Remove all split lines, restoring the transaction's own category. */
   clearTransactionSplits(txnId: number): Promise<void>;
   listTransactionSplits(txnId: number): Promise<SplitDTO[]>;
+
+  // Attachments
+  /** Metadata for the files attached to a transaction, oldest first. */
+  listAttachments(txnId: number): Promise<AttachmentDTO[]>;
+  /** Attach a file (base64) to a transaction; returns its metadata. */
+  addAttachment(txnId: number, input: AddAttachmentInput): Promise<AttachmentDTO>;
+  /** Fetch one attachment's metadata + base64 contents for preview/download; null if gone. */
+  readAttachment(id: number): Promise<AttachmentData | null>;
+  deleteAttachment(id: number): Promise<void>;
 
   // Tags
   /** All tags with usage counts, ordered by name. */
@@ -535,6 +569,10 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'setTransactionSplits',
   'clearTransactionSplits',
   'listTransactionSplits',
+  'listAttachments',
+  'addAttachment',
+  'readAttachment',
+  'deleteAttachment',
   'listTags',
   'createTag',
   'renameTag',

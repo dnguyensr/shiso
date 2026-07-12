@@ -14,12 +14,13 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
 
 - **Accounts** — manual, 7 types (checking/savings/credit_card/cash/investment/loan/other), starting balance
 - **CSV import** — per-institution adapters (built-in + custom adapter editor + inference), dedup, near-duplicate review queue with merge
-- **Transactions** — fully editable ledger: list with filters (account/date/category/tag/merchant/search/needs-review), manual entry, full editing (amount/date/description/account), splits, bulk edit/delete, category assignment, transfer flag, notes
+- **Transactions** — fully editable ledger: list with filters (account/date/category/tag/merchant/search/needs-review), manual entry, full editing (amount/date/description/account), splits, bulk edit/delete, category assignment, transfer flag, notes, file attachments (receipts/invoices)
 - **Tags** — full API + UI: assign, filter, manage with usage counts
 - **Categorization** — hierarchical categories (income/expense/transfer kinds), rules engine (matchers, priority, dry-run test, apply, auto-make-rule)
 - **Budgets** — per-category monthly targets (incl. group + rollover budgets), copy-from-month, progress bars
 - **Goals** — savings + debt-payoff targets tracked against linked-account balances
 - **Bills** — manual bill tracking on a cadence, paid/overdue auto-detected from the ledger, add-from-recurring
+- **Alerts** — ranked feed of overdue/due bills, over/near budgets, off-track goals, low balances; nav badge + opt-in native notifications
 - **Reports** — merchant view, recurring detection, Sankey/trends/comparisons
 - **Dashboard** — spending by category (pie), cash flow (bar), net worth over time (area), budget progress
 - **Data** — full export/import bundle
@@ -34,7 +35,7 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
 - ✅ **Split transactions** — done (`transaction_splits` overlay, analytics-aware).
 - ✅ **Bulk edit** — done (select-many recategorize / mark-transfer / delete).
 - ✅ **Tags UI/API** — done (assign, filter, manage).
-- **Attachments / receipts** — attach an image or PDF to a transaction.
+- ✅ **Attachments / receipts** — done (attach images/PDFs to a transaction, stored in the DB).
 - **Saved searches / saved filters.**
 
 ### Planning
@@ -127,7 +128,14 @@ or deferred.
     to the relevant screen), a rose nav badge counting actionable (non-info) alerts, and an
     opt-in **desktop notifications** toggle (Settings) that fires a native notification for
     each newly-appearing alert while the app is open (seeds silently on launch, so no burst).
-12. **Attachments / receipts.** Straightforward local file storage; niche.
+12. ✅ **Attachments / receipts.** *Done.* Attach images/PDFs to a transaction. Bytes are
+    stored base64 in a new `attachments` table (migration v7, export bundle v5) rather than
+    as loose files, so the whole dataset stays in the one SQLite file — backup, export, and
+    portability come for free (cap 10MB/file). Backend `addAttachment`/`listAttachments`
+    (metadata only)/`readAttachment` (bytes on demand)/`deleteAttachment`, plus an
+    `attachmentCount` on each `TransactionDTO`. UI: an Attachments panel in the transaction
+    edit modal (add via file picker, inline image preview, download, delete) and a 📎 badge
+    in the ledger row.
 13. **Custom / configurable dashboard.** Nice-to-have; do it once there are more
     widgets worth arranging.
 
@@ -142,9 +150,11 @@ or deferred.
 
 ## Suggested next slice
 
-Tier 1 and Tier 2 are complete; Goals (#9), Bills (#10), and Alerts (#11) are
-done. Remaining Tier 3 items are independent nice-to-haves:
-**attachments / receipts (#12)** — straightforward local file storage (store a
-copy under the app data dir, reference it from a transaction), and a
-**configurable dashboard (#13)** — now that there are many widgets worth
-arranging. Neither has groundwork blocking it; pick by user value.
+Tier 1 and Tier 2 are complete; Goals (#9), Bills (#10), Alerts (#11), and
+Attachments (#12) are done. The last Tier-3 item is the
+**custom / configurable dashboard (#13)** — now that there are many widgets
+worth arranging (spending pie, cash-flow bar, net-worth area, budget progress,
+plus the newer alerts/bills/goals summaries), let users choose and reorder them.
+Beyond Tier 3, the remaining gaps are the smaller **saved searches / saved
+filters** and the deferred, online-only items (multi-currency FX, live
+investment prices).

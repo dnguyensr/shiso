@@ -178,6 +178,24 @@ CREATE TABLE bills (
 );
 `;
 
+/**
+ * Attachments: receipts/invoices attached to a transaction. Bytes are stored
+ * base64-encoded in `data` so the whole dataset stays in one SQLite file (no
+ * loose files to lose or back up separately). Cascades away with its transaction.
+ */
+const ATTACHMENTS = /* sql */ `
+CREATE TABLE attachments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  data TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_attachment_txn ON attachments(transaction_id);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -185,4 +203,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 4, name: 'budget-rollover', sql: BUDGET_ROLLOVER },
   { version: 5, name: 'goals', sql: GOALS },
   { version: 6, name: 'bills', sql: BILLS },
+  { version: 7, name: 'attachments', sql: ATTACHMENTS },
 ];

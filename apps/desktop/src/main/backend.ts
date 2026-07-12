@@ -34,6 +34,7 @@ import type { DB } from './db/client.js';
 import {
   accounts,
   adapters,
+  attachments,
   bills,
   budgets,
   categories,
@@ -47,9 +48,12 @@ import {
 } from './db/schema.js';
 import type {
   AccountDTO,
+  AddAttachmentInput,
   AdapterDTO,
   AlertDTO,
   AnalyticsFilter,
+  AttachmentDTO,
+  AttachmentData,
   BudgetDTO,
   BudgetProgressDTO,
   BulkTxnPatch,
@@ -533,9 +537,10 @@ export function createBackend(db: DB): ShisoApi {
       .offset(query.offset ?? 0)
       .all();
 
-    // Split counts + tags for just this page (grouped), so the list can render
-    // both without an extra query per row.
+    // Split counts + attachment counts + tags for just this page (grouped), so the
+    // list can render all three without an extra query per row.
     const counts = new Map<number, number>();
+    const attachmentCounts = new Map<number, number>();
     const tagsByTxn = new Map<number, TagDTO[]>();
     if (rows.length) {
       const pageIds = rows.map((r) => r.id);
@@ -546,6 +551,14 @@ export function createBackend(db: DB): ShisoApi {
         .groupBy(transactionSplits.transactionId)
         .all();
       for (const g of grouped) counts.set(g.txnId, g.n);
+
+      const attachGrouped = db
+        .select({ txnId: attachments.transactionId, n: sql<number>`count(*)` })
+        .from(attachments)
+        .where(inArray(attachments.transactionId, pageIds))
+        .groupBy(attachments.transactionId)
+        .all();
+      for (const g of attachGrouped) attachmentCounts.set(g.txnId, g.n);
 
       const tagRows = db
         .select({ txnId: transactionTags.transactionId, id: tags.id, name: tags.name })
@@ -561,7 +574,12 @@ export function createBackend(db: DB): ShisoApi {
       }
     }
 
-    return { total, rows: rows.map((r) => toTransactionDTO(r, counts.get(r.id) ?? 0, tagsByTxn.get(r.id) ?? [])) };
+    return {
+      total,
+      rows: rows.map((r) =>
+        toTransactionDTO(r, counts.get(r.id) ?? 0, tagsByTxn.get(r.id) ?? [], attachmentCounts.get(r.id) ?? 0),
+      ),
+    };
   };
 
   const setTransactionCategory = async (
@@ -719,6 +737,58 @@ export function createBackend(db: DB): ShisoApi {
 
   const clearTransactionSplits = async (txnId: number): Promise<void> => {
     db.delete(transactionSplits).where(eq(transactionSplits.transactionId, txnId)).run();
+  };
+
+  // ---- attachments ---------------------------------------------------------
+
+  // Bytes live base64 in the row, so cap the size to keep the SQLite file (and
+  // every export bundle) sane; receipts are well under this.
+  const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+  const toAttachmentDTO = (a: typeof attachments.$inferSelect): AttachmentDTO => ({
+    id: a.id,
+    transactionId: a.transactionId,
+    filename: a.filename,
+    mimeType: a.mimeType,
+    size: a.size,
+    createdAt: a.createdAt,
+  });
+
+  const listAttachments = async (txnId: number): Promise<AttachmentDTO[]> =>
+    db
+      .select()
+      .from(attachments)
+      .where(eq(attachments.transactionId, txnId))
+      .orderBy(asc(attachments.id))
+      .all()
+      .map(toAttachmentDTO);
+
+  const addAttachment = async (txnId: number, input: AddAttachmentInput): Promise<AttachmentDTO> => {
+    if (!db.select().from(transactions).where(eq(transactions.id, txnId)).get())
+      throw new Error(`Unknown transaction: ${txnId}`);
+    const filename = input.filename?.trim();
+    if (!filename) throw new Error('A filename is required');
+    const data = input.data ?? '';
+    if (!data) throw new Error('Attachment is empty');
+    const size = Buffer.byteLength(data, 'base64');
+    if (size > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`Attachment is too large (${Math.round(size / 1048576)}MB); max is ${MAX_ATTACHMENT_BYTES / 1048576}MB`);
+    }
+    const [row] = db
+      .insert(attachments)
+      .values({ transactionId: txnId, filename, mimeType: input.mimeType ?? '', size, data })
+      .returning()
+      .all();
+    return toAttachmentDTO(row!);
+  };
+
+  const readAttachment = async (id: number): Promise<AttachmentData | null> => {
+    const row = db.select().from(attachments).where(eq(attachments.id, id)).get();
+    return row ? { ...toAttachmentDTO(row), data: row.data } : null;
+  };
+
+  const deleteAttachment = async (id: number): Promise<void> => {
+    db.delete(attachments).where(eq(attachments.id, id)).run();
   };
 
   // ---- tags ----------------------------------------------------------------
@@ -1365,11 +1435,11 @@ export function createBackend(db: DB): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 4;
+  const EXPORT_VERSION = 5;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
-  // `goals`, v3 predates `bills` (each defaults to empty).
-  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4]);
+  // `goals`, v3 predates `bills`, v4 predates `attachments` (each defaults to empty).
+  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5]);
 
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
@@ -1386,6 +1456,7 @@ export function createBackend(db: DB): ShisoApi {
     bills: db.select().from(bills).all(),
     tags: db.select().from(tags).all(),
     transactionTags: db.select().from(transactionTags).all(),
+    attachments: db.select().from(attachments).all(),
   });
 
   const importData = async (bundle: ExportBundle): Promise<void> => {
@@ -1404,6 +1475,7 @@ export function createBackend(db: DB): ShisoApi {
       db.delete(goals).run();
       db.delete(budgets).run();
       db.delete(rules).run();
+      db.delete(attachments).run();
       db.delete(transactionSplits).run();
       db.delete(transactions).run();
       db.delete(importBatches).run();
@@ -1419,6 +1491,8 @@ export function createBackend(db: DB): ShisoApi {
       for (const r of rows<typeof transactions.$inferInsert>(bundle.transactions)) db.insert(transactions).values(r).run();
       // Splits reference transactions; absent in v1 bundles (defaults to []).
       for (const r of rows<typeof transactionSplits.$inferInsert>(bundle.transactionSplits)) db.insert(transactionSplits).values(r).run();
+      // Attachments reference transactions; absent in pre-v5 bundles (defaults to []).
+      for (const r of rows<typeof attachments.$inferInsert>(bundle.attachments)) db.insert(attachments).values(r).run();
       for (const r of rows<typeof rules.$inferInsert>(bundle.rules)) db.insert(rules).values(r).run();
       for (const r of rows<typeof budgets.$inferInsert>(bundle.budgets)) db.insert(budgets).values(r).run();
       // Goals/bills are standalone; absent in older bundles (default to []).
@@ -1456,6 +1530,10 @@ export function createBackend(db: DB): ShisoApi {
     setTransactionSplits,
     clearTransactionSplits,
     listTransactionSplits,
+    listAttachments,
+    addAttachment,
+    readAttachment,
+    deleteAttachment,
     listTags,
     createTag,
     renameTag,
@@ -1502,6 +1580,7 @@ function toTransactionDTO(
   t: typeof transactions.$inferSelect,
   splitCount = 0,
   tags: TagDTO[] = [],
+  attachmentCount = 0,
 ): TransactionDTO {
   return {
     id: t.id,
@@ -1518,6 +1597,7 @@ function toTransactionDTO(
     merchant: t.merchant,
     source: t.source,
     splitCount,
+    attachmentCount,
     tags,
   };
 }

@@ -186,6 +186,32 @@ export const bills = sqliteTable('bills', {
     .default(sql`(datetime('now'))`),
 });
 
+/**
+ * Attachments: receipts/invoices attached to a transaction. The file bytes live
+ * base64-encoded in `data` (receipts are small, and this keeps everything in the
+ * one SQLite file — backup, export, and portability come for free). `size` is the
+ * original decoded byte count; `mimeType` drives inline preview vs. download.
+ */
+export const attachments = sqliteTable(
+  'attachments',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    transactionId: integer('transaction_id')
+      .notNull()
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    filename: text('filename').notNull(),
+    mimeType: text('mime_type').notNull().default(''),
+    size: integer('size').notNull().default(0),
+    data: text('data').notNull(), // base64
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    byTxn: index('idx_attachment_txn').on(t.transactionId),
+  }),
+);
+
 export const tags = sqliteTable('tags', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   name: text('name').notNull().unique(),
@@ -214,3 +240,5 @@ export type Category = typeof categories.$inferSelect;
 export type AdapterRow = typeof adapters.$inferSelect;
 export type TransactionSplit = typeof transactionSplits.$inferSelect;
 export type NewTransactionSplit = typeof transactionSplits.$inferInsert;
+export type Attachment = typeof attachments.$inferSelect;
+export type NewAttachment = typeof attachments.$inferInsert;

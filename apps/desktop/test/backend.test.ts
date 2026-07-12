@@ -830,7 +830,7 @@ describe('bills', () => {
     expect(updated).toMatchObject({ name: 'Hosting', autopay: true, notes: 'annual', cadence: 'yearly' });
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(4);
+    expect(bundle.version).toBe(5);
     await backend.deleteBill(bill.id);
     expect(await backend.listBills()).toHaveLength(0);
 
@@ -874,6 +874,69 @@ describe('alerts', () => {
   it('returns nothing when all is well', async () => {
     await backend.createAccount({ name: 'Chk', type: 'checking', startingBalance: 500000 });
     expect(await backend.listAlerts()).toEqual([]);
+  });
+});
+
+describe('attachments', () => {
+  // "hello" in base64 — 5 bytes decoded.
+  const HELLO = Buffer.from('hello').toString('base64');
+
+  async function txn() {
+    const acct = await backend.createAccount({ name: 'Chk' });
+    return backend.createTransaction({ accountId: acct.id, postedDate: '2024-01-01', amount: -1000, description: 'LUNCH' });
+  }
+
+  it('adds, lists, reads, and counts attachments', async () => {
+    const t = await txn();
+    const added = await backend.addAttachment(t.id, { filename: 'receipt.png', mimeType: 'image/png', data: HELLO });
+    expect(added).toMatchObject({ transactionId: t.id, filename: 'receipt.png', mimeType: 'image/png', size: 5 });
+
+    const list = await backend.listAttachments(t.id);
+    expect(list).toHaveLength(1);
+    expect(list[0]).not.toHaveProperty('data'); // metadata only
+
+    const full = await backend.readAttachment(added.id);
+    expect(full!.data).toBe(HELLO);
+
+    // The transaction list reflects the attachment count.
+    const [row] = (await backend.listTransactions({ limit: 10 })).rows.filter((r) => r.id === t.id);
+    expect(row!.attachmentCount).toBe(1);
+  });
+
+  it('deletes an attachment and updates the count', async () => {
+    const t = await txn();
+    const a = await backend.addAttachment(t.id, { filename: 'a.pdf', data: HELLO });
+    await backend.deleteAttachment(a.id);
+    expect(await backend.listAttachments(t.id)).toHaveLength(0);
+    expect(await backend.readAttachment(a.id)).toBeNull();
+  });
+
+  it('cascades away when its transaction is deleted', async () => {
+    const t = await txn();
+    const a = await backend.addAttachment(t.id, { filename: 'a.png', data: HELLO });
+    await backend.deleteTransaction(t.id);
+    expect(await backend.readAttachment(a.id)).toBeNull();
+  });
+
+  it('validates input', async () => {
+    const t = await txn();
+    await expect(backend.addAttachment(t.id, { filename: ' ', data: HELLO })).rejects.toThrow(/filename/i);
+    await expect(backend.addAttachment(t.id, { filename: 'x', data: '' })).rejects.toThrow(/empty/i);
+    await expect(backend.addAttachment(999, { filename: 'x', data: HELLO })).rejects.toThrow(/unknown transaction/i);
+  });
+
+  it('survives an export / import round-trip', async () => {
+    const t = await txn();
+    await backend.addAttachment(t.id, { filename: 'receipt.png', mimeType: 'image/png', data: HELLO });
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(5);
+    expect(bundle.attachments).toHaveLength(1);
+
+    await backend.importData(bundle);
+    const restored = await backend.listAttachments(t.id);
+    expect(restored).toHaveLength(1);
+    const full = await backend.readAttachment(restored[0]!.id);
+    expect(full!.data).toBe(HELLO);
   });
 });
 
