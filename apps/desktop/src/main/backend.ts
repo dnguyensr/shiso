@@ -19,6 +19,9 @@ import {
   netWorthOverTime,
   monthBounds,
   budgetProgress as calcBudgetProgress,
+  goalProgress as calcGoalProgress,
+  billStatus as calcBillStatus,
+  nextDueDate,
   type Rule,
   type RuleMatcher,
   type AnalyticsTxn,
@@ -29,8 +32,10 @@ import type { DB } from './db/client.js';
 import {
   accounts,
   adapters,
+  bills,
   budgets,
   categories,
+  goals,
   importBatches,
   rules,
   tags,
@@ -48,9 +53,13 @@ import type {
   CategoryDTO,
   CreateAccountInput,
   CreateCategoryInput,
+  BillDTO,
+  CreateBillInput,
+  CreateGoalInput,
   CreateRuleInput,
   CreateTxnInput,
   ExportBundle,
+  GoalDTO,
   ImportBatchDTO,
   ImportPreview,
   ImportRequest,
@@ -67,7 +76,9 @@ import type {
   TransactionDTO,
   TxnPage,
   TxnQuery,
+  UpdateBillInput,
   UpdateCategoryInput,
+  UpdateGoalInput,
   UpdateRuleInput,
   UpdateTxnInput,
 } from '../shared/api.js';
@@ -1002,6 +1013,232 @@ export function createBackend(db: DB): ShisoApi {
     }));
   };
 
+  // ---- goals ---------------------------------------------------------------
+
+  const todayISO = () => new Date().toISOString().slice(0, 10);
+
+  /** Combined balance of `accountIds` as of `asOf`: starting balances + all posted transactions. */
+  const combinedBalance = (accountIds: number[], asOf: string): number => {
+    if (accountIds.length === 0) return 0;
+    const starting = db
+      .select({ total: sql<number>`coalesce(sum(starting_balance), 0)` })
+      .from(accounts)
+      .where(inArray(accounts.id, accountIds))
+      .get()?.total ?? 0;
+    const posted = db
+      .select({ total: sql<number>`coalesce(sum(amount), 0)` })
+      .from(transactions)
+      .where(and(inArray(transactions.accountId, accountIds), lte(transactions.postedDate, asOf)))
+      .get()?.total ?? 0;
+    return starting + posted;
+  };
+
+  const existingAccountIds = (ids: number[]): number[] => {
+    if (ids.length === 0) return [];
+    const found = db.select({ id: accounts.id }).from(accounts).where(inArray(accounts.id, ids)).all();
+    const live = new Set(found.map((a) => a.id));
+    return ids.filter((id) => live.has(id));
+  };
+
+  const toGoalDTO = (g: typeof goals.$inferSelect, today: string): GoalDTO => {
+    // Drop ids whose account has since been deleted (JSON column, no FK).
+    const accountIds = existingAccountIds(g.accountIds);
+    const progress = calcGoalProgress(
+      { baselineAmount: g.baselineAmount, baselineDate: g.baselineDate, targetAmount: g.targetAmount, targetDate: g.targetDate },
+      combinedBalance(accountIds, today),
+      today,
+    );
+    return {
+      id: g.id,
+      name: g.name,
+      kind: g.kind,
+      accountIds,
+      targetAmount: g.targetAmount,
+      targetDate: g.targetDate,
+      baselineAmount: g.baselineAmount,
+      baselineDate: g.baselineDate,
+      notes: g.notes,
+      archived: g.archived,
+      createdAt: g.createdAt,
+      ...progress,
+    };
+  };
+
+  const listGoals = async (): Promise<GoalDTO[]> => {
+    const today = todayISO();
+    return db
+      .select()
+      .from(goals)
+      .all()
+      .map((g) => toGoalDTO(g, today))
+      .sort(
+        (a, b) =>
+          Number(a.archived) - Number(b.archived) ||
+          (a.targetDate ?? '9999').localeCompare(b.targetDate ?? '9999') ||
+          a.name.localeCompare(b.name),
+      );
+  };
+
+  const assertGoalAccounts = (ids: number[]) => {
+    if (ids.length === 0) throw new Error('A goal needs at least one linked account');
+    const live = new Set(existingAccountIds(ids));
+    const missing = ids.find((id) => !live.has(id));
+    if (missing !== undefined) throw new Error(`Unknown account: ${missing}`);
+  };
+
+  const createGoal = async (input: CreateGoalInput): Promise<GoalDTO> => {
+    const name = input.name.trim();
+    if (!name) throw new Error('Goal name is required');
+    const accountIds = [...new Set(input.accountIds)];
+    assertGoalAccounts(accountIds);
+    const today = todayISO();
+    const [row] = db
+      .insert(goals)
+      .values({
+        name,
+        kind: input.kind ?? 'savings',
+        accountIds,
+        targetAmount: input.targetAmount,
+        targetDate: input.targetDate ?? null,
+        // Progress starts from where the linked accounts stand right now.
+        baselineAmount: combinedBalance(accountIds, today),
+        baselineDate: today,
+        notes: input.notes ?? '',
+      })
+      .returning()
+      .all();
+    return toGoalDTO(row!, today);
+  };
+
+  const updateGoal = async (id: number, patch: UpdateGoalInput): Promise<GoalDTO> => {
+    const accountIds = patch.accountIds !== undefined ? [...new Set(patch.accountIds)] : undefined;
+    if (accountIds !== undefined) assertGoalAccounts(accountIds);
+    if (patch.name !== undefined && !patch.name.trim()) throw new Error('Goal name is required');
+    const [row] = db
+      .update(goals)
+      .set({
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.kind !== undefined ? { kind: patch.kind } : {}),
+        ...(accountIds !== undefined ? { accountIds } : {}),
+        ...(patch.targetAmount !== undefined ? { targetAmount: patch.targetAmount } : {}),
+        ...(patch.targetDate !== undefined ? { targetDate: patch.targetDate } : {}),
+        ...(patch.baselineAmount !== undefined ? { baselineAmount: patch.baselineAmount } : {}),
+        ...(patch.baselineDate !== undefined ? { baselineDate: patch.baselineDate } : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+      })
+      .where(eq(goals.id, id))
+      .returning()
+      .all();
+    if (!row) throw new Error(`Unknown goal: ${id}`);
+    return toGoalDTO(row, todayISO());
+  };
+
+  const deleteGoal = async (id: number): Promise<void> => {
+    db.delete(goals).where(eq(goals.id, id)).run();
+  };
+
+  // ---- bills ---------------------------------------------------------------
+
+  /** Posted dates of the expense-side transactions matching a bill's merchant. */
+  const billPaymentDates = (merchant: string): string[] =>
+    db
+      .select({ postedDate: transactions.postedDate })
+      .from(transactions)
+      .where(and(eq(transactions.merchant, merchant), lt(transactions.amount, 0), eq(transactions.isTransfer, false)))
+      .all()
+      .map((r) => r.postedDate);
+
+  const toBillDTO = (b: typeof bills.$inferSelect, today: string): BillDTO => {
+    const schedule = { anchorDate: b.anchorDate, cadence: b.cadence };
+    // With a merchant we can detect payments (paid / overdue); without one the
+    // status is schedule-only — just the next due date, except a one-time bill
+    // still flags overdue as a plain reminder once its date passes.
+    const status = b.merchant
+      ? calcBillStatus(schedule, billPaymentDates(b.merchant), today)
+      : {
+          dueDate: nextDueDate(schedule, today),
+          paid: null,
+          paidDate: null,
+          overdue: b.cadence === 'once' && b.anchorDate < today,
+        };
+    return {
+      id: b.id,
+      name: b.name,
+      merchant: b.merchant,
+      amount: b.amount,
+      cadence: b.cadence,
+      anchorDate: b.anchorDate,
+      autopay: b.autopay,
+      notes: b.notes,
+      archived: b.archived,
+      createdAt: b.createdAt,
+      ...status,
+    };
+  };
+
+  const listBills = async (): Promise<BillDTO[]> => {
+    const today = todayISO();
+    return db
+      .select()
+      .from(bills)
+      .all()
+      .map((b) => toBillDTO(b, today))
+      .sort(
+        (a, b) =>
+          Number(a.archived) - Number(b.archived) ||
+          Number(b.overdue) - Number(a.overdue) ||
+          a.dueDate.localeCompare(b.dueDate) ||
+          a.name.localeCompare(b.name),
+      );
+  };
+
+  const createBill = async (input: CreateBillInput): Promise<BillDTO> => {
+    const name = input.name.trim();
+    if (!name) throw new Error('Bill name is required');
+    if (!input.anchorDate) throw new Error('A due date is required');
+    const [row] = db
+      .insert(bills)
+      .values({
+        name,
+        merchant: input.merchant?.trim() ?? '',
+        amount: Math.abs(input.amount ?? 0),
+        cadence: input.cadence ?? 'monthly',
+        anchorDate: input.anchorDate,
+        autopay: input.autopay ?? false,
+        notes: input.notes ?? '',
+      })
+      .returning()
+      .all();
+    return toBillDTO(row!, todayISO());
+  };
+
+  const updateBill = async (id: number, patch: UpdateBillInput): Promise<BillDTO> => {
+    if (patch.name !== undefined && !patch.name.trim()) throw new Error('Bill name is required');
+    if (patch.anchorDate !== undefined && !patch.anchorDate) throw new Error('A due date is required');
+    const [row] = db
+      .update(bills)
+      .set({
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.merchant !== undefined ? { merchant: patch.merchant.trim() } : {}),
+        ...(patch.amount !== undefined ? { amount: Math.abs(patch.amount) } : {}),
+        ...(patch.cadence !== undefined ? { cadence: patch.cadence } : {}),
+        ...(patch.anchorDate !== undefined ? { anchorDate: patch.anchorDate } : {}),
+        ...(patch.autopay !== undefined ? { autopay: patch.autopay } : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+      })
+      .where(eq(bills.id, id))
+      .returning()
+      .all();
+    if (!row) throw new Error(`Unknown bill: ${id}`);
+    return toBillDTO(row, todayISO());
+  };
+
+  const deleteBill = async (id: number): Promise<void> => {
+    db.delete(bills).where(eq(bills.id, id)).run();
+  };
+
   // ---- analytics -----------------------------------------------------------
 
   const spendingByCategory = async (filter: AnalyticsFilter): Promise<NamedCategoryTotal[]> => {
@@ -1079,10 +1316,11 @@ export function createBackend(db: DB): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 2;
-  // Versions this build can restore. v1 bundles predate the editable-ledger tables;
-  // their missing `transactionSplits` (and per-row `source`) default to empty/'import'.
-  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2]);
+  const EXPORT_VERSION = 4;
+  // Versions this build can restore. v1 bundles predate the editable-ledger tables
+  // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
+  // `goals`, v3 predates `bills` (each defaults to empty).
+  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4]);
 
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
@@ -1095,6 +1333,8 @@ export function createBackend(db: DB): ShisoApi {
     transactionSplits: db.select().from(transactionSplits).all(),
     rules: db.select().from(rules).all(),
     budgets: db.select().from(budgets).all(),
+    goals: db.select().from(goals).all(),
+    bills: db.select().from(bills).all(),
     tags: db.select().from(tags).all(),
     transactionTags: db.select().from(transactionTags).all(),
   });
@@ -1111,6 +1351,8 @@ export function createBackend(db: DB): ShisoApi {
     db.transaction(() => {
       db.delete(transactionTags).run();
       db.delete(tags).run();
+      db.delete(bills).run();
+      db.delete(goals).run();
       db.delete(budgets).run();
       db.delete(rules).run();
       db.delete(transactionSplits).run();
@@ -1130,6 +1372,9 @@ export function createBackend(db: DB): ShisoApi {
       for (const r of rows<typeof transactionSplits.$inferInsert>(bundle.transactionSplits)) db.insert(transactionSplits).values(r).run();
       for (const r of rows<typeof rules.$inferInsert>(bundle.rules)) db.insert(rules).values(r).run();
       for (const r of rows<typeof budgets.$inferInsert>(bundle.budgets)) db.insert(budgets).values(r).run();
+      // Goals/bills are standalone; absent in older bundles (default to []).
+      for (const r of rows<typeof goals.$inferInsert>(bundle.goals)) db.insert(goals).values(r).run();
+      for (const r of rows<typeof bills.$inferInsert>(bundle.bills)) db.insert(bills).values(r).run();
       for (const r of rows<typeof tags.$inferInsert>(bundle.tags)) db.insert(tags).values(r).run();
       for (const r of rows<typeof transactionTags.$inferInsert>(bundle.transactionTags)) db.insert(transactionTags).values(r).run();
     });
@@ -1184,6 +1429,14 @@ export function createBackend(db: DB): ShisoApi {
     deleteBudget,
     copyBudgets,
     budgetProgress,
+    listGoals,
+    createGoal,
+    updateGoal,
+    deleteGoal,
+    listBills,
+    createBill,
+    updateBill,
+    deleteBill,
     spendingByCategory,
     incomeByCategory,
     spendingByMerchant,

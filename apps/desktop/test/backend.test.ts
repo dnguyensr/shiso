@@ -653,6 +653,193 @@ describe('budgets', () => {
   });
 });
 
+describe('goals', () => {
+  it('captures the linked accounts\' balance as the baseline and tracks progress', async () => {
+    const acct = await backend.createAccount({ name: 'Savings', type: 'savings', startingBalance: 100_000 });
+    const goal = await backend.createGoal({ name: 'Emergency fund', accountIds: [acct.id], targetAmount: 200_000 });
+    expect(goal.baselineAmount).toBe(100_000);
+    expect(goal.currentAmount).toBe(100_000);
+    expect(goal.progress).toBe(0);
+    expect(goal.amountRemaining).toBe(100_000);
+
+    // Money lands in the account -> the goal moves.
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-06-01', amount: 50_000, description: 'transfer in' });
+    let [g] = await backend.listGoals();
+    expect(g!.currentAmount).toBe(150_000);
+    expect(g!.progress).toBeCloseTo(0.5);
+
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-07-01', amount: 60_000, description: 'transfer in' });
+    [g] = await backend.listGoals();
+    expect(g!.complete).toBe(true);
+    expect(g!.progress).toBe(1);
+    expect(g!.onTrack).toBe(true);
+  });
+
+  it('handles a debt-payoff goal climbing from a negative balance toward zero', async () => {
+    const loan = await backend.createAccount({ name: 'Car loan', type: 'loan', startingBalance: -500_000 });
+    await backend.createGoal({ name: 'Pay off the car', kind: 'debt', accountIds: [loan.id], targetAmount: 0 });
+    await backend.createTransaction({ accountId: loan.id, postedDate: '2024-06-01', amount: 200_000, description: 'payment' });
+    const [g] = await backend.listGoals();
+    expect(g!.kind).toBe('debt');
+    expect(g!.currentAmount).toBe(-300_000);
+    expect(g!.progress).toBeCloseTo(0.4);
+    expect(g!.amountRemaining).toBe(300_000);
+  });
+
+  it('sums across multiple linked accounts and drops deleted ones', async () => {
+    const a = await backend.createAccount({ name: 'A', startingBalance: 10_000 });
+    const b = await backend.createAccount({ name: 'B', startingBalance: 30_000 });
+    const goal = await backend.createGoal({ name: 'House', accountIds: [a.id, b.id], targetAmount: 100_000 });
+    expect(goal.baselineAmount).toBe(40_000);
+    expect(goal.accountIds).toEqual([a.id, b.id]);
+
+    await backend.deleteAccount(b.id);
+    const [g] = await backend.listGoals();
+    expect(g!.accountIds).toEqual([a.id]);
+    expect(g!.currentAmount).toBe(10_000); // the deleted account no longer counts
+  });
+
+  it('updates, archives, and deletes', async () => {
+    const acct = await backend.createAccount({ name: 'Chk', startingBalance: 0 });
+    const goal = await backend.createGoal({ name: 'Trip', accountIds: [acct.id], targetAmount: 50_000, targetDate: '2099-06-01' });
+    expect(goal.targetDate).toBe('2099-06-01');
+    expect(goal.monthlyNeeded).not.toBeNull();
+
+    const renamed = await backend.updateGoal(goal.id, { name: 'Big trip', targetAmount: 80_000, targetDate: null });
+    expect(renamed).toMatchObject({ name: 'Big trip', targetAmount: 80_000, targetDate: null, monthlyNeeded: null });
+
+    // Archived goals sort last.
+    const other = await backend.createGoal({ name: 'Another', accountIds: [acct.id], targetAmount: 10_000 });
+    await backend.updateGoal(other.id, { archived: true });
+    const listed = await backend.listGoals();
+    expect(listed.map((g) => g.name)).toEqual(['Big trip', 'Another']);
+    expect(listed[1]!.archived).toBe(true);
+
+    await backend.deleteGoal(goal.id);
+    await backend.deleteGoal(other.id);
+    expect(await backend.listGoals()).toHaveLength(0);
+  });
+
+  it('rejects a goal without linked accounts or with an unknown account', async () => {
+    await expect(backend.createGoal({ name: 'X', accountIds: [], targetAmount: 1 })).rejects.toThrow(/at least one/i);
+    await expect(backend.createGoal({ name: 'X', accountIds: [999], targetAmount: 1 })).rejects.toThrow(/unknown account/i);
+    const acct = await backend.createAccount({ name: 'Chk' });
+    await expect(backend.createGoal({ name: '  ', accountIds: [acct.id], targetAmount: 1 })).rejects.toThrow(/name/i);
+  });
+
+  it('survives an export / import round-trip', async () => {
+    const acct = await backend.createAccount({ name: 'Chk', startingBalance: 5_000 });
+    await backend.createGoal({ name: 'Rainy day', accountIds: [acct.id], targetAmount: 42_000, notes: 'keep going' });
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBeGreaterThanOrEqual(3); // goals first shipped in v3 bundles
+
+    await backend.deleteGoal((await backend.listGoals())[0]!.id);
+    expect(await backend.listGoals()).toHaveLength(0);
+
+    await backend.importData(bundle);
+    const [g] = await backend.listGoals();
+    expect(g).toMatchObject({ name: 'Rainy day', targetAmount: 42_000, notes: 'keep going', accountIds: [acct.id] });
+  });
+});
+
+describe('bills', () => {
+  /** ISO date `offset` days from today — bill status is computed against the real clock. */
+  const iso = (offset: number) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+
+  it('creates with defaults and validates input', async () => {
+    const bill = await backend.createBill({ name: 'Rent', anchorDate: iso(3) });
+    expect(bill).toMatchObject({ name: 'Rent', cadence: 'monthly', amount: 0, autopay: false, archived: false });
+    expect(bill.dueDate).toBe(iso(3));
+    expect(bill.paid).toBeNull(); // no merchant -> no auto-matching
+
+    await expect(backend.createBill({ name: ' ', anchorDate: iso(0) })).rejects.toThrow(/name/i);
+    await expect(backend.createBill({ name: 'X', anchorDate: '' })).rejects.toThrow(/due date/i);
+    // Amounts are stored positive regardless of input sign.
+    const neg = await backend.createBill({ name: 'Neg', anchorDate: iso(0), amount: -5000 });
+    expect(neg.amount).toBe(5000);
+  });
+
+  it('marks a bill paid when a matching expense lands near the due date', async () => {
+    const acct = await backend.createAccount({ name: 'Chk' });
+    const bill = await backend.createBill({ name: 'Rent', merchant: 'Rent Mgmt Co', amount: 150000, anchorDate: iso(2) });
+    expect(bill.paid).toBe(false);
+
+    await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: iso(0),
+      amount: -150000,
+      description: 'RENT MGMT CO PAYMENT',
+      merchant: 'Rent Mgmt Co',
+    });
+    const [after] = await backend.listBills();
+    expect(after!.paid).toBe(true);
+    expect(after!.paidDate).toBe(iso(0));
+    expect(after!.overdue).toBe(false);
+  });
+
+  it('flags a recently missed due date as overdue', async () => {
+    await backend.createBill({ name: 'Water', merchant: 'City Water', anchorDate: iso(-5) });
+    const [b] = await backend.listBills();
+    expect(b!.dueDate).toBe(iso(-5));
+    expect(b!.overdue).toBe(true);
+  });
+
+  it('ignores transfers and income when matching payments', async () => {
+    const acct = await backend.createAccount({ name: 'Chk' });
+    await backend.createBill({ name: 'Card', merchant: 'Visa', anchorDate: iso(0) });
+    await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: iso(0),
+      amount: -20000,
+      description: 'VISA PAYMENT',
+      merchant: 'Visa',
+      isTransfer: true,
+    });
+    await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: iso(0),
+      amount: 20000,
+      description: 'VISA REFUND',
+      merchant: 'Visa',
+    });
+    const [b] = await backend.listBills();
+    expect(b!.paid).toBe(false);
+  });
+
+  it('flags a past one-time bill without a merchant as a reminder', async () => {
+    await backend.createBill({ name: 'Registration', cadence: 'once', anchorDate: iso(-10) });
+    const [b] = await backend.listBills();
+    expect(b!.paid).toBeNull();
+    expect(b!.overdue).toBe(true);
+  });
+
+  it('sorts overdue first, then by due date, archived last', async () => {
+    await backend.createBill({ name: 'Later', anchorDate: iso(20) });
+    await backend.createBill({ name: 'Soon', anchorDate: iso(5) });
+    await backend.createBill({ name: 'Missed', merchant: 'M', anchorDate: iso(-3) });
+    const old = await backend.createBill({ name: 'Old', anchorDate: iso(1) });
+    await backend.updateBill(old.id, { archived: true });
+
+    const names = (await backend.listBills()).map((b) => b.name);
+    expect(names).toEqual(['Missed', 'Soon', 'Later', 'Old']);
+  });
+
+  it('updates fields and survives an export / import round-trip', async () => {
+    const bill = await backend.createBill({ name: 'Web hosting', anchorDate: iso(7), amount: 1200, cadence: 'yearly' });
+    const updated = await backend.updateBill(bill.id, { name: 'Hosting', autopay: true, notes: 'annual' });
+    expect(updated).toMatchObject({ name: 'Hosting', autopay: true, notes: 'annual', cadence: 'yearly' });
+
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(4);
+    await backend.deleteBill(bill.id);
+    expect(await backend.listBills()).toHaveLength(0);
+
+    await backend.importData(bundle);
+    const [restored] = await backend.listBills();
+    expect(restored).toMatchObject({ name: 'Hosting', amount: 1200, cadence: 'yearly', autopay: true });
+  });
+});
+
 describe('data export / import', () => {
   it('round-trips the whole dataset (export -> mutate -> import restores identically)', async () => {
     const acct = await backend.createAccount({ name: 'Chk', adapterId: 'generic', type: 'checking', startingBalance: 1000 });

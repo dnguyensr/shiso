@@ -99,6 +99,48 @@ async function main() {
   assert.equal(budgets[0]!.over, true, 'Jan groceries (135.95) should be over the 100.00 budget');
   assert.equal(budgets[0]!.remaining, 10000 - (8420 + 5175), 'remaining mismatch');
 
+  // Goals: baseline = the account's balance right now; progress from the ledger.
+  const balance = 320000 - 8420 - 4510 - 5175 - 150000 + 320000 - 7340;
+  const goal = await backend.createGoal({
+    name: 'Emergency fund',
+    accountIds: [account.id],
+    targetAmount: balance + 100000,
+  });
+  console.log('goal:', goal.name, goal.currentAmount, '/', goal.targetAmount);
+  assert.equal(goal.baselineAmount, balance, 'goal baseline mismatch');
+  assert.equal(goal.progress, 0, 'fresh goal should be at 0');
+  await backend.createTransaction({
+    accountId: account.id,
+    postedDate: '2024-03-01',
+    amount: 50000,
+    description: 'transfer to savings buffer',
+  });
+  const [tracked] = await backend.listGoals();
+  assert.equal(tracked!.currentAmount, balance + 50000, 'goal current mismatch');
+  assert.equal(tracked!.progress, 0.5, 'goal should be halfway');
+
+  // Bills: a merchant-linked bill picks up its payment from the ledger.
+  const today = new Date().toISOString().slice(0, 10);
+  const bill = await backend.createBill({
+    name: 'Electricity',
+    merchant: 'City Power',
+    amount: 9500,
+    cadence: 'monthly',
+    anchorDate: today,
+  });
+  assert.equal(bill.paid, false, 'new bill should be unpaid');
+  await backend.createTransaction({
+    accountId: account.id,
+    postedDate: today,
+    amount: -9500,
+    description: 'CITY POWER UTILITY',
+    merchant: 'City Power',
+  });
+  const [trackedBill] = await backend.listBills();
+  console.log('bill:', trackedBill!.name, 'due', trackedBill!.dueDate, 'paid:', trackedBill!.paid);
+  assert.equal(trackedBill!.paid, true, 'bill should be marked paid by the matching transaction');
+  assert.equal(trackedBill!.paidDate, today, 'bill paid date mismatch');
+
   close();
   console.log('\n✅ smoke test passed');
 }

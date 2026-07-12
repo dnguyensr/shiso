@@ -137,6 +137,55 @@ export const transactionSplits = sqliteTable(
   }),
 );
 
+/**
+ * Savings / debt-payoff goals tracked against the combined balance of linked
+ * accounts. `accountIds` is a JSON array rather than a join table — a goal
+ * simply ignores ids whose account has since been deleted. `baselineAmount` is
+ * the combined balance captured when the goal started; progress runs from
+ * there toward `targetAmount` (a debt goal climbs from a negative baseline
+ * toward zero, so both kinds share the same number line).
+ */
+export const goals = sqliteTable('goals', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  kind: text('kind', { enum: ['savings', 'debt'] })
+    .notNull()
+    .default('savings'),
+  accountIds: text('account_ids', { mode: 'json' }).$type<number[]>().notNull().default(sql`'[]'`),
+  targetAmount: integer('target_amount').notNull(),
+  targetDate: text('target_date'),
+  baselineAmount: integer('baseline_amount').notNull().default(0),
+  baselineDate: text('baseline_date').notNull(),
+  notes: text('notes').notNull().default(''),
+  archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+/**
+ * Bills & reminders: an expected charge on a cadence anchored to a due date.
+ * `merchant` (when set) auto-matches transactions to report paid/overdue via
+ * core's billStatus; `amount` is the expected charge (positive minor units),
+ * informational only — matching is by merchant, not amount.
+ */
+export const bills = sqliteTable('bills', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  merchant: text('merchant').notNull().default(''),
+  amount: integer('amount').notNull().default(0),
+  cadence: text('cadence', { enum: ['weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'once'] })
+    .notNull()
+    .default('monthly'),
+  anchorDate: text('anchor_date').notNull(),
+  autopay: integer('autopay', { mode: 'boolean' }).notNull().default(false),
+  notes: text('notes').notNull().default(''),
+  archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
 export const tags = sqliteTable('tags', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   name: text('name').notNull().unique(),

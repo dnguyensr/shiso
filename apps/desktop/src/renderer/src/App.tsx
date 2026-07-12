@@ -6,6 +6,8 @@ import Merchants from './views/Merchants';
 import Recurring from './views/Recurring';
 import Reports from './views/Reports';
 import Budgets from './views/Budgets';
+import Goals from './views/Goals';
+import Bills from './views/Bills';
 import Categories from './views/Categories';
 import Tags from './views/Tags';
 import Rules from './views/Rules';
@@ -24,6 +26,8 @@ const NAV: { id: View; label: string; icon: string }[] = [
   { id: 'recurring', label: 'Recurring', icon: '🔁' },
   { id: 'reports', label: 'Reports', icon: '📈' },
   { id: 'budgets', label: 'Budgets', icon: '🎯' },
+  { id: 'goals', label: 'Goals', icon: '🏆' },
+  { id: 'bills', label: 'Bills', icon: '📅' },
   { id: 'categories', label: 'Categories', icon: '🏷️' },
   { id: 'tags', label: 'Tags', icon: '🔖' },
   { id: 'rules', label: 'Rules', icon: '⚡' },
@@ -98,6 +102,8 @@ export default function App() {
         {view === 'recurring' && <Recurring />}
         {view === 'reports' && <Reports />}
         {view === 'budgets' && <Budgets />}
+        {view === 'goals' && <Goals />}
+        {view === 'bills' && <Bills />}
         {view === 'categories' && <Categories />}
         {view === 'tags' && <Tags />}
         {view === 'rules' && <Rules />}

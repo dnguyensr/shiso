@@ -22,6 +22,10 @@ export {
   type RecurringSeries,
   type Cadence,
 } from './recurring.js';
+// Goals
+export { goalProgress, type GoalKind, type GoalSpec, type GoalProgress } from './goals.js';
+// Bills
+export { nextDueDate, billStatus, type BillCadence, type BillSchedule, type BillStatus } from './bills.js';
 // Domain types
 export type { ParsedTransaction, RowError, ParseResult, CategoryKind } from './types.js';
 // Adapters

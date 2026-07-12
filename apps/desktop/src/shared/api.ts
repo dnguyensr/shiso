@@ -4,9 +4,10 @@ import type {
   NetWorthPoint,
   DedupStatus,
   RecurringSeries,
+  BillCadence,
 } from '@shiso/core';
 
-export type { RecurringSeries } from '@shiso/core';
+export type { RecurringSeries, BillCadence } from '@shiso/core';
 
 /**
  * The IPC contract shared by the main process (implementation), the preload
@@ -143,6 +144,97 @@ export interface UpdateTxnInput {
 export interface BulkTxnPatch {
   categoryId?: number | null;
   isTransfer?: boolean;
+}
+
+/** A goal plus its computed progress (from the linked accounts' current balance). */
+export interface GoalDTO {
+  id: number;
+  name: string;
+  /** 'savings' climbs to a higher balance; 'debt' climbs from a negative baseline toward 0. */
+  kind: 'savings' | 'debt';
+  /** Linked account ids (ids whose account was deleted are dropped on read). */
+  accountIds: number[];
+  targetAmount: number; // balance to reach (signed minor units)
+  targetDate: string | null;
+  baselineAmount: number; // combined balance when the goal started
+  baselineDate: string;
+  notes: string;
+  archived: boolean;
+  createdAt: string;
+  // Computed by the backend on every read:
+  currentAmount: number;
+  progress: number; // 0..1
+  amountRemaining: number;
+  complete: boolean;
+  monthlyNeeded: number | null; // pace required to hit targetDate
+  projectedDate: string | null; // extrapolated finish at the historical pace
+  onTrack: boolean | null;
+}
+
+/** Baseline amount/date default to the linked accounts' current balance today. */
+export interface CreateGoalInput {
+  name: string;
+  kind?: 'savings' | 'debt';
+  accountIds: number[];
+  targetAmount: number;
+  targetDate?: string | null;
+  notes?: string;
+}
+
+export interface UpdateGoalInput {
+  name?: string;
+  kind?: 'savings' | 'debt';
+  accountIds?: number[];
+  targetAmount?: number;
+  targetDate?: string | null;
+  baselineAmount?: number;
+  baselineDate?: string;
+  notes?: string;
+  archived?: boolean;
+}
+
+/** A bill plus its computed schedule/payment status. */
+export interface BillDTO {
+  id: number;
+  name: string;
+  /** Auto-match key: transactions with this merchant count as payments. Empty = no auto-matching. */
+  merchant: string;
+  /** Expected charge, positive minor units. Informational — matching is by merchant. */
+  amount: number;
+  cadence: BillCadence;
+  /** The first (or only) due date; occurrences step from here. */
+  anchorDate: string;
+  autopay: boolean;
+  notes: string;
+  archived: boolean;
+  createdAt: string;
+  // Computed by the backend on every read:
+  dueDate: string;
+  /** Whether the current due date is covered; null when no merchant is set (can't auto-match). */
+  paid: boolean | null;
+  paidDate: string | null;
+  overdue: boolean;
+}
+
+export interface CreateBillInput {
+  name: string;
+  merchant?: string;
+  amount?: number;
+  cadence?: BillCadence;
+  anchorDate: string;
+  autopay?: boolean;
+  notes?: string;
+}
+
+export interface UpdateBillInput {
+  name?: string;
+  merchant?: string;
+  amount?: number;
+  cadence?: BillCadence;
+  anchorDate?: string;
+  autopay?: boolean;
+  notes?: string;
+  archived?: boolean;
 }
 
 export interface ImportRequest {
@@ -286,6 +378,8 @@ export interface ExportBundle {
   transactionSplits: unknown[];
   rules: unknown[];
   budgets: unknown[];
+  goals: unknown[];
+  bills: unknown[];
   tags: unknown[];
   transactionTags: unknown[];
 }
@@ -374,6 +468,20 @@ export interface ShisoApi {
   copyBudgets(fromMonth: string, toMonth: string): Promise<number>;
   budgetProgress(month: string, filter?: AnalyticsFilter): Promise<BudgetProgressDTO[]>;
 
+  // Goals
+  /** All goals with computed progress: active first (soonest target date leading), archived last. */
+  listGoals(): Promise<GoalDTO[]>;
+  createGoal(input: CreateGoalInput): Promise<GoalDTO>;
+  updateGoal(id: number, patch: UpdateGoalInput): Promise<GoalDTO>;
+  deleteGoal(id: number): Promise<void>;
+
+  // Bills
+  /** All bills with computed status: active first (overdue leading, then by due date), archived last. */
+  listBills(): Promise<BillDTO[]>;
+  createBill(input: CreateBillInput): Promise<BillDTO>;
+  updateBill(id: number, patch: UpdateBillInput): Promise<BillDTO>;
+  deleteBill(id: number): Promise<void>;
+
   // Analytics
   spendingByCategory(filter: AnalyticsFilter): Promise<NamedCategoryTotal[]>;
   /** Income per category (the mirror of spendingByCategory), descending. */
@@ -440,6 +548,14 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'deleteBudget',
   'copyBudgets',
   'budgetProgress',
+  'listGoals',
+  'createGoal',
+  'updateGoal',
+  'deleteGoal',
+  'listBills',
+  'createBill',
+  'updateBill',
+  'deleteBill',
   'spendingByCategory',
   'incomeByCategory',
   'spendingByMerchant',

@@ -14,29 +14,32 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
 
 - **Accounts** — manual, 7 types (checking/savings/credit_card/cash/investment/loan/other), starting balance
 - **CSV import** — per-institution adapters (built-in + custom adapter editor + inference), dedup, near-duplicate review queue with merge
-- **Transactions** — list with filters (account/date/category/search/needs-review), category assignment, transfer flag, notes
+- **Transactions** — fully editable ledger: list with filters (account/date/category/tag/merchant/search/needs-review), manual entry, full editing (amount/date/description/account), splits, bulk edit/delete, category assignment, transfer flag, notes
+- **Tags** — full API + UI: assign, filter, manage with usage counts
 - **Categorization** — hierarchical categories (income/expense/transfer kinds), rules engine (matchers, priority, dry-run test, apply, auto-make-rule)
-- **Budgets** — per-category monthly targets, copy-from-month, progress bars
+- **Budgets** — per-category monthly targets (incl. group + rollover budgets), copy-from-month, progress bars
+- **Goals** — savings + debt-payoff targets tracked against linked-account balances
+- **Bills** — manual bill tracking on a cadence, paid/overdue auto-detected from the ledger, add-from-recurring
+- **Reports** — merchant view, recurring detection, Sankey/trends/comparisons
 - **Dashboard** — spending by category (pie), cash flow (bar), net worth over time (area), budget progress
 - **Data** — full export/import bundle
-- ⚠️ **Tags** — `tags` + `transaction_tags` tables and export fields exist, but there is **no API method and no UI**. Half-built.
 
 ---
 
 ## Gap list (non-sync features from Mint / Monarch)
 
 ### Transaction management
-- **Manual transaction entry** — no `createTransaction`; the app is import-only. Can't record a cash purchase by hand.
-- **Full transaction editing** — can set category/transfer/notes but not amount, date, description, or account of an existing row.
-- **Split transactions** — one purchase across multiple categories (a Costco run split into Groceries + Household).
-- **Bulk edit** — select many transactions and recategorize / tag / mark-transfer at once.
-- **Tags UI/API** — finish the half-built tags feature (assign, filter, report by tag).
+- ✅ **Manual transaction entry** — done (`createTransaction`, source='manual').
+- ✅ **Full transaction editing** — done (amount/date/description/account/merchant, hash re-salt).
+- ✅ **Split transactions** — done (`transaction_splits` overlay, analytics-aware).
+- ✅ **Bulk edit** — done (select-many recategorize / mark-transfer / delete).
+- ✅ **Tags UI/API** — done (assign, filter, manage).
 - **Attachments / receipts** — attach an image or PDF to a transaction.
 - **Saved searches / saved filters.**
 
 ### Planning
-- **Goals** — savings goals and debt-payoff goals with target amount/date and progress.
-- **Bills & reminders** — track upcoming/recurring bills, due dates, a bill calendar (manual-tracking side, not sync).
+- ✅ **Goals** — done (savings + debt-payoff, target amount/date, progress vs. linked accounts).
+- ✅ **Bills & reminders** — done (cadence + anchor date, paid/overdue from merchant-matched transactions, recurring suggestions).
 - **Recurring transaction detection** — auto-detect subscriptions/recurring merchants and forecast upcoming ones.
 - **Alerts / notifications** — over-budget, large transaction, low balance, bill due, unusual spending.
 
@@ -65,15 +68,14 @@ or deferred.
 
 ### Tier 1 — Foundational, high value, groundwork exists, fully offline
 
-1. **Manual transaction entry + full editing.** The biggest gap. Import-only means
-   cash spending and corrections are impossible. This is also the data-model
-   prerequisite for splits and bulk edit. Low external risk, pure local.
-2. **Split transactions.** Builds directly on #1. High everyday value (warehouse
-   stores, combined bills). Needs a child-transaction or split-line model.
-3. **Finish tags (API + UI).** Tables and export fields already exist — this is the
-   cheapest win on the board. Assign, filter, and report by tag.
-4. **Bulk edit.** Select-many → recategorize / tag / mark-transfer. Small once
-   editing (#1) exists; large quality-of-life gain after a fresh import.
+1. ✅ **Manual transaction entry + full editing.** *Done.* `createTransaction` /
+   `updateTransaction` (any field; edits re-salt the content hash so the row opts
+   out of dedup), `source: 'manual' | 'import'`, entry + edit modals.
+2. ✅ **Split transactions.** *Done.* `transaction_splits` overlay — lines sum to the
+   parent amount (net worth unaffected) and override its category in analytics.
+3. ✅ **Finish tags (API + UI).** *Done.* Tag CRUD + per-transaction assignment, tag
+   filter in the transaction list, Tags management view with usage counts.
+4. ✅ **Bulk edit.** *Done.* Select-many → recategorize / mark-transfer / delete.
 
 ### Tier 2 — High value, pure computation on local history
 
@@ -102,10 +104,21 @@ or deferred.
 
 ### Tier 3 — Valuable but bigger, or partial offline fit
 
-9.  **Goals** (savings / debt payoff). Local-friendly, but progress relies on our
-    snapshot-based net worth; design needed for how a goal tracks against accounts.
-10. **Bills & reminders.** Manual bill tracking works offline; best paired with
-    recurring detection (#6).
+9.  ✅ **Goals** (savings / debt payoff). *Done.* A goal links to one or more accounts
+    and captures their combined balance as a fixed **baseline** at creation; progress
+    runs from the baseline toward a target balance (a debt goal climbs from a negative
+    baseline toward 0, so both kinds share the math — `goalProgress` in core). Reports
+    pace needed for a target date, a projected finish from the historical pace, and
+    on-track/behind. Goals view with progress cards, archive, and edit modal
+    (migration v5, export bundle v3).
+10. ✅ **Bills & reminders.** *Done.* A bill is an expected charge on a cadence
+    (weekly→yearly or one-time) anchored to a due date — occurrences step from the
+    anchor, keeping its day-of-month (`nextDueDate`/`billStatus` in core). Setting a
+    merchant auto-matches expense transactions to report **paid / overdue** (payment
+    window = half the interval, so a just-missed due date stays flagged before rolling
+    forward). Bills view with due-soon/overdue highlighting, est. monthly total,
+    autopay badge, and one-click "track as bill" suggestions from detected recurring
+    charges (migration v6, export bundle v4).
 11. **Alerts / notifications.** Electron can fire native notifications, but they only
     fire while the app is open — value is capped without a background service.
 12. **Attachments / receipts.** Straightforward local file storage; niche.
@@ -121,9 +134,11 @@ or deferred.
 
 ---
 
-## Suggested first slice
+## Suggested next slice
 
-**Tier 1 as one connected effort:** land manual entry + full editing (#1), then
-splits (#2), and finish tags (#3) in parallel since it's independent. That turns
-Shiso from an import-only viewer into a fully editable ledger and unblocks most of
-Tier 2.
+Tier 1 and Tier 2 are complete; Goals (#9) and Bills (#10) lead Tier 3. Next up:
+**alerts / notifications (#11)** — bills already compute due-soon/overdue and
+budgets compute over-budget, so the signals exist; the work is surfacing them
+(in-app badges first, optional native notifications while the app is open).
+Attachments (#12) and a configurable dashboard (#13) remain independent
+nice-to-haves.

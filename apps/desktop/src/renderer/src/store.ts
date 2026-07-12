@@ -10,6 +10,8 @@ export type View =
   | 'recurring'
   | 'reports'
   | 'budgets'
+  | 'goals'
+  | 'bills'
   | 'categories'
   | 'tags'
   | 'rules'

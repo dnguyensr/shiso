@@ -135,9 +135,54 @@ const BUDGET_ROLLOVER = /* sql */ `
 ALTER TABLE budgets ADD COLUMN rollover INTEGER NOT NULL DEFAULT 0;
 `;
 
+/**
+ * Goals: savings and debt-payoff targets tracked against the combined balance of
+ * linked accounts. `account_ids` is a JSON array (a goal spans accounts; accounts
+ * outlive goals, so no FK). The baseline captures the combined balance when the
+ * goal started — progress is measured from there toward `target_amount`.
+ */
+const GOALS = /* sql */ `
+CREATE TABLE goals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'savings',
+  account_ids TEXT NOT NULL DEFAULT '[]',
+  target_amount INTEGER NOT NULL,
+  target_date TEXT,
+  baseline_amount INTEGER NOT NULL DEFAULT 0,
+  baseline_date TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
+/**
+ * Bills & reminders (manual tracking, no sync): an expected charge on a cadence
+ * anchored to a due date. `merchant` (optional) links a bill to transactions so
+ * paid/overdue status is detected automatically; `amount` is the expected charge
+ * in positive minor units, informational only.
+ */
+const BILLS = /* sql */ `
+CREATE TABLE bills (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  merchant TEXT NOT NULL DEFAULT '',
+  amount INTEGER NOT NULL DEFAULT 0,
+  cadence TEXT NOT NULL DEFAULT 'monthly',
+  anchor_date TEXT NOT NULL,
+  autopay INTEGER NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
   { version: 3, name: 'merchants', sql: MERCHANTS },
   { version: 4, name: 'budget-rollover', sql: BUDGET_ROLLOVER },
+  { version: 5, name: 'goals', sql: GOALS },
+  { version: 6, name: 'bills', sql: BILLS },
 ];
