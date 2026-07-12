@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NORMALIZED_ACTIONS } from './actions.js';
 
 /**
  * An InstitutionAdapter is a declarative description of one institution's CSV
@@ -50,8 +51,30 @@ export const adapterConfigSchema = z.object({
     externalId: z.string().optional(),
     /** Optional institution-provided category hint. */
     categoryHint: z.string().optional(),
+    /**
+     * Investment/brokerage columns (all optional; present only on brokerage
+     * transaction-history adapters). When mapped, parseCsv captures them on the
+     * parsed row so the investments phase can build lots / realized gains.
+     */
+    /** Raw action/transaction-type column ("YOU BOUGHT", "Reinvest Dividend"). */
+    action: z.string().optional(),
+    /** Security ticker/symbol column. */
+    symbol: z.string().optional(),
+    /** Share quantity column (may be fractional). */
+    quantity: z.string().optional(),
+    /** Per-share price column. */
+    price: z.string().optional(),
+    /** Commissions/fees column. */
+    fees: z.string().optional(),
   }),
   amount: amountStrategySchema,
+  /**
+   * Per-adapter overrides for the action taxonomy: consulted (in order) before
+   * the built-in keyword classifier when normalizing the raw `action` column.
+   */
+  actionMap: z
+    .array(z.object({ contains: z.string(), action: z.enum(NORMALIZED_ACTIONS) }))
+    .optional(),
   /** Date format string understood by parseDate (e.g. 'MM/DD/YYYY'). */
   dateFormat: z.string(),
   decimalSeparator: z.string().length(1).default('.'),

@@ -196,6 +196,37 @@ CREATE TABLE attachments (
 CREATE INDEX idx_attachment_txn ON attachments(transaction_id);
 `;
 
+/**
+ * Investments (brokerage phase, step 2): the persisted side of an investment
+ * import. `securities` is reference data keyed by ticker symbol. Each brokerage
+ * row's cash impact stays in `transactions` (so cash-flow analytics are
+ * unchanged); `investment_transactions` hangs the investment detail (normalized
+ * action, share quantity in micro-shares, per-share price, fees) off that cash
+ * leg 1:1 via a UNIQUE transaction_id, cascading away with it. `lots`,
+ * `realized_gains` (cost-basis engine outputs) and `holdings_snapshots`
+ * (positions import) arrive in later slices, each with its own writer.
+ */
+const INVESTMENTS = /* sql */ `
+CREATE TABLE securities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE investment_transactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_id INTEGER NOT NULL UNIQUE REFERENCES transactions(id) ON DELETE CASCADE,
+  security_id INTEGER REFERENCES securities(id) ON DELETE SET NULL,
+  action TEXT NOT NULL,
+  raw_action TEXT NOT NULL DEFAULT '',
+  quantity INTEGER,
+  price INTEGER,
+  fees INTEGER
+);
+CREATE INDEX idx_invtxn_security ON investment_transactions(security_id);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -204,4 +235,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 5, name: 'goals', sql: GOALS },
   { version: 6, name: 'bills', sql: BILLS },
   { version: 7, name: 'attachments', sql: ATTACHMENTS },
+  { version: 8, name: 'investments', sql: INVESTMENTS },
 ];

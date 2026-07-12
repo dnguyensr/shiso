@@ -232,6 +232,48 @@ export const transactionTags = sqliteTable(
   }),
 );
 
+/**
+ * Securities: reference data for tradable instruments, keyed by ticker symbol
+ * (uppercased). `name` is best-effort/optional — authoritative names arrive with
+ * the positions importer. Orphaned securities (no referencing rows) are harmless,
+ * like unused categories.
+ */
+export const securities = sqliteTable('securities', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  symbol: text('symbol').notNull().unique(),
+  name: text('name').notNull().default(''),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+/**
+ * Investment leg of a brokerage transaction: hangs off the cash-leg `transactions`
+ * row 1:1 (unique transactionId, cascades on delete). The cash impact lives on the
+ * transaction; this row carries the normalized action, security, share quantity
+ * (integer micro-shares — QUANTITY_SCALE in core), per-share price and fees (minor
+ * units). quantity/price/fees are null for cash-only rows (deposits, transfers).
+ */
+export const investmentTransactions = sqliteTable(
+  'investment_transactions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    transactionId: integer('transaction_id')
+      .notNull()
+      .unique()
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    securityId: integer('security_id').references(() => securities.id, { onDelete: 'set null' }),
+    action: text('action').notNull(),
+    rawAction: text('raw_action').notNull().default(''),
+    quantity: integer('quantity'),
+    price: integer('price'),
+    fees: integer('fees'),
+  },
+  (t) => ({
+    bySecurity: index('idx_invtxn_security').on(t.securityId),
+  }),
+);
+
 export type Account = typeof accounts.$inferSelect;
 export type NewAccount = typeof accounts.$inferInsert;
 export type Transaction = typeof transactions.$inferSelect;
@@ -242,3 +284,7 @@ export type TransactionSplit = typeof transactionSplits.$inferSelect;
 export type NewTransactionSplit = typeof transactionSplits.$inferInsert;
 export type Attachment = typeof attachments.$inferSelect;
 export type NewAttachment = typeof attachments.$inferInsert;
+export type Security = typeof securities.$inferSelect;
+export type NewSecurity = typeof securities.$inferInsert;
+export type InvestmentTransaction = typeof investmentTransactions.$inferSelect;
+export type NewInvestmentTransaction = typeof investmentTransactions.$inferInsert;

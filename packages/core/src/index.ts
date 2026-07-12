@@ -1,5 +1,12 @@
 // Money
-export { parseAmountToMinor, formatMinor, formatMoney, type Minor, type ParseAmountOptions } from './money.js';
+export {
+  parseAmountToMinor,
+  formatMinor,
+  formatMoney,
+  QUANTITY_SCALE,
+  type Minor,
+  type ParseAmountOptions,
+} from './money.js';
 // Dates
 export { parseDate } from './dates.js';
 export {
@@ -26,6 +33,17 @@ export {
 export { goalProgress, type GoalKind, type GoalSpec, type GoalProgress } from './goals.js';
 // Bills
 export { nextDueDate, billStatus, type BillCadence, type BillSchedule, type BillStatus } from './bills.js';
+// Cost basis / investments
+export {
+  computeCostBasis,
+  investmentIncome,
+  type CostBasisMethod,
+  type InvestmentTxn,
+  type RealizedGain,
+  type Holding,
+  type CostBasisResult,
+  type InvestmentIncome,
+} from './costBasis.js';
 // Alerts
 export {
   buildAlerts,
@@ -52,6 +70,12 @@ export {
   type InstitutionAdapter,
 } from './adapters/types.js';
 export { BUILTIN_ADAPTERS } from './adapters/builtin.js';
+export {
+  resolveAction,
+  NORMALIZED_ACTIONS,
+  type NormalizedAction,
+  type ActionMapRule,
+} from './adapters/actions.js';
 export {
   sampleCsv,
   inferAdapter,

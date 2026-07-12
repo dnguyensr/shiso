@@ -1,7 +1,8 @@
 import Papa from 'papaparse';
 import type { AdapterConfig } from '../adapters/types.js';
+import { resolveAction } from '../adapters/actions.js';
 import { parseDate } from '../dates.js';
-import { parseAmountToMinor, type Minor } from '../money.js';
+import { parseAmountToMinor, QUANTITY_SCALE, type Minor } from '../money.js';
 import { contentHash, normalizeDescription } from '../hash.js';
 import type { ParseResult, ParsedTransaction, RowError } from '../types.js';
 
@@ -13,6 +14,28 @@ function field(row: Record<string, string>, columnName: string): string | undefi
     if (key.toLowerCase() === lower) return row[key];
   }
   return undefined;
+}
+
+/**
+ * Parse an optional numeric column into scaled integer units. `scale` overrides
+ * the config's minor-units (used for share quantities, which scale by
+ * QUANTITY_SCALE rather than the currency's minor units). Returns undefined for
+ * a missing/blank/unparseable cell.
+ */
+function parseColumn(
+  row: Record<string, string>,
+  config: AdapterConfig,
+  columnName: string,
+  scale?: number,
+): number | undefined {
+  const raw = field(row, columnName);
+  if (raw == null || raw.trim() === '') return undefined;
+  const value = parseAmountToMinor(raw, {
+    decimalSeparator: config.decimalSeparator,
+    thousandsSeparator: config.thousandsSeparator,
+    minorUnitsPerMajor: scale ?? config.minorUnitsPerMajor,
+  });
+  return value ?? undefined;
 }
 
 function resolveAmount(row: Record<string, string>, config: AdapterConfig): Minor | null {
@@ -104,21 +127,28 @@ export function parseCsv(csvText: string, config: AdapterConfig): ParseResult {
     const description = [rawDesc, memo].filter((s) => s && s.trim()).join(' — ').trim();
     const normalizedDescription = normalizeDescription(description);
 
-    const balanceRaw = config.columns.balance ? field(row, config.columns.balance) : undefined;
-    const balance =
-      balanceRaw != null
-        ? parseAmountToMinor(balanceRaw, {
-            decimalSeparator: config.decimalSeparator,
-            thousandsSeparator: config.thousandsSeparator,
-            minorUnitsPerMajor: config.minorUnitsPerMajor,
-          }) ?? undefined
-        : undefined;
+    const balance = config.columns.balance ? parseColumn(row, config, config.columns.balance) : undefined;
 
     const externalIdRaw = config.columns.externalId ? field(row, config.columns.externalId) : undefined;
     const externalId = externalIdRaw && externalIdRaw.trim() ? externalIdRaw.trim() : undefined;
 
     const categoryHintRaw = config.columns.categoryHint ? field(row, config.columns.categoryHint) : undefined;
     const categoryHint = categoryHintRaw && categoryHintRaw.trim() ? categoryHintRaw.trim() : undefined;
+
+    // Investment fields: populated only when the adapter maps them (brokerage
+    // transaction-history exports). Absent columns leave the field undefined.
+    const rawActionRaw = config.columns.action ? field(row, config.columns.action) : undefined;
+    const rawAction = rawActionRaw && rawActionRaw.trim() ? rawActionRaw.trim() : undefined;
+    const action = config.columns.action ? resolveAction(rawAction, config.actionMap) : undefined;
+
+    const symbolRaw = config.columns.symbol ? field(row, config.columns.symbol) : undefined;
+    const symbol = symbolRaw && symbolRaw.trim() ? symbolRaw.trim().toUpperCase() : undefined;
+
+    const quantity = config.columns.quantity
+      ? parseColumn(row, config, config.columns.quantity, QUANTITY_SCALE)
+      : undefined;
+    const price = config.columns.price ? parseColumn(row, config, config.columns.price) : undefined;
+    const fees = config.columns.fees ? parseColumn(row, config, config.columns.fees) : undefined;
 
     transactions.push({
       postedDate,
@@ -130,6 +160,12 @@ export function parseCsv(csvText: string, config: AdapterConfig): ParseResult {
       categoryHint,
       contentHash: contentHash(postedDate, amount, normalizedDescription),
       sourceLine,
+      action,
+      rawAction,
+      symbol,
+      quantity,
+      price,
+      fees,
     });
   });
 

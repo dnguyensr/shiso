@@ -1,0 +1,6 @@
+"Transactions for account XXXX-1234 as of 03/31/2024 12:00:00 ET"
+"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"
+"03/18/2024","Buy","XYZ","XYZ GROWTH FUND ETF","10","$50.00","$0.00","-$500.00"
+"03/25/2024","Sell","XYZ","XYZ GROWTH FUND ETF","5","$60.00","$0.00","$299.95"
+"03/15/2024","Cash Dividend","ABC","ABC INDEX FUND","","","","$12.34"
+"03/20/2024","Reinvest Dividend","ABC","ABC INDEX FUND","0.246","$50.12","","-$12.34"

@@ -40,7 +40,9 @@ import {
   categories,
   goals,
   importBatches,
+  investmentTransactions,
   rules,
+  securities,
   tags,
   transactionSplits,
   transactionTags,
@@ -422,6 +424,15 @@ export function createBackend(db: DB): ShisoApi {
     };
   };
 
+  /** Upsert a security by symbol, returning its id. Assumes an open transaction. */
+  const getOrCreateSecurity = (symbol: string, name: string): number => {
+    const sym = symbol.toUpperCase();
+    const existing = db.select({ id: securities.id }).from(securities).where(eq(securities.symbol, sym)).get();
+    if (existing) return existing.id;
+    const [row] = db.insert(securities).values({ symbol: sym, name }).returning({ id: securities.id }).all();
+    return row!.id;
+  };
+
   const commitImport = async (req: ImportRequest): Promise<ImportResult> => {
     const config = resolveAdapterConfig(req.adapterId);
     const { transactions: parsed, errors } = parseCsv(req.csvText, config);
@@ -456,7 +467,8 @@ export function createBackend(db: DB): ShisoApi {
           activeRules,
         );
         const needsReview = d.status === 'review';
-        db.insert(transactions)
+        const [txnRow] = db
+          .insert(transactions)
           .values({
             accountId: req.accountId,
             postedDate: t.postedDate,
@@ -472,9 +484,28 @@ export function createBackend(db: DB): ShisoApi {
             importBatchId: batchId,
           })
           .onConflictDoNothing()
-          .run();
+          .returning({ id: transactions.id })
+          .all();
+        // A conflict (onConflictDoNothing) yields no row -> skip counting/investment leg.
+        if (!txnRow) continue;
         inserted++;
         if (needsReview) review++;
+
+        // Investment leg: present only when the adapter mapped an action column.
+        if (t.action !== undefined) {
+          const securityId = t.symbol ? getOrCreateSecurity(t.symbol, '') : null;
+          db.insert(investmentTransactions)
+            .values({
+              transactionId: txnRow.id,
+              securityId,
+              action: t.action,
+              rawAction: t.rawAction ?? '',
+              quantity: t.quantity ?? null,
+              price: t.price ?? null,
+              fees: t.fees ?? null,
+            })
+            .run();
+        }
       }
       return batchId;
     });
@@ -1435,11 +1466,12 @@ export function createBackend(db: DB): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 5;
+  const EXPORT_VERSION = 6;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
-  // `goals`, v3 predates `bills`, v4 predates `attachments` (each defaults to empty).
-  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5]);
+  // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
+  // `securities`/`investmentTransactions` (each defaults to empty).
+  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6]);
 
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
@@ -1447,6 +1479,8 @@ export function createBackend(db: DB): ShisoApi {
     accounts: db.select().from(accounts).all(),
     adapters: db.select().from(adapters).all(),
     categories: db.select().from(categories).all(),
+    securities: db.select().from(securities).all(),
+    investmentTransactions: db.select().from(investmentTransactions).all(),
     importBatches: db.select().from(importBatches).all(),
     transactions: db.select().from(transactions).all(),
     transactionSplits: db.select().from(transactionSplits).all(),
@@ -1476,6 +1510,8 @@ export function createBackend(db: DB): ShisoApi {
       db.delete(budgets).run();
       db.delete(rules).run();
       db.delete(attachments).run();
+      db.delete(investmentTransactions).run();
+      db.delete(securities).run();
       db.delete(transactionSplits).run();
       db.delete(transactions).run();
       db.delete(importBatches).run();
@@ -1489,6 +1525,11 @@ export function createBackend(db: DB): ShisoApi {
       for (const r of rows<typeof adapters.$inferInsert>(bundle.adapters)) db.insert(adapters).values(r).run();
       for (const r of rows<typeof importBatches.$inferInsert>(bundle.importBatches)) db.insert(importBatches).values(r).run();
       for (const r of rows<typeof transactions.$inferInsert>(bundle.transactions)) db.insert(transactions).values(r).run();
+      // Securities are standalone reference data; absent in pre-v6 bundles (default to []).
+      for (const r of rows<typeof securities.$inferInsert>(bundle.securities)) db.insert(securities).values(r).run();
+      // Investment legs reference transactions + securities; absent in pre-v6 bundles.
+      for (const r of rows<typeof investmentTransactions.$inferInsert>(bundle.investmentTransactions))
+        db.insert(investmentTransactions).values(r).run();
       // Splits reference transactions; absent in v1 bundles (defaults to []).
       for (const r of rows<typeof transactionSplits.$inferInsert>(bundle.transactionSplits)) db.insert(transactionSplits).values(r).run();
       // Attachments reference transactions; absent in pre-v5 bundles (defaults to []).

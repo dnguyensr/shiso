@@ -401,6 +401,8 @@ export interface ExportBundle {
   accounts: unknown[];
   adapters: unknown[];
   categories: unknown[];
+  securities: unknown[];
+  investmentTransactions: unknown[];
   importBatches: unknown[];
   transactions: unknown[];
   transactionSplits: unknown[];

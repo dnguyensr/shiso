@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { openDatabase, type ShisoDb } from '../src/main/db/client.js';
 import { createBackend } from '../src/main/backend.js';
+import { investmentTransactions, securities } from '../src/main/db/schema.js';
 import type { ShisoApi } from '../src/shared/api.js';
 
 const fixture = (name: string) =>
@@ -37,6 +39,7 @@ describe('fixture round-trips', () => {
     { file: 'bofa-bank-sample.csv', adapter: 'bofa-bank', expectNew: 3 },
     // Brokerage export has a trailing disclaimer line -> surfaced as >=1 error, not dropped silently.
     { file: 'fidelity-brokerage-sample.csv', adapter: 'fidelity-brokerage', expectNew: 3, minErrors: 1 },
+    { file: 'schwab-brokerage-sample.csv', adapter: 'schwab-brokerage', expectNew: 4 },
   ];
 
   for (const c of cases) {
@@ -61,6 +64,108 @@ describe('fixture round-trips', () => {
       expect(result.inserted).toBe(c.expectNew);
     });
   }
+});
+
+describe('investment import (brokerage phase step 2)', () => {
+  const importSchwab = async () => {
+    const acct = await backend.createAccount({
+      name: 'brokerage',
+      adapterId: 'schwab-brokerage',
+      type: 'investment',
+    });
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'schwab-brokerage',
+      csvText: fixture('schwab-brokerage-sample.csv'),
+      filename: 'schwab.csv',
+    });
+    return acct;
+  };
+
+  const legsWithSymbol = () =>
+    handle.db
+      .select({
+        action: investmentTransactions.action,
+        rawAction: investmentTransactions.rawAction,
+        quantity: investmentTransactions.quantity,
+        price: investmentTransactions.price,
+        fees: investmentTransactions.fees,
+        symbol: securities.symbol,
+      })
+      .from(investmentTransactions)
+      .leftJoin(securities, eq(investmentTransactions.securityId, securities.id))
+      .all();
+
+  it('persists securities and investment_transactions from a brokerage import', async () => {
+    await importSchwab();
+
+    expect(
+      handle.db
+        .select()
+        .from(securities)
+        .all()
+        .map((s) => s.symbol)
+        .sort(),
+    ).toEqual(['ABC', 'XYZ']);
+
+    const legs = legsWithSymbol();
+    expect(legs).toHaveLength(4);
+
+    const buy = legs.find((l) => l.action === 'buy')!;
+    expect(buy.symbol).toBe('XYZ');
+    expect(buy.rawAction).toBe('Buy');
+    expect(buy.quantity).toBe(10_000_000); // 10 shares in micro-shares
+    expect(buy.price).toBe(5000); // $50.00 in cents
+    expect(buy.fees).toBe(0);
+
+    // Reinvest keeps its fractional quantity; dividend is a cash-only leg.
+    const reinvest = legs.find((l) => l.action === 'reinvest')!;
+    expect(reinvest.symbol).toBe('ABC');
+    expect(reinvest.quantity).toBe(246_000); // 0.246 shares
+
+    const div = legs.find((l) => l.action === 'dividend')!;
+    expect(div.symbol).toBe('ABC');
+    expect(div.quantity).toBeNull();
+    expect(div.price).toBeNull();
+  });
+
+  it('cascades investment_transactions away on undoImport but keeps securities', async () => {
+    const acct = await importSchwab();
+    const [batch] = await backend.listImportBatches(acct.id);
+    await backend.undoImport(batch!.id);
+    expect(handle.db.select().from(investmentTransactions).all()).toHaveLength(0);
+    expect(handle.db.select().from(securities).all().length).toBeGreaterThan(0);
+  });
+
+  it('round-trips securities and investment_transactions through export/import', async () => {
+    await importSchwab();
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(6);
+    expect(bundle.securities).toHaveLength(2);
+    expect(bundle.investmentTransactions).toHaveLength(4);
+
+    const fresh = openDatabase(':memory:');
+    try {
+      const freshBackend = createBackend(fresh.db);
+      await freshBackend.importData(bundle);
+      expect(fresh.db.select().from(securities).all()).toHaveLength(2);
+      expect(fresh.db.select().from(investmentTransactions).all()).toHaveLength(4);
+    } finally {
+      fresh.close();
+    }
+  });
+
+  it('creates no investment rows for a cash adapter import', async () => {
+    const acct = await backend.createAccount({ name: 'chk', adapterId: 'chase-credit', type: 'credit_card' });
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'chase-credit',
+      csvText: fixture('chase-sample.csv'),
+      filename: 'c.csv',
+    });
+    expect(handle.db.select().from(investmentTransactions).all()).toHaveLength(0);
+    expect(handle.db.select().from(securities).all()).toHaveLength(0);
+  });
 });
 
 describe('deduplication at the DB level', () => {
@@ -830,7 +935,7 @@ describe('bills', () => {
     expect(updated).toMatchObject({ name: 'Hosting', autopay: true, notes: 'annual', cadence: 'yearly' });
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(5);
+    expect(bundle.version).toBe(6);
     await backend.deleteBill(bill.id);
     expect(await backend.listBills()).toHaveLength(0);
 
@@ -929,7 +1034,7 @@ describe('attachments', () => {
     const t = await txn();
     await backend.addAttachment(t.id, { filename: 'receipt.png', mimeType: 'image/png', data: HELLO });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(5);
+    expect(bundle.version).toBe(6);
     expect(bundle.attachments).toHaveLength(1);
 
     await backend.importData(bundle);

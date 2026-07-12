@@ -6,6 +6,15 @@
  */
 export type Minor = number;
 
+/**
+ * Share quantities are stored as an integer number of micro-shares (1e-6 of a
+ * share) for the same reason money uses minor units: fractional shares (reinvested
+ * dividends, fractional-share buys) must not accumulate binary float error. Six
+ * decimals covers equity/fund fractional-share reporting. Parse with
+ * parseAmountToMinor(raw, { minorUnitsPerMajor: QUANTITY_SCALE }).
+ */
+export const QUANTITY_SCALE = 1_000_000;
+
 export interface ParseAmountOptions {
   /** Character used to separate the integer part from the fraction. Default '.'. */
   decimalSeparator?: string;

@@ -115,6 +115,11 @@ const schwabBrokerage = adapter('schwab-brokerage', 'Charles Schwab — Brokerag
     date: 'Date',
     description: 'Action',
     memo: 'Description',
+    action: 'Action',
+    symbol: 'Symbol',
+    quantity: 'Quantity',
+    price: 'Price',
+    fees: 'Fees & Comm',
   },
   amount: { kind: 'signed', column: 'Amount' },
   dateFormat: 'MM/DD/YYYY',
@@ -125,11 +130,19 @@ const schwabBrokerage = adapter('schwab-brokerage', 'Charles Schwab — Brokerag
 
 // Brokerage history: preamble lines, then header (Amount ($) is the cash impact):
 //   Run Date,Account,Action,Symbol,Description,Type,Quantity,Price ($),...,Amount ($),Cash Balance ($),Settlement Date
+// `fees` maps Fidelity's "Fees ($)" only; a separate "Commission ($)" column
+// exists but is typically 0, and "Amount ($)" already nets both out, so fees
+// here are informational for the ledger, not load-bearing for cost basis.
 const fidelityBrokerage = adapter('fidelity-brokerage', 'Fidelity — Brokerage', {
   columns: {
     date: 'Run Date',
     description: 'Action',
     balance: 'Cash Balance ($)',
+    action: 'Action',
+    symbol: 'Symbol',
+    quantity: 'Quantity',
+    price: 'Price ($)',
+    fees: 'Fees ($)',
   },
   amount: { kind: 'signed', column: 'Amount ($)' },
   dateFormat: 'MM/DD/YYYY',

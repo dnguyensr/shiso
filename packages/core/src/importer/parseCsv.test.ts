@@ -108,6 +108,54 @@ describe('parseCsv', () => {
     expect(transactions[0]!.balance).toBe(51234);
   });
 
+  it('captures investment fields on a Schwab brokerage export', () => {
+    const csv = [
+      '"Transactions as of 03/31/2024"',
+      '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
+      '"03/18/2024","Buy","xyz","XYZ GROWTH FUND","10","$50.00","$1.25","-$501.25"',
+      '"03/15/2024","Cash Dividend","ABC","ABC INDEX FUND","","","","$12.34"',
+    ].join('\n');
+    const { transactions, errors } = parseCsv(csv, cfg('schwab-brokerage'));
+    expect(errors).toHaveLength(0);
+
+    const [buy, div] = transactions;
+    expect(buy!.action).toBe('buy');
+    expect(buy!.rawAction).toBe('Buy');
+    expect(buy!.symbol).toBe('XYZ'); // uppercased
+    expect(buy!.quantity).toBe(10_000_000); // 10 shares in micro-shares
+    expect(buy!.price).toBe(5000); // $50.00 in cents
+    expect(buy!.fees).toBe(125); // $1.25 in cents
+    expect(buy!.amount).toBe(-50125);
+
+    // Dividend row: no quantity/price/fees -> those fields stay undefined.
+    expect(div!.action).toBe('dividend');
+    expect(div!.symbol).toBe('ABC');
+    expect(div!.quantity).toBeUndefined();
+    expect(div!.price).toBeUndefined();
+    expect(div!.fees).toBeUndefined();
+  });
+
+  it('captures fractional quantities in micro-shares (Fidelity reinvest)', () => {
+    const csv = [
+      'Run Date,Account,Action,Symbol,Description,Type,Quantity,Price ($),Commission ($),Fees ($),Accrued Interest ($),Amount ($),Cash Balance ($),Settlement Date',
+      '03/20/2024,Z1,REINVESTMENT,ABC,ABC INDEX FUND,Cash,0.123456,100.00,0,0,0,-12.35,0.00,03/20/2024',
+    ].join('\n');
+    const { transactions } = parseCsv(csv, cfg('fidelity-brokerage'));
+    expect(transactions[0]!.action).toBe('reinvest');
+    expect(transactions[0]!.quantity).toBe(123_456); // 0.123456 shares
+    expect(transactions[0]!.price).toBe(10000);
+  });
+
+  it('leaves investment fields undefined for cash adapters', () => {
+    const csv = ['Date,Description,Amount', '01/02/2024,COFFEE,-4.50'].join('\n');
+    const { transactions } = parseCsv(csv, cfg('amex'));
+    const t = transactions[0]!;
+    expect(t.action).toBeUndefined();
+    expect(t.symbol).toBeUndefined();
+    expect(t.quantity).toBeUndefined();
+    expect(t.price).toBeUndefined();
+  });
+
   it('handles separate debit/credit columns', () => {
     const config = adapterConfigSchema.parse({
       columns: { date: 'Date', description: 'Description' },
