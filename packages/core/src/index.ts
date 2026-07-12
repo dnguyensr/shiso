@@ -26,6 +26,19 @@ export {
 export { goalProgress, type GoalKind, type GoalSpec, type GoalProgress } from './goals.js';
 // Bills
 export { nextDueDate, billStatus, type BillCadence, type BillSchedule, type BillStatus } from './bills.js';
+// Alerts
+export {
+  buildAlerts,
+  type Alert,
+  type AlertKind,
+  type AlertSeverity,
+  type AlertInputs,
+  type AlertOptions,
+  type AlertBillInput,
+  type AlertBudgetInput,
+  type AlertGoalInput,
+  type AlertAccountInput,
+} from './alerts.js';
 // Domain types
 export type { ParsedTransaction, RowError, ParseResult, CategoryKind } from './types.js';
 // Adapters

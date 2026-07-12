@@ -18,10 +18,12 @@ import {
   cashFlowByMonth,
   netWorthOverTime,
   monthBounds,
+  currentMonth,
   budgetProgress as calcBudgetProgress,
   goalProgress as calcGoalProgress,
   billStatus as calcBillStatus,
   nextDueDate,
+  buildAlerts,
   type Rule,
   type RuleMatcher,
   type AnalyticsTxn,
@@ -46,6 +48,7 @@ import {
 import type {
   AccountDTO,
   AdapterDTO,
+  AlertDTO,
   AnalyticsFilter,
   BudgetDTO,
   BudgetProgressDTO,
@@ -1314,6 +1317,52 @@ export function createBackend(db: DB): ShisoApi {
     return detectRecurring(rows);
   };
 
+  // ---- alerts --------------------------------------------------------------
+
+  /** Gather the current signals and turn them into a ranked alert feed. Reuses the
+   * same computed status the Bills/Budgets/Goals views show, so alerts never
+   * disagree with those screens. */
+  const listAlerts = async (): Promise<AlertDTO[]> => {
+    const today = todayISO();
+    const [billRows, budgetRows, goalRows] = await Promise.all([
+      listBills(),
+      budgetProgress(currentMonth(new Date(today))),
+      listGoals(),
+    ]);
+    const accountRows = db.select().from(accounts).all();
+
+    return buildAlerts(
+      {
+        bills: billRows
+          .filter((b) => !b.archived)
+          .map((b) => ({ id: b.id, name: b.name, amount: b.amount, dueDate: b.dueDate, overdue: b.overdue, paid: b.paid })),
+        budgets: budgetRows.map((b) => ({
+          categoryId: b.categoryId,
+          categoryName: b.categoryName,
+          budget: b.budget,
+          actual: b.actual,
+          over: b.over,
+        })),
+        goals: goalRows.map((g) => ({
+          id: g.id,
+          name: g.name,
+          targetDate: g.targetDate,
+          amountRemaining: g.amountRemaining,
+          onTrack: g.onTrack,
+          complete: g.complete,
+          archived: g.archived,
+        })),
+        accounts: accountRows.map((a) => ({
+          id: a.id,
+          name: a.name,
+          type: a.type,
+          balance: combinedBalance([a.id], today),
+        })),
+      },
+      { today },
+    );
+  };
+
   // ---- data management -----------------------------------------------------
 
   const EXPORT_VERSION = 4;
@@ -1443,6 +1492,7 @@ export function createBackend(db: DB): ShisoApi {
     cashFlow,
     netWorth,
     listRecurring,
+    listAlerts,
     exportData,
     importData,
   };

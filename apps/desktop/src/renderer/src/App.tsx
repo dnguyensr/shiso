@@ -8,13 +8,14 @@ import Reports from './views/Reports';
 import Budgets from './views/Budgets';
 import Goals from './views/Goals';
 import Bills from './views/Bills';
+import Alerts, { alertMessage } from './views/Alerts';
 import Categories from './views/Categories';
 import Tags from './views/Tags';
 import Rules from './views/Rules';
 import Review from './views/Review';
 import AdapterEditor from './views/AdapterEditor';
 import Settings from './views/Settings';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
 import { useAppStore, type View } from './store';
@@ -28,6 +29,7 @@ const NAV: { id: View; label: string; icon: string }[] = [
   { id: 'budgets', label: 'Budgets', icon: '🎯' },
   { id: 'goals', label: 'Goals', icon: '🏆' },
   { id: 'bills', label: 'Bills', icon: '📅' },
+  { id: 'alerts', label: 'Alerts', icon: '🔔' },
   { id: 'categories', label: 'Categories', icon: '🏷️' },
   { id: 'tags', label: 'Tags', icon: '🔖' },
   { id: 'rules', label: 'Rules', icon: '⚡' },
@@ -43,7 +45,36 @@ export default function App() {
   const setView = useAppStore((s) => s.setView);
   const themePref = useAppStore((s) => s.theme);
   const applyTheme = useAppStore((s) => s.applyTheme);
+  const notifications = useAppStore((s) => s.notifications);
   const reviewCount = useQuery({ queryKey: ['reviewCount'], queryFn: () => api.reviewCount() });
+  const alerts = useQuery({ queryKey: ['alerts'], queryFn: () => api.listAlerts() });
+  // Actionable (non-info) alerts drive the nav badge.
+  const alertBadge = (alerts.data ?? []).filter((a) => a.severity !== 'info').length;
+
+  // Fire a native desktop notification for each newly-appearing actionable alert
+  // (opt-in). The first batch after load seeds the "seen" set silently so we don't
+  // spew a notification for everything already outstanding on launch.
+  const seenAlerts = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const data = alerts.data;
+    if (!data) return;
+    const actionable = data.filter((a) => a.severity !== 'info');
+    if (seenAlerts.current === null) {
+      seenAlerts.current = new Set(actionable.map((a) => a.id));
+      return;
+    }
+    if (!notifications || typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+      // Still track ids so re-enabling later doesn't replay old alerts.
+      for (const a of actionable) seenAlerts.current.add(a.id);
+      return;
+    }
+    for (const a of actionable) {
+      if (!seenAlerts.current.has(a.id)) {
+        seenAlerts.current.add(a.id);
+        new Notification('Shiso', { body: alertMessage(a) });
+      }
+    }
+  }, [alerts.data, notifications]);
 
   // Apply the theme on mount and whenever the preference changes; while on
   // 'system', also follow live OS theme changes.
@@ -84,6 +115,16 @@ export default function App() {
                   {reviewCount.data}
                 </span>
               )}
+              {item.id === 'alerts' && alertBadge > 0 && (
+                <span
+                  data-testid="nav-alerts-badge"
+                  className={`ml-auto rounded-full px-2 py-0.5 text-xs font-semibold ${
+                    view === item.id ? 'bg-white/20 text-white' : 'bg-rose-500 text-white'
+                  }`}
+                >
+                  {alertBadge}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -104,6 +145,7 @@ export default function App() {
         {view === 'budgets' && <Budgets />}
         {view === 'goals' && <Goals />}
         {view === 'bills' && <Bills />}
+        {view === 'alerts' && <Alerts />}
         {view === 'categories' && <Categories />}
         {view === 'tags' && <Tags />}
         {view === 'rules' && <Rules />}

@@ -14,6 +14,20 @@ export default function Settings() {
   const theme = useAppStore((s) => s.theme);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const setTheme = useAppStore((s) => s.setTheme);
+  const notifications = useAppStore((s) => s.notifications);
+  const setNotifications = useAppStore((s) => s.setNotifications);
+
+  // Turning notifications on needs OS permission; only enable if the user grants it.
+  const toggleNotifications = async () => {
+    if (notifications) {
+      setNotifications(false);
+      return;
+    }
+    if (typeof Notification === 'undefined') return;
+    const permission =
+      Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    setNotifications(permission === 'granted');
+  };
 
   const [busy, setBusy] = useState<'export' | 'import' | null>(null);
   const [status, setStatus] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
@@ -80,6 +94,33 @@ export default function Settings() {
                 </button>
               ))}
             </div>
+          </div>
+        </Card>
+
+        <Card title="Notifications">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-sm font-medium">Desktop notifications</div>
+              <div className="text-xs text-slate-500">
+                Pop a native notification when a new alert appears (overdue bill, over budget, low balance) while Shiso is
+                open. In-app alerts always show under <span className="font-medium">Alerts</span>.
+              </div>
+            </div>
+            <button
+              role="switch"
+              aria-checked={notifications}
+              data-testid="notifications-toggle"
+              onClick={toggleNotifications}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+                notifications ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                  notifications ? 'translate-x-5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
           </div>
         </Card>
 

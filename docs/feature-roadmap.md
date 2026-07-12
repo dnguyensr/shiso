@@ -41,7 +41,7 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
 - ✅ **Goals** — done (savings + debt-payoff, target amount/date, progress vs. linked accounts).
 - ✅ **Bills & reminders** — done (cadence + anchor date, paid/overdue from merchant-matched transactions, recurring suggestions).
 - **Recurring transaction detection** — auto-detect subscriptions/recurring merchants and forecast upcoming ones.
-- **Alerts / notifications** — over-budget, large transaction, low balance, bill due, unusual spending.
+- ✅ **Alerts / notifications** — done (overdue/due bills, over/near budgets, off-track goals, low balances; in-app feed + nav badge + opt-in native notifications).
 
 ### Budgets (beyond current basic model)
 - **Rollover budgets** — carry unspent/overspent into next month.
@@ -119,8 +119,14 @@ or deferred.
     forward). Bills view with due-soon/overdue highlighting, est. monthly total,
     autopay badge, and one-click "track as bill" suggestions from detected recurring
     charges (migration v6, export bundle v4).
-11. **Alerts / notifications.** Electron can fire native notifications, but they only
-    fire while the app is open — value is capped without a background service.
+11. ✅ **Alerts / notifications.** *Done.* A pure `buildAlerts` (core) turns already-computed
+    signals — bill overdue/due-soon, budget over/near, off-track goals, negative spendable
+    balances — into one ranked feed (severity, then soonest date, then name). Backend
+    `listAlerts` gathers those signals from the same status the Bills/Budgets/Goals views
+    show (so they never disagree). New **Alerts** view (severity-styled cards, click-through
+    to the relevant screen), a rose nav badge counting actionable (non-info) alerts, and an
+    opt-in **desktop notifications** toggle (Settings) that fires a native notification for
+    each newly-appearing alert while the app is open (seeds silently on launch, so no burst).
 12. **Attachments / receipts.** Straightforward local file storage; niche.
 13. **Custom / configurable dashboard.** Nice-to-have; do it once there are more
     widgets worth arranging.
@@ -136,9 +142,9 @@ or deferred.
 
 ## Suggested next slice
 
-Tier 1 and Tier 2 are complete; Goals (#9) and Bills (#10) lead Tier 3. Next up:
-**alerts / notifications (#11)** — bills already compute due-soon/overdue and
-budgets compute over-budget, so the signals exist; the work is surfacing them
-(in-app badges first, optional native notifications while the app is open).
-Attachments (#12) and a configurable dashboard (#13) remain independent
-nice-to-haves.
+Tier 1 and Tier 2 are complete; Goals (#9), Bills (#10), and Alerts (#11) are
+done. Remaining Tier 3 items are independent nice-to-haves:
+**attachments / receipts (#12)** — straightforward local file storage (store a
+copy under the app data dir, reference it from a transaction), and a
+**configurable dashboard (#13)** — now that there are many widgets worth
+arranging. Neither has groundwork blocking it; pick by user value.

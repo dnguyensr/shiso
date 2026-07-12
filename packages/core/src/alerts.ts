@@ -1,0 +1,165 @@
+/**
+ * Alerts derive the "things worth your attention right now" from signals Shiso
+ * already computes elsewhere — bill due/overdue status, budget over-spend, goal
+ * pace, account balances — and turns them into a single ranked feed. This module
+ * owns only the *policy*: which signals cross a threshold, how severe they are,
+ * and the order they surface in. It is pure and unit-tested; the backend gathers
+ * the inputs from the ledger and the renderer formats each alert for display
+ * (so no currency/locale formatting leaks in here). No I/O.
+ */
+
+export type AlertSeverity = 'critical' | 'warning' | 'info';
+
+export type AlertKind =
+  | 'bill-overdue'
+  | 'bill-due-soon'
+  | 'budget-over'
+  | 'budget-near'
+  | 'goal-off-track'
+  | 'low-balance';
+
+/**
+ * One actionable notice. `amount`'s meaning depends on `kind` (documented per
+ * rule below) and is always minor units; `date`/`days` are the relevant due /
+ * target date and its distance from today (negative = past).
+ */
+export interface Alert {
+  /** Stable across recomputes for the same underlying thing, e.g. 'bill-overdue:12'.
+   * Used as a React key and to remember which alerts have already been notified. */
+  id: string;
+  kind: AlertKind;
+  severity: AlertSeverity;
+  /** Name of the entity the alert is about (bill / category / goal / account). */
+  title: string;
+  amount: number;
+  date: string | null;
+  days: number | null;
+}
+
+export interface AlertBillInput {
+  id: number;
+  name: string;
+  /** Positive expected charge (0 when unknown). */
+  amount: number;
+  dueDate: string;
+  overdue: boolean;
+  /** true = covered, false = due/unpaid, null = no merchant so can't tell. */
+  paid: boolean | null;
+}
+
+export interface AlertBudgetInput {
+  categoryId: number;
+  categoryName: string;
+  /** Effective target for the month (positive minor units). */
+  budget: number;
+  /** Spend so far this month (positive minor units). */
+  actual: number;
+  over: boolean;
+}
+
+export interface AlertGoalInput {
+  id: number;
+  name: string;
+  targetDate: string | null;
+  amountRemaining: number;
+  onTrack: boolean | null;
+  complete: boolean;
+  archived: boolean;
+}
+
+export interface AlertAccountInput {
+  id: number;
+  name: string;
+  type: string;
+  /** Current balance, signed minor units. */
+  balance: number;
+}
+
+export interface AlertInputs {
+  bills: AlertBillInput[];
+  budgets: AlertBudgetInput[];
+  goals: AlertGoalInput[];
+  accounts: AlertAccountInput[];
+}
+
+export interface AlertOptions {
+  today: string; // 'YYYY-MM-DD'
+  /** An unpaid bill this many days out (or fewer) is a warning. Default 7. */
+  billDueSoonDays?: number;
+  /** A budget consumed to at least this fraction (but not yet over) is an info alert. Default 0.9. */
+  budgetNearFraction?: number;
+  /** A spendable account strictly below this balance warns. Default 0. */
+  lowBalanceThreshold?: number;
+}
+
+/** Account types where a negative balance is normal (you owe), so it never warns. */
+const NO_LOW_BALANCE = new Set(['credit_card', 'loan']);
+
+const SEVERITY_RANK: Record<AlertSeverity, number> = { critical: 0, warning: 1, info: 2 };
+
+const DAY = 86400000;
+const toUTC = (d: string) => Date.parse(`${d}T00:00:00Z`);
+const daysBetween = (a: string, b: string) => Math.round((toUTC(b) - toUTC(a)) / DAY);
+
+/**
+ * Build the ranked alert feed. Deterministic: same inputs → same order (severity,
+ * then soonest/most-overdue date, dateless last, then name).
+ */
+export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[] {
+  const { today } = options;
+  const dueSoonDays = options.billDueSoonDays ?? 7;
+  const nearFraction = options.budgetNearFraction ?? 0.9;
+  const lowBalance = options.lowBalanceThreshold ?? 0;
+
+  const alerts: Alert[] = [];
+
+  for (const b of inputs.bills) {
+    const days = daysBetween(today, b.dueDate);
+    if (b.overdue) {
+      // amount = the expected charge that's now late.
+      alerts.push({ id: `bill-overdue:${b.id}`, kind: 'bill-overdue', severity: 'critical', title: b.name, amount: b.amount, date: b.dueDate, days });
+    } else if (b.paid !== true && days >= 0 && days <= dueSoonDays) {
+      // Not yet due but close and not covered (paid false or unknown).
+      alerts.push({ id: `bill-due-soon:${b.id}`, kind: 'bill-due-soon', severity: 'warning', title: b.name, amount: b.amount, date: b.dueDate, days });
+    }
+  }
+
+  for (const g of inputs.budgets) {
+    if (g.over) {
+      // amount = how far over (positive).
+      alerts.push({ id: `budget-over:${g.categoryId}`, kind: 'budget-over', severity: 'warning', title: g.categoryName, amount: g.actual - g.budget, date: null, days: null });
+    } else if (g.budget > 0 && g.actual / g.budget >= nearFraction) {
+      // amount = remaining before the cap (positive).
+      alerts.push({ id: `budget-near:${g.categoryId}`, kind: 'budget-near', severity: 'info', title: g.categoryName, amount: g.budget - g.actual, date: null, days: null });
+    }
+  }
+
+  for (const g of inputs.goals) {
+    if (!g.archived && !g.complete && g.onTrack === false) {
+      // amount = still needed to hit the target.
+      alerts.push({
+        id: `goal-off-track:${g.id}`,
+        kind: 'goal-off-track',
+        severity: 'warning',
+        title: g.name,
+        amount: g.amountRemaining,
+        date: g.targetDate,
+        days: g.targetDate ? daysBetween(today, g.targetDate) : null,
+      });
+    }
+  }
+
+  for (const a of inputs.accounts) {
+    if (!NO_LOW_BALANCE.has(a.type) && a.balance < lowBalance) {
+      // amount = the (negative) balance itself.
+      alerts.push({ id: `low-balance:${a.id}`, kind: 'low-balance', severity: 'warning', title: a.name, amount: a.balance, date: null, days: null });
+    }
+  }
+
+  return alerts.sort(
+    (a, b) =>
+      SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
+      (a.date ?? '9999-99-99').localeCompare(b.date ?? '9999-99-99') ||
+      a.title.localeCompare(b.title),
+  );
+}

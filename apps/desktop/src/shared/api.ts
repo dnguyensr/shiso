@@ -5,9 +5,13 @@ import type {
   DedupStatus,
   RecurringSeries,
   BillCadence,
+  Alert,
 } from '@shiso/core';
 
-export type { RecurringSeries, BillCadence } from '@shiso/core';
+export type { RecurringSeries, BillCadence, AlertKind, AlertSeverity } from '@shiso/core';
+
+/** An actionable notice computed from bills/budgets/goals/balances. See core `buildAlerts`. */
+export type AlertDTO = Alert;
 
 /**
  * The IPC contract shared by the main process (implementation), the preload
@@ -493,6 +497,11 @@ export interface ShisoApi {
   /** Detected recurring series (subscriptions, bills, paychecks), soonest next date first. */
   listRecurring(): Promise<RecurringSeries[]>;
 
+  // Alerts
+  /** Actionable notices (overdue/due bills, over/near budgets, off-track goals, low
+   * balances) computed from the current ledger, ranked most-severe first. */
+  listAlerts(): Promise<AlertDTO[]>;
+
   // Data management
   exportData(): Promise<ExportBundle>;
   /** Replace the entire dataset with a previously exported bundle. Destructive. */
@@ -562,6 +571,7 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'cashFlow',
   'netWorth',
   'listRecurring',
+  'listAlerts',
   'exportData',
   'importData',
 ];

@@ -141,6 +141,12 @@ async function main() {
   assert.equal(trackedBill!.paid, true, 'bill should be marked paid by the matching transaction');
   assert.equal(trackedBill!.paidDate, today, 'bill paid date mismatch');
 
+  // 12. Alerts — the feed computes against today, so this historical fixture is all
+  // clear; assert it runs and returns a well-formed (ranked) array.
+  const alerts = await backend.listAlerts();
+  console.log('alerts:', alerts.map((a) => `${a.severity}:${a.kind}:${a.title}`));
+  assert.ok(Array.isArray(alerts), 'listAlerts should return an array');
+
   close();
   console.log('\n✅ smoke test passed');
 }

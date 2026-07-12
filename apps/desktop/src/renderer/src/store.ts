@@ -12,6 +12,7 @@ export type View =
   | 'budgets'
   | 'goals'
   | 'bills'
+  | 'alerts'
   | 'categories'
   | 'tags'
   | 'rules'
@@ -83,6 +84,10 @@ interface AppState {
   setTheme: (theme: ThemePref) => void;
   /** Recompute the resolved theme from the preference + OS and stamp it on <html>. */
   applyTheme: () => void;
+
+  /** Fire native desktop notifications for new alerts while the app is open. Off by default. */
+  notifications: boolean;
+  setNotifications: (on: boolean) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -121,6 +126,9 @@ export const useAppStore = create<AppState>()(
         }
         set({ resolvedTheme: resolved });
       },
+
+      notifications: false,
+      setNotifications: (on) => set({ notifications: on }),
     }),
     {
       name: 'shiso-ui',
@@ -130,6 +138,7 @@ export const useAppStore = create<AppState>()(
         filter: s.filter,
         lastAdapterByAccount: s.lastAdapterByAccount,
         theme: s.theme,
+        notifications: s.notifications,
       }),
     },
   ),

@@ -840,6 +840,43 @@ describe('bills', () => {
   });
 });
 
+describe('alerts', () => {
+  const iso = (offset: number) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const thisMonth = new Date().toISOString().slice(0, 7);
+
+  it('surfaces an overdue bill as a critical alert', async () => {
+    await backend.createBill({ name: 'Water', merchant: 'City Water', anchorDate: iso(-5) });
+    const alerts = await backend.listAlerts();
+    const bill = alerts.find((a) => a.kind === 'bill-overdue');
+    expect(bill).toMatchObject({ severity: 'critical', title: 'Water' });
+  });
+
+  it('surfaces an over-budget category as a warning with the overage', async () => {
+    const acct = await backend.createAccount({ name: 'Chk', type: 'checking', startingBalance: 100000 });
+    const dining = await backend.createCategory({ name: 'Dining', kind: 'expense' });
+    await backend.setBudget(dining.id, thisMonth, 10000);
+    await backend.createTransaction({ accountId: acct.id, postedDate: iso(0), amount: -16000, description: 'RESTAURANT', categoryId: dining.id });
+
+    const over = (await backend.listAlerts()).find((a) => a.kind === 'budget-over');
+    expect(over).toMatchObject({ severity: 'warning', title: 'Dining', amount: 6000 });
+  });
+
+  it('surfaces a negative spendable balance but never a credit card', async () => {
+    await backend.createAccount({ name: 'Overdrawn', type: 'checking', startingBalance: -2500 });
+    await backend.createAccount({ name: 'Visa', type: 'credit_card', startingBalance: -500000 });
+
+    const alerts = await backend.listAlerts();
+    const low = alerts.filter((a) => a.kind === 'low-balance');
+    expect(low).toHaveLength(1);
+    expect(low[0]).toMatchObject({ title: 'Overdrawn', amount: -2500 });
+  });
+
+  it('returns nothing when all is well', async () => {
+    await backend.createAccount({ name: 'Chk', type: 'checking', startingBalance: 500000 });
+    expect(await backend.listAlerts()).toEqual([]);
+  });
+});
+
 describe('data export / import', () => {
   it('round-trips the whole dataset (export -> mutate -> import restores identically)', async () => {
     const acct = await backend.createAccount({ name: 'Chk', adapterId: 'generic', type: 'checking', startingBalance: 1000 });
