@@ -37,6 +37,59 @@ export interface DashboardFilter {
 
 const DEFAULT_FILTER: DashboardFilter = { preset: 'all', accountIds: [] };
 
+/**
+ * The Dashboard is user-composed: a widget can be hidden and the surviving ones
+ * reordered. `WIDGET_IDS` is the canonical set (also the default order); a
+ * persisted layout is reconciled against it on load so widgets added in a later
+ * version show up and removed ones drop out (see `reconcileLayout`).
+ */
+export type DashboardWidgetId =
+  | 'stats'
+  | 'spending'
+  | 'cashflow'
+  | 'networth'
+  | 'budgets'
+  | 'alerts'
+  | 'bills'
+  | 'goals';
+
+export const WIDGET_IDS: DashboardWidgetId[] = [
+  'stats',
+  'spending',
+  'cashflow',
+  'networth',
+  'budgets',
+  'alerts',
+  'bills',
+  'goals',
+];
+
+export interface DashboardWidgetPref {
+  id: DashboardWidgetId;
+  enabled: boolean;
+}
+
+const DEFAULT_LAYOUT: DashboardWidgetPref[] = WIDGET_IDS.map((id) => ({ id, enabled: true }));
+
+/** Fold a persisted layout onto the canonical widget set: keep known ids in the
+ * user's order, drop unknown ones, and append any new widgets (enabled). */
+function reconcileLayout(persisted: DashboardWidgetPref[] | undefined): DashboardWidgetPref[] {
+  if (!persisted?.length) return DEFAULT_LAYOUT;
+  const known = new Set<DashboardWidgetId>(WIDGET_IDS);
+  const seen = new Set<DashboardWidgetId>();
+  const result: DashboardWidgetPref[] = [];
+  for (const w of persisted) {
+    if (known.has(w.id) && !seen.has(w.id)) {
+      result.push({ id: w.id, enabled: w.enabled });
+      seen.add(w.id);
+    }
+  }
+  for (const id of WIDGET_IDS) {
+    if (!seen.has(id)) result.push({ id, enabled: true });
+  }
+  return result;
+}
+
 /** User theme preference; 'system' follows the OS via prefers-color-scheme. */
 export type ThemePref = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -88,6 +141,15 @@ interface AppState {
   /** Fire native desktop notifications for new alerts while the app is open. Off by default. */
   notifications: boolean;
   setNotifications: (on: boolean) => void;
+
+  /** Ordered Dashboard widget list with per-widget visibility (user-customizable). */
+  dashboardLayout: DashboardWidgetPref[];
+  /** Show/hide a single widget. */
+  toggleWidget: (id: DashboardWidgetId) => void;
+  /** Move a widget one slot up (-1) or down (+1) within the layout. */
+  moveWidget: (id: DashboardWidgetId, dir: -1 | 1) => void;
+  /** Restore the default order with every widget visible. */
+  resetDashboardLayout: () => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -129,6 +191,28 @@ export const useAppStore = create<AppState>()(
 
       notifications: false,
       setNotifications: (on) => set({ notifications: on }),
+
+      dashboardLayout: DEFAULT_LAYOUT,
+      toggleWidget: (id) =>
+        set((s) => ({
+          dashboardLayout: s.dashboardLayout.map((w) =>
+            w.id === id ? { ...w, enabled: !w.enabled } : w,
+          ),
+        })),
+      moveWidget: (id, dir) =>
+        set((s) => {
+          const layout = [...s.dashboardLayout];
+          const from = layout.findIndex((w) => w.id === id);
+          if (from < 0) return {};
+          // Reorder relative to *visible* widgets: step over hidden neighbors so
+          // moving up/down always swaps with the next shown widget.
+          let to = from + dir;
+          while (to >= 0 && to < layout.length && !layout[to]!.enabled) to += dir;
+          if (to < 0 || to >= layout.length) return {};
+          [layout[from], layout[to]] = [layout[to]!, layout[from]!];
+          return { dashboardLayout: layout };
+        }),
+      resetDashboardLayout: () => set({ dashboardLayout: DEFAULT_LAYOUT }),
     }),
     {
       name: 'shiso-ui',
@@ -139,7 +223,14 @@ export const useAppStore = create<AppState>()(
         lastAdapterByAccount: s.lastAdapterByAccount,
         theme: s.theme,
         notifications: s.notifications,
+        dashboardLayout: s.dashboardLayout,
       }),
+      // Reconcile the persisted widget layout against the current widget set so a
+      // build that adds/removes widgets doesn't strand an out-of-date layout.
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<AppState>;
+        return { ...current, ...p, dashboardLayout: reconcileLayout(p.dashboardLayout) };
+      },
     },
   ),
 );

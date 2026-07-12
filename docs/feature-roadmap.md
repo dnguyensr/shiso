@@ -136,8 +136,15 @@ or deferred.
     `attachmentCount` on each `TransactionDTO`. UI: an Attachments panel in the transaction
     edit modal (add via file picker, inline image preview, download, delete) and a 📎 badge
     in the ledger row.
-13. **Custom / configurable dashboard.** Nice-to-have; do it once there are more
-    widgets worth arranging.
+13. ✅ **Custom / configurable dashboard.** *Done.* The Dashboard renders an ordered,
+    per-widget-toggleable list from a persisted `dashboardLayout` (store, reconciled
+    against the canonical widget set on load so a build that adds/removes widgets never
+    strands a saved layout). A **Customize** mode adds per-widget move-up/down + hide
+    controls and a "hidden widgets" tray to re-add them, plus Reset. Existing panels
+    (summary tiles, spending pie, cash-flow bar, net-worth area, budgets) became
+    self-contained widgets alongside three new summary widgets (**Alerts**, **Upcoming
+    bills**, **Goals**), and the charts migrated onto the validated `components/palette.ts`
+    (`categorical` + `chartChrome`), retiring the old Dashboard palette.
 
 ### Deferred — poor fit for offline-only (needs external/live data)
 
@@ -150,11 +157,9 @@ or deferred.
 
 ## Suggested next slice
 
-Tier 1 and Tier 2 are complete; Goals (#9), Bills (#10), Alerts (#11), and
-Attachments (#12) are done. The last Tier-3 item is the
-**custom / configurable dashboard (#13)** — now that there are many widgets
-worth arranging (spending pie, cash-flow bar, net-worth area, budget progress,
-plus the newer alerts/bills/goals summaries), let users choose and reorder them.
-Beyond Tier 3, the remaining gaps are the smaller **saved searches / saved
-filters** and the deferred, online-only items (multi-currency FX, live
-investment prices).
+Tiers 1–3 are complete: Goals (#9), Bills (#10), Alerts (#11), Attachments (#12),
+and the **custom / configurable dashboard (#13)** are all done. The remaining
+non-deferred gap is the smaller **saved searches / saved filters** (persist a
+named Transactions query). Beyond that, only the deferred, online-only items
+remain (multi-currency FX conversion, live investment prices — see
+[brokerage-phase.md](./brokerage-phase.md)).
