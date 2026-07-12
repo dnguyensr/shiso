@@ -16,7 +16,7 @@ what's feasible:
 | --- | --- | --- |
 | Realized gains / losses (buy→sell), cost basis, dividends, interest, fees | Transaction history only | ✅ Yes, fully offline |
 | Current holdings (shares) & unrealized value | A **positions snapshot** CSV (Fidelity/Schwab both export one) | ✅ Yes, offline, snapshot-based |
-| Daily marks / unrealized trend over time | Historical prices | ⚠️ Opt-in online fetch only (breaks pure-offline) — deferred |
+| Daily marks / unrealized trend over time | Historical prices | ⚠️ Opt-in online fetch only (breaks pure-offline) — via BYOK price provider (see below) |
 
 ## Cost basis (the "FIFO/LIFO" ask)
 
@@ -58,6 +58,47 @@ Both brokerages we support expose two exports: a **transaction history** CSV
 (already adapted: `schwab-brokerage`, `fidelity-brokerage`) and a **positions**
 CSV snapshot (e.g. Fidelity's 16-column holdings file). The positions importer is
 the Tier-2 unlock.
+
+## Live prices via BYOK (opt-in, EOD-focused)
+
+Keeps the offline snapshot default; layers an **optional** online price fetch the
+user powers with **their own API key** (bring-your-own-key). No cloud or auth on
+Shiso's side — the key lives in local settings alongside the SQLite file.
+
+**Scope: end-of-day, not real-time.** Shiso needs a latest mark per holding
+(current unrealized value) and a daily price series (unrealized trend line) —
+neither wants intraday streaming. So the fetch is a **once-a-day EOD settle plus
+a manual on-demand refresh button**, never a live ticker.
+
+**Default provider: Twelve Data.** Free tier is 800 calls/day with a **batch
+quote endpoint** (~120 symbols/call), so a whole portfolio refreshes in one or
+two calls — a large portfolio still fits the free budget. Its free equity data is
+**~15-min delayed**, which sets the on-demand cadence below. (Alpha Vantage's
+25 calls/day is the trap: one refresh of a mid-size portfolio exhausts the day.)
+
+**On-demand refresh, gated on the 15-min delay:**
+- **During market hours** — a manual refresh pulls the batch quote (≈15-min
+  delayed) and updates the *provisional* mark. Debounce refreshes to no more than
+  once per ~15 min per symbol (matching the data's own staleness) so repeated
+  clicks don't burn the call budget or churn identical numbers.
+- **After close** — one EOD settle finalizes each security's daily close into the
+  price series (the trend line's canonical point); the provisional intraday mark
+  is superseded by the official close.
+- **On launch / stale** — if the last stored mark is from a prior trading day,
+  offer (don't force) a refresh; offline or no key → fall back silently to the
+  positions-snapshot value.
+
+**Provider abstraction.** Wrap all of this behind a `PriceProvider` interface
+(`getQuotes(symbols)` → batched, `getDailyHistory(symbol, range)`), mirroring the
+CSV-adapter pattern, with Twelve Data as the first impl. Free tiers get re-tiered
+or discontinued regularly, so the adapter layer avoids lock-in and lets a user
+swap in Finnhub/Alpha Vantage with their own key.
+
+**Storage / config.** New Settings field "Market data API key" (link to the
+provider's free signup), an opt-in toggle (default off → pure-offline unchanged),
+and a per-security cache of the latest mark + a `daily_prices` series (date,
+close, source) feeding the trend. Flag symbols the provider can't resolve
+(foreign exchanges, delisted, funds) on the `securities` row.
 
 ## Open questions to resolve when starting
 
