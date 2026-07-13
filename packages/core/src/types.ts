@@ -52,4 +52,40 @@ export interface ParseResult {
   errors: RowError[];
 }
 
+/**
+ * One position from a brokerage positions/holdings snapshot export (the Tier-2,
+ * offline current-value source). Unlike a transaction it has no date/amount — it's
+ * a point-in-time holding: how many shares, and optionally the current mark, market
+ * value and cost basis the brokerage computed. The snapshot's as-of date is supplied
+ * at import time, not per row.
+ */
+export interface ParsedHolding {
+  /** Security ticker/symbol (uppercased). */
+  symbol: string;
+  /** Authoritative security name from the export, if the column was mapped. */
+  name?: string;
+  /** Share quantity in integer micro-shares (see QUANTITY_SCALE). */
+  quantity: number;
+  /** Per-share market price in minor units, if the export provided one. */
+  price?: Minor;
+  /** Current market value of the position in minor units, if present. */
+  marketValue?: Minor;
+  /** Total cost basis of the position in minor units, if present. */
+  costBasisTotal?: Minor;
+  /** 1-based line number in the source CSV (for error reporting). */
+  sourceLine: number;
+}
+
+export interface PositionsParseResult {
+  holdings: ParsedHolding[];
+  /** Rows that had a symbol but failed to yield a usable holding. */
+  errors: RowError[];
+  /**
+   * Non-holding rows skipped intentionally (cash lines, subtotal/"Account Total"
+   * footers). Counted, not errored, so the UI can say "3 summary rows skipped"
+   * without flagging them as problems.
+   */
+  skipped: number;
+}
+
 export type CategoryKind = 'income' | 'expense' | 'transfer';

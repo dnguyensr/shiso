@@ -58,7 +58,14 @@ export {
   type AlertAccountInput,
 } from './alerts.js';
 // Domain types
-export type { ParsedTransaction, RowError, ParseResult, CategoryKind } from './types.js';
+export type {
+  ParsedTransaction,
+  RowError,
+  ParseResult,
+  ParsedHolding,
+  PositionsParseResult,
+  CategoryKind,
+} from './types.js';
 // Adapters
 export {
   adapterConfigSchema,
@@ -70,6 +77,14 @@ export {
   type InstitutionAdapter,
 } from './adapters/types.js';
 export { BUILTIN_ADAPTERS } from './adapters/builtin.js';
+export {
+  positionsAdapterConfigSchema,
+  positionsAdapterSchema,
+  parsePositionsAdapterConfig,
+  BUILTIN_POSITIONS_ADAPTERS,
+  type PositionsAdapterConfig,
+  type PositionsAdapter,
+} from './adapters/positions.js';
 export {
   resolveAction,
   NORMALIZED_ACTIONS,
@@ -84,6 +99,7 @@ export {
 } from './adapters/infer.js';
 // Importer
 export { parseCsv } from './importer/parseCsv.js';
+export { parsePositions } from './importer/parsePositions.js';
 // Dedup
 export {
   createDedupContext,

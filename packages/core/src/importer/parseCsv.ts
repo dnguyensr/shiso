@@ -5,37 +5,16 @@ import { parseDate } from '../dates.js';
 import { parseAmountToMinor, QUANTITY_SCALE, type Minor } from '../money.js';
 import { contentHash, normalizeDescription } from '../hash.js';
 import type { ParseResult, ParsedTransaction, RowError } from '../types.js';
+import { field, parseNumeric, stripPreamble } from './csvShared.js';
 
-/** Case-insensitive lookup of a column value from a parsed CSV row. */
-function field(row: Record<string, string>, columnName: string): string | undefined {
-  if (columnName in row) return row[columnName];
-  const lower = columnName.toLowerCase();
-  for (const key of Object.keys(row)) {
-    if (key.toLowerCase() === lower) return row[key];
-  }
-  return undefined;
-}
-
-/**
- * Parse an optional numeric column into scaled integer units. `scale` overrides
- * the config's minor-units (used for share quantities, which scale by
- * QUANTITY_SCALE rather than the currency's minor units). Returns undefined for
- * a missing/blank/unparseable cell.
- */
+/** Parse an optional numeric column using this adapter's number format. */
 function parseColumn(
   row: Record<string, string>,
   config: AdapterConfig,
   columnName: string,
   scale?: number,
 ): number | undefined {
-  const raw = field(row, columnName);
-  if (raw == null || raw.trim() === '') return undefined;
-  const value = parseAmountToMinor(raw, {
-    decimalSeparator: config.decimalSeparator,
-    thousandsSeparator: config.thousandsSeparator,
-    minorUnitsPerMajor: scale ?? config.minorUnitsPerMajor,
-  });
-  return value ?? undefined;
+  return parseNumeric(row, config, columnName, scale);
 }
 
 function resolveAmount(row: Record<string, string>, config: AdapterConfig): Minor | null {
@@ -72,22 +51,10 @@ function resolveAmount(row: Record<string, string>, config: AdapterConfig): Mino
  * so the import wizard can show the user exactly what didn't map.
  */
 export function parseCsv(csvText: string, config: AdapterConfig): ParseResult {
-  // Strip a leading UTF-8 BOM some exports prepend before the header.
-  let text = csvText.charCodeAt(0) === 0xfeff ? csvText.slice(1) : csvText;
-  let droppedLines = 0;
-  if (config.headerContains) {
-    // Drop a variable-length preamble: keep from the first line that looks like
-    // the header (contains the marker substring) onward.
-    const lines = text.split(/\r?\n/);
-    const idx = lines.findIndex((l) => l.includes(config.headerContains!));
-    if (idx > 0) {
-      text = lines.slice(idx).join('\n');
-      droppedLines = idx;
-    }
-  } else if (config.skipLines > 0) {
-    text = text.split(/\r?\n/).slice(config.skipLines).join('\n');
-    droppedLines = config.skipLines;
-  }
+  const { text, droppedLines } = stripPreamble(csvText, {
+    headerContains: config.headerContains,
+    skipLines: config.skipLines,
+  });
 
   const parsed = Papa.parse<string[] | Record<string, string>>(text, {
     header: config.hasHeader,

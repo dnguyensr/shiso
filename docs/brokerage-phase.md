@@ -23,13 +23,24 @@ Done (offline core + opt-in live prices):
   cache, `refreshPrices`, market-value/unrealized in the report, Settings key entry
   + how-to instructions, Investments refresh button.
 
+In progress: the **positions/holdings snapshot importer** (Tier-2, populates
+authoritative security names + a snapshot value). Core parser layer landed
+(2026-07-12) — a `positions` adapter kind (`positionsAdapterConfigSchema`),
+`parsePositions` (→ normalized holdings; skips cash/subtotal footer rows, surfaces
+a real ticker with a bad quantity as an error), Fidelity + Schwab built-in
+positions adapters, and shared CSV plumbing (`csvShared.ts`) factored out of
+`parseCsv`. **Remaining for this feature:** the `holdings_snapshots` table +
+migration, backend import wiring (adapter table stores the `kind`; store securities
++ snapshot rows), net-worth/report integration (snapshot value for brokerage
+accounts), and the import-wizard UI for the second adapter kind. Built-in column
+mappings still need a pass against a real exported file (see the coverage note
+below). Vanguard / E*TRADE adapters follow as config once the shape is proven.
+
 Deferred (follow-ups): the **daily-price trend series** (`daily_prices` +
 `getDailyHistory` + trend chart — only the latest mark is cached); **EOD
 auto-settle / on-launch stale-refresh / 15-min debounce** (only manual refresh
 is wired); **specific-lot** cost-basis method; **splits & share transfers**
-(flagged, not applied); the **positions/holdings snapshot importer** (Tier-2,
-would populate authoritative security names + a snapshot value); zero-cash
-corporate actions.
+(flagged, not applied); zero-cash corporate actions.
 
 ## The governing constraint
 
@@ -83,6 +94,27 @@ Both brokerages we support expose two exports: a **transaction history** CSV
 (already adapted: `schwab-brokerage`, `fidelity-brokerage`) and a **positions**
 CSV snapshot (e.g. Fidelity's 16-column holdings file). The positions importer is
 the Tier-2 unlock.
+
+### Positions-importer brokerage coverage (planned)
+
+The positions snapshot is **not** Fidelity-exclusive — it's the same
+adapter-pattern config play as the transaction adapters, so once the `positions`
+adapter kind exists, adding a brokerage is a column-mapping entry, not new code.
+All top-5 US brokerages except Robinhood expose a clean positions CSV
+(symbol, quantity, current value, cost basis — the Tier-2 essentials, offline, no
+price API needed). Rollout order, chosen to pressure-test the parser early:
+
+1. **Fidelity + Schwab** — validate the `positions` adapter kind + column
+   mapping. (Schwab has a preamble line + trailing account-total rows to skip.)
+2. **Vanguard** — include early: its export is often **two sections in one file**
+   (positions block + transactions block), forcing multi-section parsing we'd
+   rather design in now than retrofit.
+3. **E*TRADE** (Morgan Stanley) — cheap config once the shape is proven.
+4. **Robinhood — deferred.** No first-class positions CSV (statements are PDF;
+   CSV export is limited), so it doesn't fit the CSV-adapter pipeline.
+
+Caveat: mappings must be derived from **real sample files** per institution
+(as the transaction adapters were), not assumed shapes.
 
 ## Live prices via BYOK (opt-in, EOD-focused)
 

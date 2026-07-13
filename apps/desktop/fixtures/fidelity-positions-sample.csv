@@ -1,0 +1,7 @@
+Account Number,Account Name,Symbol,Description,Quantity,Last Price,Last Price Change,Current Value,Today's Gain/Loss Dollar,Today's Gain/Loss Percent,Total Gain/Loss Dollar,Total Gain/Loss Percent,Percent Of Account,Cost Basis Total,Average Cost Basis,Type
+Z12345678,Individual,ABC,ABC INDEX FUND,15.000,$52.10,+$0.30,$781.50,+$4.50,+0.58%,+$31.50,+4.20%,60.42%,$750.00,$50.00,Cash
+Z12345678,Individual,XYZ,XYZ GROWTH FUND ETF,5.000,$60.00,-$0.50,$300.00,-$2.50,-0.83%,-$50.00,-14.28%,23.19%,$350.00,$70.00,Cash
+Z12345678,Individual,FDRXX,FIDELITY GOVERNMENT MONEY MARKET,212.34,$1.00,$0.00,$212.34,$0.00,0.00%,$0.00,0.00%,16.41%,$212.34,$1.00,Cash
+
+"Pending Activity",,,,,,,,,,,,,,,
+"The data and information in this spreadsheet is provided ... Brokerage services provided by Fidelity Brokerage Services LLC."
