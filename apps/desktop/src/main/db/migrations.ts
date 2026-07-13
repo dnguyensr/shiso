@@ -227,6 +227,15 @@ CREATE TABLE investment_transactions (
 CREATE INDEX idx_invtxn_security ON investment_transactions(security_id);
 `;
 
+/**
+ * Per-account cost-basis method for the investments phase (FIFO default, LIFO,
+ * average). Drives how the offline engine consumes tax lots on sale; existing
+ * accounts default to FIFO.
+ */
+const ACCOUNT_COST_BASIS = /* sql */ `
+ALTER TABLE accounts ADD COLUMN cost_basis_method TEXT NOT NULL DEFAULT 'fifo';
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -236,4 +245,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 6, name: 'bills', sql: BILLS },
   { version: 7, name: 'attachments', sql: ATTACHMENTS },
   { version: 8, name: 'investments', sql: INVESTMENTS },
+  { version: 9, name: 'account-cost-basis', sql: ACCOUNT_COST_BASIS },
 ];

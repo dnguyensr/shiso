@@ -24,11 +24,16 @@ import {
   billStatus as calcBillStatus,
   nextDueDate,
   buildAlerts,
+  computeCostBasis,
+  investmentIncome,
   type Rule,
   type RuleMatcher,
   type AnalyticsTxn,
   type CategoryKind,
   type RecurringSeries,
+  type CostBasisMethod,
+  type InvestmentTxn,
+  type NormalizedAction,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -73,6 +78,7 @@ import type {
   ImportPreview,
   ImportRequest,
   ImportResult,
+  InvestmentReportDTO,
   MerchantTotal,
   NamedCategoryTotal,
   ReviewItemDTO,
@@ -242,6 +248,7 @@ export function createBackend(db: DB): ShisoApi {
         startingBalance: input.startingBalance ?? 0,
         startingBalanceDate: input.startingBalanceDate ?? null,
         adapterId: input.adapterId ?? null,
+        costBasisMethod: input.costBasisMethod ?? 'fifo',
       })
       .returning()
       .all();
@@ -259,6 +266,7 @@ export function createBackend(db: DB): ShisoApi {
         ...(patch.startingBalance !== undefined ? { startingBalance: patch.startingBalance } : {}),
         ...(patch.startingBalanceDate !== undefined ? { startingBalanceDate: patch.startingBalanceDate } : {}),
         ...(patch.adapterId !== undefined ? { adapterId: patch.adapterId } : {}),
+        ...(patch.costBasisMethod !== undefined ? { costBasisMethod: patch.costBasisMethod } : {}),
       })
       .where(eq(accounts.id, id))
       .returning()
@@ -1418,6 +1426,58 @@ export function createBackend(db: DB): ShisoApi {
     return detectRecurring(rows);
   };
 
+  // ---- investments ---------------------------------------------------------
+
+  /**
+   * Feed the persisted investment ledger (the cash-leg date/amount joined with the
+   * investment leg and its security) into the offline cost-basis engine, returning
+   * realized gains, current holdings, and income. Pure computation — no market data.
+   */
+  const getInvestmentReport = async (
+    accountId?: number,
+    method?: CostBasisMethod,
+  ): Promise<InvestmentReportDTO> => {
+    // An explicit method wins; otherwise use the account's stored preference (FIFO
+    // when spanning all accounts or the account is missing).
+    const resolvedMethod: CostBasisMethod =
+      method ??
+      (accountId != null
+        ? db.select({ m: accounts.costBasisMethod }).from(accounts).where(eq(accounts.id, accountId)).get()?.m ?? 'fifo'
+        : 'fifo');
+    const base = db
+      .select({
+        date: transactions.postedDate,
+        amount: transactions.amount,
+        action: investmentTransactions.action,
+        quantity: investmentTransactions.quantity,
+        symbol: securities.symbol,
+      })
+      .from(investmentTransactions)
+      .innerJoin(transactions, eq(investmentTransactions.transactionId, transactions.id))
+      .leftJoin(securities, eq(investmentTransactions.securityId, securities.id));
+    const rows = (accountId != null ? base.where(eq(transactions.accountId, accountId)) : base).all();
+
+    const txns: InvestmentTxn[] = rows.map((r) => ({
+      date: r.date,
+      action: r.action as NormalizedAction,
+      symbol: r.symbol ?? '',
+      quantity: r.quantity,
+      amount: r.amount,
+    }));
+
+    const { realized, holdings, warnings } = computeCostBasis(txns, resolvedMethod);
+    const income = investmentIncome(txns);
+
+    const names = new Map(db.select({ symbol: securities.symbol, name: securities.name }).from(securities).all().map((s) => [s.symbol, s.name]));
+    const holdingDtos = holdings
+      .map((h) => ({ symbol: h.symbol, name: names.get(h.symbol) ?? '', quantity: h.quantity, basis: h.basis }))
+      .sort((a, b) => a.symbol.localeCompare(b.symbol));
+    // Newest sale first; break ties by symbol for a stable order.
+    realized.sort((a, b) => (a.soldDate === b.soldDate ? a.symbol.localeCompare(b.symbol) : a.soldDate < b.soldDate ? 1 : -1));
+
+    return { method: resolvedMethod, holdings: holdingDtos, realized, income, warnings };
+  };
+
   // ---- alerts --------------------------------------------------------------
 
   /** Gather the current signals and turn them into a ranked alert feed. Reuses the
@@ -1611,6 +1671,7 @@ export function createBackend(db: DB): ShisoApi {
     cashFlow,
     netWorth,
     listRecurring,
+    getInvestmentReport,
     listAlerts,
     exportData,
     importData,

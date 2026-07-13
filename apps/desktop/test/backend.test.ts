@@ -155,6 +155,77 @@ describe('investment import (brokerage phase step 2)', () => {
     }
   });
 
+  it('computes an investment report (holdings, realized gains, income) from imported history', async () => {
+    const acct = await importSchwab();
+    const report = await backend.getInvestmentReport(acct.id, 'fifo');
+
+    expect(report.method).toBe('fifo');
+    expect(report.warnings).toHaveLength(0);
+
+    // XYZ: bought 10 @ $500 basis, sold 5 for $299.95 -> 5 shares left, basis $250.
+    // ABC: reinvested 0.246 shares @ $12.34 -> a small open position.
+    expect(report.holdings).toEqual([
+      { symbol: 'ABC', name: '', quantity: 246_000, basis: 1234 },
+      { symbol: 'XYZ', name: '', quantity: 5_000_000, basis: 25000 },
+    ]);
+
+    expect(report.realized).toHaveLength(1);
+    expect(report.realized[0]).toMatchObject({
+      symbol: 'XYZ',
+      soldDate: '2024-03-25',
+      quantity: 5_000_000,
+      proceeds: 29995,
+      basis: 25000,
+      gain: 4995,
+      term: 'short',
+    });
+
+    // Cash Dividend counts as income; the reinvest is treated as a purchase.
+    expect(report.income).toEqual({ dividends: 1234, interest: 0, fees: 0 });
+  });
+
+  it('scopes the investment report to an account and spans all when omitted', async () => {
+    await importSchwab();
+    const cash = await backend.createAccount({ name: 'cash', adapterId: 'chase-credit', type: 'credit_card' });
+    await backend.commitImport({
+      accountId: cash.id,
+      adapterId: 'chase-credit',
+      csvText: fixture('chase-sample.csv'),
+      filename: 'c.csv',
+    });
+
+    const cashReport = await backend.getInvestmentReport(cash.id);
+    expect(cashReport.holdings).toHaveLength(0);
+    expect(cashReport.realized).toHaveLength(0);
+
+    const all = await backend.getInvestmentReport();
+    expect(all.holdings.map((h) => h.symbol)).toEqual(['ABC', 'XYZ']);
+  });
+
+  it('persists and updates the per-account cost-basis method', async () => {
+    const acct = await backend.createAccount({ name: 'a', type: 'investment' });
+    expect(acct.costBasisMethod).toBe('fifo'); // default
+    const upd = await backend.updateAccount(acct.id, { costBasisMethod: 'average' });
+    expect(upd.costBasisMethod).toBe('average');
+  });
+
+  it('uses the account stored cost-basis method when none is passed, but an explicit one wins', async () => {
+    const acct = await backend.createAccount({
+      name: 'brok-lifo',
+      adapterId: 'schwab-brokerage',
+      type: 'investment',
+      costBasisMethod: 'lifo',
+    });
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'schwab-brokerage',
+      csvText: fixture('schwab-brokerage-sample.csv'),
+      filename: 's.csv',
+    });
+    expect((await backend.getInvestmentReport(acct.id)).method).toBe('lifo');
+    expect((await backend.getInvestmentReport(acct.id, 'average')).method).toBe('average');
+  });
+
   it('creates no investment rows for a cash adapter import', async () => {
     const acct = await backend.createAccount({ name: 'chk', adapterId: 'chase-credit', type: 'credit_card' });
     await backend.commitImport({

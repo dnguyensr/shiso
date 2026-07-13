@@ -20,6 +20,10 @@ export const accounts = sqliteTable('accounts', {
   startingBalance: integer('starting_balance').notNull().default(0),
   startingBalanceDate: text('starting_balance_date'),
   adapterId: text('adapter_id'),
+  // Cost-basis method used by the investments engine for this account's sales.
+  costBasisMethod: text('cost_basis_method', { enum: ['fifo', 'lifo', 'average'] })
+    .notNull()
+    .default('fifo'),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),

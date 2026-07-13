@@ -6,9 +6,12 @@ import type {
   RecurringSeries,
   BillCadence,
   Alert,
+  CostBasisMethod,
+  RealizedGain,
+  InvestmentIncome,
 } from '@shiso/core';
 
-export type { RecurringSeries, BillCadence, AlertKind, AlertSeverity } from '@shiso/core';
+export type { RecurringSeries, BillCadence, AlertKind, AlertSeverity, CostBasisMethod } from '@shiso/core';
 
 /** An actionable notice computed from bills/budgets/goals/balances. See core `buildAlerts`. */
 export type AlertDTO = Alert;
@@ -29,6 +32,7 @@ export interface AccountDTO {
   startingBalance: number;
   startingBalanceDate: string | null;
   adapterId: string | null;
+  costBasisMethod: CostBasisMethod;
   createdAt: string;
 }
 
@@ -40,6 +44,7 @@ export interface CreateAccountInput {
   startingBalance?: number;
   startingBalanceDate?: string | null;
   adapterId?: string | null;
+  costBasisMethod?: CostBasisMethod;
 }
 
 export interface CategoryDTO {
@@ -395,6 +400,27 @@ export interface BudgetDTO {
  * table (ids preserved so foreign keys line up on import). Typed as `unknown[]`
  * because it's a serialization blob — the backend casts to its insert types.
  */
+/** A current open position with cost basis, enriched with the security name. */
+export interface HoldingDTO {
+  symbol: string;
+  name: string;
+  /** Open quantity in micro-shares (QUANTITY_SCALE). */
+  quantity: number;
+  /** Total remaining cost basis in minor units. */
+  basis: number;
+}
+
+/** Realized gains + holdings + income for an account (or all), at a cost-basis method. */
+export interface InvestmentReportDTO {
+  method: CostBasisMethod;
+  holdings: HoldingDTO[];
+  /** Per-disposal realized gains, newest sale first. */
+  realized: RealizedGain[];
+  income: InvestmentIncome;
+  /** Notes about rows the engine could not fully account for (oversell, splits). */
+  warnings: string[];
+}
+
 export interface ExportBundle {
   version: number;
   exportedAt: string;
@@ -533,6 +559,15 @@ export interface ShisoApi {
   /** Detected recurring series (subscriptions, bills, paychecks), soonest next date first. */
   listRecurring(): Promise<RecurringSeries[]>;
 
+  // Investments
+  /**
+   * Realized gains, current holdings (quantity + cost basis) and income, computed
+   * offline from the imported brokerage history via the given cost-basis method.
+   * `accountId` omitted spans all accounts; `method` omitted defaults to the
+   * account's stored method (or FIFO).
+   */
+  getInvestmentReport(accountId?: number, method?: CostBasisMethod): Promise<InvestmentReportDTO>;
+
   // Alerts
   /** Actionable notices (overdue/due bills, over/near budgets, off-track goals, low
    * balances) computed from the current ledger, ranked most-severe first. */
@@ -612,6 +647,7 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'netWorth',
   'listRecurring',
   'listAlerts',
+  'getInvestmentReport',
   'exportData',
   'importData',
 ];

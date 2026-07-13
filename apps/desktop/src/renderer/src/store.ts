@@ -9,6 +9,7 @@ export type View =
   | 'merchants'
   | 'recurring'
   | 'reports'
+  | 'investments'
   | 'budgets'
   | 'goals'
   | 'bills'
