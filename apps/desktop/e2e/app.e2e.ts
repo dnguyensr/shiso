@@ -12,6 +12,7 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
  */
 
 const fixturePath = fileURLToPath(new URL('../fixtures/chase-sample.csv', import.meta.url));
+const brokerageFixture = fileURLToPath(new URL('../fixtures/schwab-brokerage-sample.csv', import.meta.url));
 
 let app: ElectronApplication;
 let win: Page;
@@ -51,8 +52,34 @@ test('create account, import CSV, and see dashboards populate', async () => {
 
   // Dashboards should now render.
   await win.getByRole('button', { name: 'Dashboard' }).click();
-  await expect(win.getByText('Net worth')).toBeVisible();
+  await expect(win.getByRole('heading', { name: 'Net worth over time' })).toBeVisible();
   await expect(win.getByText('Spending by category')).toBeVisible();
   // At least one chart SVG should be present.
   await expect(win.locator('svg.recharts-surface').first()).toBeVisible();
+});
+
+test('import a brokerage CSV and see holdings + realized gains in Investments', async () => {
+  // Create an investment account bound to the Schwab brokerage adapter.
+  await win.getByRole('button', { name: 'Accounts' }).click();
+  await win.getByTestId('account-name').fill('E2E Brokerage');
+  await win.getByTestId('account-type').selectOption('investment');
+  await win.getByRole('combobox').nth(1).selectOption('schwab-brokerage'); // adapter select
+  await win.getByTestId('account-submit').click();
+  await expect(win.getByText('E2E Brokerage')).toBeVisible();
+
+  // Import the Schwab brokerage sample (4 rows: buy, sell, dividend, reinvest).
+  await win.getByRole('button', { name: 'Import CSV' }).click();
+  await win.getByRole('combobox').first().selectOption({ label: 'E2E Brokerage' });
+  await win.getByTestId('import-adapter').selectOption('schwab-brokerage');
+  await win.locator('input[type="file"]').setInputFiles(brokerageFixture);
+  await win.getByRole('button', { name: 'Preview' }).click();
+  await expect(win.getByText('4 new')).toBeVisible();
+  await win.getByRole('button', { name: /Import \d+ transaction/ }).click();
+  await expect(win.getByText(/Imported 4 transaction/)).toBeVisible();
+
+  // Investments view should surface the open holding and the realized sale.
+  await win.getByRole('button', { name: 'Investments' }).click();
+  await expect(win.getByTestId('holding-row-XYZ')).toBeVisible();
+  await expect(win.getByTestId('holding-row-ABC')).toBeVisible();
+  await expect(win.getByTestId('realized-row-XYZ')).toBeVisible();
 });
