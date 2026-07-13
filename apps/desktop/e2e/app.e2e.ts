@@ -26,6 +26,10 @@ test.beforeAll(async () => {
   });
   win = await app.firstWindow();
   await win.waitForLoadState('domcontentloaded');
+  // A fresh profile opens the first-run setup wizard, which overlays the app.
+  // Skip it ("show everything") so every module/tab stays visible for the flow.
+  const skip = win.getByTestId('onboard-skip');
+  if (await skip.isVisible().catch(() => false)) await skip.click();
 });
 
 test.afterAll(async () => {

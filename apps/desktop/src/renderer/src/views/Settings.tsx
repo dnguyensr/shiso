@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { PageHeader, Card, Button, inputClass } from '../components/ui';
 import { useAppStore, type ThemePref } from '../store';
+import { MODULE_CATALOG, MODULE_GROUPS } from '../modules';
 
 const THEME_OPTIONS: { value: ThemePref; label: string; icon: string }[] = [
   { value: 'system', label: 'System', icon: '🖥️' },
@@ -98,6 +99,8 @@ export default function Settings() {
           </div>
         </Card>
 
+        <ModulesCard />
+
         <Card title="Notifications">
           <div className="flex items-center justify-between">
             <div>
@@ -157,6 +160,83 @@ export default function Settings() {
         </Card>
       </div>
     </div>
+  );
+}
+
+/**
+ * Feature modules. Every non-core view is an optional module the user can show or
+ * hide, keeping the nav free of features they don't use. Seeded by the first-run
+ * wizard; toggled here anytime. "Set up again" re-opens that wizard.
+ */
+function ModulesCard() {
+  const modules = useAppStore((s) => s.modules);
+  const toggleModule = useAppStore((s) => s.toggleModule);
+  // "Set up again" re-opens the first-run wizard (App shows it while !onboarded).
+  const rerunSetup = () => useAppStore.setState({ onboarded: false });
+  const enabledOf = (id: string) => modules.find((m) => m.id === id)?.enabled ?? true;
+
+  return (
+    <Card title="Features">
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <p className="text-sm text-slate-500">
+          Show only the tabs you use. Hidden features are turned off in the sidebar but keep their data — turn them back
+          on anytime. Core tabs (Dashboard, Transactions, Accounts, Import, Settings) always stay.
+        </p>
+        <button
+          onClick={rerunSetup}
+          data-testid="modules-rerun-setup"
+          className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+        >
+          Set up again
+        </button>
+      </div>
+
+      <div className="space-y-4">
+        {MODULE_GROUPS.map((group) => {
+          const mods = MODULE_CATALOG.filter((m) => m.group === group.id);
+          if (mods.length === 0) return null;
+          return (
+            <div key={group.id}>
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">{group.label}</div>
+              <div className="space-y-1.5">
+                {mods.map((m) => {
+                  const on = enabledOf(m.id);
+                  return (
+                    <div key={m.id} className="flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <span aria-hidden className="mt-0.5">
+                          {m.icon}
+                        </span>
+                        <div>
+                          <div className="text-sm font-medium">{m.label}</div>
+                          <div className="text-xs text-slate-500">{m.blurb}</div>
+                        </div>
+                      </div>
+                      <button
+                        role="switch"
+                        aria-checked={on}
+                        aria-label={`Toggle ${m.label}`}
+                        data-testid={`module-toggle-${m.id}`}
+                        onClick={() => toggleModule(m.id)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+                          on ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                            on ? 'translate-x-5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
   );
 }
 

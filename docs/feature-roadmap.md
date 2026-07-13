@@ -58,6 +58,16 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
 ### Other
 - **Multi-currency conversion** — a `currency` field exists per account but amounts aren't converted/consolidated into a base currency.
 - **Custom / configurable dashboard** — rearrange or choose widgets.
+- ✅ **Modular features / setup wizard** — *Done.* Every non-core view is an optional
+  **module** the user shows or hides, so a checking-only user isn't buried in
+  Investments/Tags/Rules noise. A FreeTaxUSA-style **first-run wizard** asks which
+  account types they have (which *seed* sensible defaults — e.g. an investment
+  account turns on Investments) then which features to track, all overridable; a
+  **Settings › Features** card toggles them anytime, and "Set up again" re-opens the
+  wizard. Core tabs (Dashboard, Transactions, Accounts, Import, Settings) always
+  stay. Catalog + hybrid seeding in `renderer/src/modules.ts`; state (`modules`,
+  `onboarded`) in the store, reconciled on load and grandfathering existing users
+  past the wizard (everything stays on).
 
 ---
 

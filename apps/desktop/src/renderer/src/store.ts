@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { resolveDateRange, type DateRangePreset } from '@shiso/core';
 import type { AnalyticsFilter, TxnQuery } from '../../shared/api';
+import { CORE_VIEWS, OPTIONAL_MODULE_IDS, type ModuleId } from './modules';
 
 export type View =
   | 'dashboard'
@@ -91,6 +92,45 @@ function reconcileLayout(persisted: DashboardWidgetPref[] | undefined): Dashboar
   return result;
 }
 
+/**
+ * Optional-module visibility. Each non-core view is a toggleable module; the set
+ * is seeded by the first-run wizard from the user's account types and editable in
+ * Settings. Persisted as a flat `{id, enabled}` list and reconciled against the
+ * canonical `OPTIONAL_MODULE_IDS` on load (new modules appear, removed ones drop)
+ * — the same pattern as the dashboard widget layout above.
+ */
+export interface ModulePref {
+  id: ModuleId;
+  enabled: boolean;
+}
+
+const CORE_VIEW_SET = new Set<View>(CORE_VIEWS);
+export function isCoreView(view: View): boolean {
+  return CORE_VIEW_SET.has(view);
+}
+
+/** Default before the wizard runs: every module on (matches pre-modularity nav). */
+const ALL_MODULES_ON: ModulePref[] = OPTIONAL_MODULE_IDS.map((id) => ({ id, enabled: true }));
+
+/** Fold a persisted module list onto the canonical set, appending new modules
+ * (enabled) and dropping unknown ones — mirrors `reconcileLayout`. */
+function reconcileModules(persisted: ModulePref[] | undefined): ModulePref[] {
+  if (!persisted?.length) return ALL_MODULES_ON;
+  const known = new Set<ModuleId>(OPTIONAL_MODULE_IDS);
+  const seen = new Set<ModuleId>();
+  const result: ModulePref[] = [];
+  for (const m of persisted) {
+    if (known.has(m.id) && !seen.has(m.id)) {
+      result.push({ id: m.id, enabled: m.enabled });
+      seen.add(m.id);
+    }
+  }
+  for (const id of OPTIONAL_MODULE_IDS) {
+    if (!seen.has(id)) result.push({ id, enabled: true });
+  }
+  return result;
+}
+
 /** User theme preference; 'system' follows the OS via prefers-color-scheme. */
 export type ThemePref = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -143,6 +183,19 @@ interface AppState {
   notifications: boolean;
   setNotifications: (on: boolean) => void;
 
+  /** Whether the first-run setup wizard has been completed/dismissed. */
+  onboarded: boolean;
+  /** Per-module visibility (non-core views), seeded by the wizard, editable in Settings. */
+  modules: ModulePref[];
+  /** Show/hide a single optional module; navigating away if the current view is hidden. */
+  toggleModule: (id: ModuleId) => void;
+  /** True if the module is enabled (unknown/core ids are treated as always-on). */
+  isModuleEnabled: (id: View) => boolean;
+  /** Apply a chosen enabled-module set and mark onboarding complete (wizard finish). */
+  completeOnboarding: (enabledIds: ModuleId[]) => void;
+  /** Dismiss the wizard without changing modules (existing users / "skip"). */
+  dismissOnboarding: () => void;
+
   /** Ordered Dashboard widget list with per-widget visibility (user-customizable). */
   dashboardLayout: DashboardWidgetPref[];
   /** Show/hide a single widget. */
@@ -193,6 +246,30 @@ export const useAppStore = create<AppState>()(
       notifications: false,
       setNotifications: (on) => set({ notifications: on }),
 
+      onboarded: false,
+      modules: ALL_MODULES_ON,
+      isModuleEnabled: (id) => {
+        if (isCoreView(id)) return true;
+        const m = get().modules.find((x) => x.id === id);
+        return m ? m.enabled : true;
+      },
+      toggleModule: (id) =>
+        set((s) => {
+          const modules = s.modules.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m));
+          // If we just hid the view the user is on, fall back to the dashboard.
+          const nowHidden = modules.find((m) => m.id === id)?.enabled === false;
+          return nowHidden && s.view === id ? { modules, view: 'dashboard' } : { modules };
+        }),
+      completeOnboarding: (enabledIds) => {
+        const on = new Set<ModuleId>(enabledIds);
+        set((s) => {
+          const modules = s.modules.map((m) => ({ ...m, enabled: on.has(m.id) }));
+          const view = on.has(s.view as ModuleId) || isCoreView(s.view) ? s.view : 'dashboard';
+          return { modules, view, onboarded: true };
+        });
+      },
+      dismissOnboarding: () => set({ onboarded: true }),
+
       dashboardLayout: DEFAULT_LAYOUT,
       toggleWidget: (id) =>
         set((s) => ({
@@ -225,12 +302,25 @@ export const useAppStore = create<AppState>()(
         theme: s.theme,
         notifications: s.notifications,
         dashboardLayout: s.dashboardLayout,
+        onboarded: s.onboarded,
+        modules: s.modules,
       }),
-      // Reconcile the persisted widget layout against the current widget set so a
-      // build that adds/removes widgets doesn't strand an out-of-date layout.
+      // Reconcile the persisted widget/module lists against the current sets so a
+      // build that adds/removes either doesn't strand an out-of-date layout. A
+      // returning user who predates the wizard (`onboarded` absent from a
+      // non-empty persisted state) is grandfathered in — everything stays on and
+      // the wizard doesn't reappear; only a truly first-run user (no persisted
+      // state) sees `onboarded: false`.
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<AppState>;
-        return { ...current, ...p, dashboardLayout: reconcileLayout(p.dashboardLayout) };
+        const isReturning = persisted != null && Object.keys(p).length > 0;
+        return {
+          ...current,
+          ...p,
+          dashboardLayout: reconcileLayout(p.dashboardLayout),
+          modules: reconcileModules(p.modules),
+          onboarded: p.onboarded ?? isReturning,
+        };
       },
     },
   ),

@@ -16,6 +16,7 @@ import Rules from './views/Rules';
 import Review from './views/Review';
 import AdapterEditor from './views/AdapterEditor';
 import Settings from './views/Settings';
+import Onboarding from './views/Onboarding';
 import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
@@ -45,6 +46,9 @@ const NAV: { id: View; label: string; icon: string }[] = [
 export default function App() {
   const view = useAppStore((s) => s.view);
   const setView = useAppStore((s) => s.setView);
+  const onboarded = useAppStore((s) => s.onboarded);
+  const modules = useAppStore((s) => s.modules);
+  const isModuleEnabled = useAppStore((s) => s.isModuleEnabled);
   const themePref = useAppStore((s) => s.theme);
   const applyTheme = useAppStore((s) => s.applyTheme);
   const notifications = useAppStore((s) => s.notifications);
@@ -78,6 +82,12 @@ export default function App() {
     }
   }, [alerts.data, notifications]);
 
+  // If the active view belongs to a module the user has since disabled, fall
+  // back to the dashboard so a hidden view never lingers on screen.
+  useEffect(() => {
+    if (!isModuleEnabled(view)) setView('dashboard');
+  }, [view, modules, isModuleEnabled, setView]);
+
   // Apply the theme on mount and whenever the preference changes; while on
   // 'system', also follow live OS theme changes.
   useEffect(() => {
@@ -88,12 +98,16 @@ export default function App() {
     return () => mq.removeEventListener('change', handler);
   }, [applyTheme, themePref]);
 
+  // Core views are always present; optional modules only when the user enabled them.
+  const visibleNav = NAV.filter((item) => isModuleEnabled(item.id));
+
   return (
     <div className="flex h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {!onboarded && <Onboarding />}
       <aside className="flex w-56 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="px-5 py-5 text-xl font-semibold tracking-tight">🌿 Shiso</div>
-        <nav className="flex-1 space-y-1 px-2">
-          {NAV.map((item) => (
+        <nav className="flex-1 space-y-1 overflow-y-auto px-2">
+          {visibleNav.map((item) => (
             <button
               key={item.id}
               data-testid={`nav-${item.id}`}
