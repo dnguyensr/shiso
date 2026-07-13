@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { openDatabase, type ShisoDb } from './db/client.js';
 import { createBackend } from './backend.js';
 import { registerIpc } from './ipc.js';
+import { createTwelveDataProvider } from './prices/twelveData.js';
+import type { PriceProvider } from './prices/types.js';
 
 let dbHandle: ShisoDb | null = null;
 
@@ -48,7 +50,14 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   dbHandle = openDatabase(databasePath());
-  const backend = createBackend(dbHandle.db);
+  const backend = createBackend(dbHandle.db, {
+    // BYOK price providers. Twelve Data is the only impl today; the factory keys on
+    // the stored provider id so a user can swap providers with their own key later.
+    priceProviderFactory: (providerId: string, apiKey: string): PriceProvider => {
+      if (providerId === 'twelvedata') return createTwelveDataProvider(apiKey);
+      throw new Error(`Unknown price provider: ${providerId}`);
+    },
+  });
   registerIpc(backend);
 
   // Expose the DB file location so the renderer can offer "reveal data file".

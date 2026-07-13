@@ -246,9 +246,23 @@ export const securities = sqliteTable('securities', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   symbol: text('symbol').notNull().unique(),
   name: text('name').notNull().default(''),
+  // Cached latest per-share mark from the BYOK price provider (minor units), when
+  // it was fetched (ISO), and whether the provider could not resolve the symbol.
+  lastPrice: integer('last_price'),
+  lastPriceAt: text('last_price_at'),
+  unresolved: integer('unresolved', { mode: 'boolean' }).notNull().default(false),
   createdAt: text('created_at')
     .notNull()
     .default(sql`(datetime('now'))`),
+});
+
+/**
+ * Device-local key-value settings (the BYOK market-data API key + toggle). Kept
+ * out of the export bundle so a shared backup never carries the user's API key.
+ */
+export const settings = sqliteTable('settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
 });
 
 /**
@@ -292,3 +306,4 @@ export type Security = typeof securities.$inferSelect;
 export type NewSecurity = typeof securities.$inferInsert;
 export type InvestmentTransaction = typeof investmentTransactions.$inferSelect;
 export type NewInvestmentTransaction = typeof investmentTransactions.$inferInsert;
+export type SettingRow = typeof settings.$inferSelect;

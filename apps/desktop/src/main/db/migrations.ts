@@ -236,6 +236,26 @@ const ACCOUNT_COST_BASIS = /* sql */ `
 ALTER TABLE accounts ADD COLUMN cost_basis_method TEXT NOT NULL DEFAULT 'fifo';
 `;
 
+/**
+ * BYOK live prices (opt-in, brokerage phase). `settings` is a device-local
+ * key-value store (kept OUT of the export bundle — it holds the user's own market-
+ * data API key alongside the SQLite file, never in a shareable backup). The
+ * `securities` price columns cache the latest per-share mark fetched from the
+ * provider (minor units), when it was fetched, and whether the provider could not
+ * resolve the symbol (foreign/ delisted/ fund). Everything stays offline until the
+ * user supplies a key and opts in; these columns simply stay null.
+ */
+const PRICE_CACHE = /* sql */ `
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+ALTER TABLE securities ADD COLUMN last_price INTEGER;
+ALTER TABLE securities ADD COLUMN last_price_at TEXT;
+ALTER TABLE securities ADD COLUMN unresolved INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -246,4 +266,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 7, name: 'attachments', sql: ATTACHMENTS },
   { version: 8, name: 'investments', sql: INVESTMENTS },
   { version: 9, name: 'account-cost-basis', sql: ACCOUNT_COST_BASIS },
+  { version: 10, name: 'price-cache', sql: PRICE_CACHE },
 ];

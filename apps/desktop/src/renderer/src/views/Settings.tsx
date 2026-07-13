@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { PageHeader, Card, Button } from '../components/ui';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../api';
+import { PageHeader, Card, Button, inputClass } from '../components/ui';
 import { useAppStore, type ThemePref } from '../store';
 
 const THEME_OPTIONS: { value: ThemePref; label: string; icon: string }[] = [
@@ -124,6 +125,8 @@ export default function Settings() {
           </div>
         </Card>
 
+        <MarketDataCard />
+
         <Card title="Data">
           <p className="mb-3 text-sm text-slate-500">
             Shiso stores everything locally in a single SQLite file. Export a portable JSON backup, or restore one on a
@@ -154,5 +157,107 @@ export default function Settings() {
         </Card>
       </div>
     </div>
+  );
+}
+
+/**
+ * BYOK (bring-your-own-key) market data. Shiso stays fully offline until the user
+ * pastes their own provider API key and opts in; the key is stored locally next to
+ * the SQLite file and never leaves the machine (it is excluded from backups).
+ */
+function MarketDataCard() {
+  const qc = useQueryClient();
+  const config = useQuery({ queryKey: ['priceConfig'], queryFn: () => api.getPriceConfig() });
+
+  const [enabled, setEnabled] = useState(false);
+  const [apiKey, setApiKey] = useState('');
+  const [saved, setSaved] = useState(false);
+
+  // Seed the form once the stored config loads.
+  useEffect(() => {
+    if (config.data) {
+      setEnabled(config.data.enabled);
+      setApiKey(config.data.apiKey);
+    }
+  }, [config.data]);
+
+  const save = useMutation({
+    mutationFn: () => api.setPriceConfig({ enabled, provider: 'twelvedata', apiKey: apiKey.trim() }),
+    onSuccess: () => {
+      setSaved(true);
+      qc.invalidateQueries({ queryKey: ['priceConfig'] });
+      qc.invalidateQueries({ queryKey: ['investmentReport'] });
+      setTimeout(() => setSaved(false), 2500);
+    },
+  });
+
+  return (
+    <Card title="Market data (live prices)">
+      <p className="mb-3 text-sm text-slate-500">
+        Optional. Shiso values investments <span className="font-medium">offline</span> from your imported history. Add
+        your own <span className="font-medium">Twelve Data</span> API key to also fetch end-of-day prices and see current
+        market value and unrealized gains. The key is stored locally and is never included in a backup.
+      </p>
+
+      <ol className="mb-4 list-decimal space-y-1 pl-5 text-sm text-slate-600 dark:text-slate-300">
+        <li>
+          Create a free account at{' '}
+          <a
+            href="https://twelvedata.com/pricing"
+            target="_blank"
+            rel="noreferrer"
+            className="font-medium text-emerald-600 hover:underline"
+          >
+            twelvedata.com
+          </a>{' '}
+          (the free “Basic” plan is 800 requests/day — plenty for a daily refresh).
+        </li>
+        <li>Confirm your email and sign in to open the dashboard.</li>
+        <li>
+          Copy your key from the dashboard’s <span className="font-medium">API Keys</span> section.
+        </li>
+        <li>Paste it below, turn on live prices, and save.</li>
+      </ol>
+
+      <div className="flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+        <div className="text-sm font-medium">Enable live prices</div>
+        <button
+          role="switch"
+          aria-checked={enabled}
+          data-testid="prices-toggle"
+          onClick={() => setEnabled((v) => !v)}
+          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+            enabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+          }`}
+        >
+          <span
+            className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+              enabled ? 'translate-x-5' : 'translate-x-0.5'
+            }`}
+          />
+        </button>
+      </div>
+
+      <label className="mt-3 block text-sm">
+        <span className="mb-1 block font-medium">Twelve Data API key</span>
+        <input
+          type="password"
+          className={inputClass}
+          data-testid="prices-apikey"
+          placeholder="paste your key"
+          autoComplete="off"
+          value={apiKey}
+          onChange={(e) => setApiKey(e.target.value)}
+        />
+      </label>
+
+      <div className="mt-3 flex items-center gap-3">
+        <Button onClick={() => save.mutate()} disabled={save.isPending} testId="prices-save">
+          {save.isPending ? 'Saving…' : 'Save'}
+        </Button>
+        {saved && <span className="text-sm text-emerald-600">Saved</span>}
+        {enabled && !apiKey.trim() && <span className="text-sm text-amber-600">Add a key to fetch prices.</span>}
+      </div>
+    </Card>
   );
 }

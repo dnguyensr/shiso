@@ -400,7 +400,8 @@ export interface BudgetDTO {
  * table (ids preserved so foreign keys line up on import). Typed as `unknown[]`
  * because it's a serialization blob — the backend casts to its insert types.
  */
-/** A current open position with cost basis, enriched with the security name. */
+/** A current open position with cost basis, enriched with the security name and
+ * (when BYOK live prices are on and a mark exists) current market value. */
 export interface HoldingDTO {
   symbol: string;
   name: string;
@@ -408,6 +409,32 @@ export interface HoldingDTO {
   quantity: number;
   /** Total remaining cost basis in minor units. */
   basis: number;
+  /** Latest per-share mark in minor units, or null when no price has been fetched. */
+  lastPrice: number | null;
+  /** ISO timestamp of the latest mark, or null. */
+  lastPriceAt: string | null;
+  /** Market value (lastPrice × shares) in minor units, or null with no mark. */
+  marketValue: number | null;
+  /** Unrealized gain/loss (marketValue − basis) in minor units, or null. */
+  unrealized: number | null;
+  /** True when the price provider could not resolve this symbol. */
+  unresolved: boolean;
+}
+
+/** BYOK market-data configuration (device-local; never in an export bundle). */
+export interface PriceConfigDTO {
+  enabled: boolean;
+  provider: string;
+  apiKey: string;
+}
+
+/** Outcome of an on-demand price refresh. */
+export interface PriceRefreshResult {
+  updated: number;
+  /** Symbols the provider could not resolve. */
+  unresolved: string[];
+  /** Latest quote timestamp across the batch, or null when nothing updated. */
+  asOf: string | null;
 }
 
 /** Realized gains + holdings + income for an account (or all), at a cost-basis method. */
@@ -567,6 +594,16 @@ export interface ShisoApi {
    * account's stored method (or FIFO).
    */
   getInvestmentReport(accountId?: number, method?: CostBasisMethod): Promise<InvestmentReportDTO>;
+  /** Read the BYOK market-data config (provider, opt-in toggle, API key). */
+  getPriceConfig(): Promise<PriceConfigDTO>;
+  /** Save the BYOK market-data config. */
+  setPriceConfig(config: PriceConfigDTO): Promise<PriceConfigDTO>;
+  /**
+   * Fetch latest marks for held securities from the configured provider and cache
+   * them. Rejects when live prices are off or no API key is set. `accountId`
+   * omitted refreshes symbols held in any account.
+   */
+  refreshPrices(accountId?: number): Promise<PriceRefreshResult>;
 
   // Alerts
   /** Actionable notices (overdue/due bills, over/near budgets, off-track goals, low
@@ -648,6 +685,9 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'listRecurring',
   'listAlerts',
   'getInvestmentReport',
+  'getPriceConfig',
+  'setPriceConfig',
+  'refreshPrices',
   'exportData',
   'importData',
 ];

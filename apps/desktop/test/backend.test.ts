@@ -5,7 +5,23 @@ import { eq } from 'drizzle-orm';
 import { openDatabase, type ShisoDb } from '../src/main/db/client.js';
 import { createBackend } from '../src/main/backend.js';
 import { investmentTransactions, securities } from '../src/main/db/schema.js';
+import type { PriceProviderFactory } from '../src/main/prices/types.js';
 import type { ShisoApi } from '../src/shared/api.js';
+
+/** A price provider that returns canned quotes (null = unresolved) — no network. */
+const fakeFactory =
+  (quotes: Record<string, number | null>, asOf = '2024-04-01T20:00:00Z'): PriceProviderFactory =>
+  () => ({
+    id: 'fake',
+    async getQuotes(symbols) {
+      const m = new Map<string, { symbol: string; price: number; asOf: string } | null>();
+      for (const s of symbols) {
+        const v = quotes[s];
+        m.set(s, v == null ? null : { symbol: s, price: v, asOf });
+      }
+      return m;
+    },
+  });
 
 const fixture = (name: string) =>
   readFileSync(fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url)), 'utf8');
@@ -164,9 +180,11 @@ describe('investment import (brokerage phase step 2)', () => {
 
     // XYZ: bought 10 @ $500 basis, sold 5 for $299.95 -> 5 shares left, basis $250.
     // ABC: reinvested 0.246 shares @ $12.34 -> a small open position.
+    // No prices fetched yet -> market fields null, unresolved false.
+    const noPrice = { lastPrice: null, lastPriceAt: null, marketValue: null, unrealized: null, unresolved: false };
     expect(report.holdings).toEqual([
-      { symbol: 'ABC', name: '', quantity: 246_000, basis: 1234 },
-      { symbol: 'XYZ', name: '', quantity: 5_000_000, basis: 25000 },
+      { symbol: 'ABC', name: '', quantity: 246_000, basis: 1234, ...noPrice },
+      { symbol: 'XYZ', name: '', quantity: 5_000_000, basis: 25000, ...noPrice },
     ]);
 
     expect(report.realized).toHaveLength(1);
@@ -224,6 +242,52 @@ describe('investment import (brokerage phase step 2)', () => {
     });
     expect((await backend.getInvestmentReport(acct.id)).method).toBe('lifo');
     expect((await backend.getInvestmentReport(acct.id, 'average')).method).toBe('average');
+  });
+
+  it('caches marks via refreshPrices and surfaces market value / unrealized', async () => {
+    const priced = createBackend(handle.db, { priceProviderFactory: fakeFactory({ XYZ: 15000, ABC: null }) });
+    const acct = await priced.createAccount({ name: 'brk', adapterId: 'schwab-brokerage', type: 'investment' });
+    await priced.commitImport({
+      accountId: acct.id,
+      adapterId: 'schwab-brokerage',
+      csvText: fixture('schwab-brokerage-sample.csv'),
+      filename: 's.csv',
+    });
+    await priced.setPriceConfig({ enabled: true, provider: 'twelvedata', apiKey: 'key' });
+
+    const result = await priced.refreshPrices(acct.id);
+    expect(result.updated).toBe(1); // XYZ priced
+    expect(result.unresolved).toEqual(['ABC']); // provider couldn't resolve it
+    expect(result.asOf).toBe('2024-04-01T20:00:00Z');
+
+    const report = await priced.getInvestmentReport(acct.id);
+    const xyz = report.holdings.find((h) => h.symbol === 'XYZ')!;
+    expect(xyz.lastPrice).toBe(15000);
+    expect(xyz.marketValue).toBe(75000); // $150 × 5 shares
+    expect(xyz.unrealized).toBe(50000); // 75000 − 25000 basis
+    const abc = report.holdings.find((h) => h.symbol === 'ABC')!;
+    expect(abc.unresolved).toBe(true);
+    expect(abc.marketValue).toBeNull();
+  });
+
+  it('refuses to refresh when live prices are off or unconfigured', async () => {
+    const priced = createBackend(handle.db, { priceProviderFactory: fakeFactory({}) });
+    await expect(priced.refreshPrices()).rejects.toThrow(/off|API key/i);
+    await priced.setPriceConfig({ enabled: true, provider: 'twelvedata', apiKey: '' });
+    await expect(priced.refreshPrices()).rejects.toThrow(/API key/i);
+  });
+
+  it('keeps the API key device-local: never in an export bundle, survives a restore', async () => {
+    const priced = createBackend(handle.db, { priceProviderFactory: fakeFactory({}) });
+    await priced.setPriceConfig({ enabled: true, provider: 'twelvedata', apiKey: 'super-secret-key' });
+
+    const bundle = await priced.exportData();
+    expect((bundle as unknown as Record<string, unknown>).settings).toBeUndefined();
+    expect(JSON.stringify(bundle)).not.toContain('super-secret-key');
+
+    // Restoring another dataset must not wipe the local key.
+    await priced.importData(bundle);
+    expect((await priced.getPriceConfig()).apiKey).toBe('super-secret-key');
   });
 
   it('creates no investment rows for a cash adapter import', async () => {

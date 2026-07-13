@@ -26,6 +26,7 @@ import {
   buildAlerts,
   computeCostBasis,
   investmentIncome,
+  QUANTITY_SCALE,
   type Rule,
   type RuleMatcher,
   type AnalyticsTxn,
@@ -48,11 +49,13 @@ import {
   investmentTransactions,
   rules,
   securities,
+  settings,
   tags,
   transactionSplits,
   transactionTags,
   transactions,
 } from './db/schema.js';
+import type { PriceProviderFactory } from './prices/types.js';
 import type {
   AccountDTO,
   AddAttachmentInput,
@@ -81,6 +84,8 @@ import type {
   InvestmentReportDTO,
   MerchantTotal,
   NamedCategoryTotal,
+  PriceConfigDTO,
+  PriceRefreshResult,
   ReviewItemDTO,
   RuleDTO,
   ShisoApi,
@@ -106,7 +111,17 @@ import type {
  */
 type AcctType = (typeof accounts.$inferSelect)['type'];
 
-export function createBackend(db: DB): ShisoApi {
+/** Injected, side-effecting dependencies. Kept optional so headless tests can run
+ * without them and inject fakes (e.g. a price provider that returns canned quotes
+ * instead of hitting the network). */
+export interface BackendDeps {
+  priceProviderFactory?: PriceProviderFactory;
+}
+
+const PRICE_CONFIG_KEY = 'priceProvider';
+const DEFAULT_PRICE_CONFIG: PriceConfigDTO = { enabled: false, provider: 'twelvedata', apiKey: '' };
+
+export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // ---- helpers -------------------------------------------------------------
 
   const loadRules = (): Rule[] =>
@@ -1468,14 +1483,110 @@ export function createBackend(db: DB): ShisoApi {
     const { realized, holdings, warnings } = computeCostBasis(txns, resolvedMethod);
     const income = investmentIncome(txns);
 
-    const names = new Map(db.select({ symbol: securities.symbol, name: securities.name }).from(securities).all().map((s) => [s.symbol, s.name]));
+    const secRows = db
+      .select({
+        symbol: securities.symbol,
+        name: securities.name,
+        lastPrice: securities.lastPrice,
+        lastPriceAt: securities.lastPriceAt,
+        unresolved: securities.unresolved,
+      })
+      .from(securities)
+      .all();
+    const secBySymbol = new Map(secRows.map((s) => [s.symbol, s]));
     const holdingDtos = holdings
-      .map((h) => ({ symbol: h.symbol, name: names.get(h.symbol) ?? '', quantity: h.quantity, basis: h.basis }))
+      .map((h) => {
+        const sec = secBySymbol.get(h.symbol);
+        const lastPrice = sec?.lastPrice ?? null;
+        const marketValue = lastPrice != null ? Math.round((lastPrice * h.quantity) / QUANTITY_SCALE) : null;
+        return {
+          symbol: h.symbol,
+          name: sec?.name ?? '',
+          quantity: h.quantity,
+          basis: h.basis,
+          lastPrice,
+          lastPriceAt: sec?.lastPriceAt ?? null,
+          marketValue,
+          unrealized: marketValue != null ? marketValue - h.basis : null,
+          unresolved: sec?.unresolved ?? false,
+        };
+      })
       .sort((a, b) => a.symbol.localeCompare(b.symbol));
     // Newest sale first; break ties by symbol for a stable order.
     realized.sort((a, b) => (a.soldDate === b.soldDate ? a.symbol.localeCompare(b.symbol) : a.soldDate < b.soldDate ? 1 : -1));
 
     return { method: resolvedMethod, holdings: holdingDtos, realized, income, warnings };
+  };
+
+  // ---- BYOK live prices ----------------------------------------------------
+
+  const readPriceConfig = (): PriceConfigDTO => {
+    const row = db.select({ value: settings.value }).from(settings).where(eq(settings.key, PRICE_CONFIG_KEY)).get();
+    if (!row) return { ...DEFAULT_PRICE_CONFIG };
+    try {
+      return { ...DEFAULT_PRICE_CONFIG, ...(JSON.parse(row.value) as Partial<PriceConfigDTO>) };
+    } catch {
+      return { ...DEFAULT_PRICE_CONFIG };
+    }
+  };
+
+  const getPriceConfig = async (): Promise<PriceConfigDTO> => readPriceConfig();
+
+  const setPriceConfig = async (config: PriceConfigDTO): Promise<PriceConfigDTO> => {
+    const clean: PriceConfigDTO = {
+      enabled: !!config.enabled,
+      provider: (config.provider || 'twelvedata').trim(),
+      apiKey: (config.apiKey ?? '').trim(),
+    };
+    db.insert(settings)
+      .values({ key: PRICE_CONFIG_KEY, value: JSON.stringify(clean) })
+      .onConflictDoUpdate({ target: settings.key, set: { value: JSON.stringify(clean) } })
+      .run();
+    return clean;
+  };
+
+  const refreshPrices = async (accountId?: number): Promise<PriceRefreshResult> => {
+    const config = readPriceConfig();
+    if (!config.enabled || !config.apiKey) {
+      throw new Error('Live prices are off — enable them and add an API key in Settings.');
+    }
+    if (!deps.priceProviderFactory) throw new Error('No price provider is available in this build.');
+
+    // Symbols to price: securities referenced by investment transactions (optionally
+    // scoped to one account). Over-fetching fully-sold names is harmless.
+    const symBase = db
+      .selectDistinct({ symbol: securities.symbol })
+      .from(securities)
+      .innerJoin(investmentTransactions, eq(investmentTransactions.securityId, securities.id))
+      .innerJoin(transactions, eq(investmentTransactions.transactionId, transactions.id));
+    const symRows = (accountId != null ? symBase.where(eq(transactions.accountId, accountId)) : symBase).all();
+    const symbols = symRows.map((r) => r.symbol);
+    if (symbols.length === 0) return { updated: 0, unresolved: [], asOf: null };
+
+    const provider = deps.priceProviderFactory(config.provider, config.apiKey);
+    const quotes = await provider.getQuotes(symbols);
+
+    let updated = 0;
+    const unresolved: string[] = [];
+    let latest: string | null = null;
+    db.transaction(() => {
+      for (const symbol of symbols) {
+        const quote = quotes.get(symbol) ?? null;
+        if (quote) {
+          db.update(securities)
+            .set({ lastPrice: quote.price, lastPriceAt: quote.asOf, unresolved: false })
+            .where(eq(securities.symbol, symbol))
+            .run();
+          updated++;
+          if (latest == null || quote.asOf > latest) latest = quote.asOf;
+        } else {
+          db.update(securities).set({ unresolved: true }).where(eq(securities.symbol, symbol)).run();
+          unresolved.push(symbol);
+        }
+      }
+    });
+
+    return { updated, unresolved, asOf: latest };
   };
 
   // ---- alerts --------------------------------------------------------------
@@ -1672,6 +1783,9 @@ export function createBackend(db: DB): ShisoApi {
     netWorth,
     listRecurring,
     getInvestmentReport,
+    getPriceConfig,
+    setPriceConfig,
+    refreshPrices,
     listAlerts,
     exportData,
     importData,

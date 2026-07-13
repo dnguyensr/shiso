@@ -47,11 +47,35 @@ export default function Investments() {
     },
   });
 
+  const priceConfig = useQuery({ queryKey: ['priceConfig'], queryFn: () => api.getPriceConfig() });
+  const pricesEnabled = !!priceConfig.data?.enabled && !!priceConfig.data?.apiKey;
+
+  const [refreshMsg, setRefreshMsg] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const refresh = useMutation({
+    mutationFn: () => api.refreshPrices(accountId === 'all' ? undefined : accountId),
+    onSuccess: (r) => {
+      const parts = [`Updated ${r.updated}`];
+      if (r.unresolved.length) parts.push(`couldn't resolve ${r.unresolved.join(', ')}`);
+      setRefreshMsg({ tone: 'ok', text: parts.join(' · ') });
+      qc.invalidateQueries({ queryKey: ['investmentReport'] });
+    },
+    onError: (e) => setRefreshMsg({ tone: 'error', text: (e as Error).message }),
+  });
+
   const data = report.data;
   const holdings = data?.holdings ?? [];
   const realized = data?.realized ?? [];
 
   const totalBasis = holdings.reduce((s, h) => s + h.basis, 0);
+  const priced = holdings.filter((h) => h.marketValue != null);
+  const hasPrices = priced.length > 0;
+  const totalMarketValue = priced.reduce((s, h) => s + (h.marketValue ?? 0), 0);
+  const totalUnrealized = priced.reduce((s, h) => s + (h.unrealized ?? 0), 0);
+  // Most recent mark timestamp across holdings (a date or ISO string from the provider).
+  const pricesAsOf = holdings.reduce<string | null>(
+    (a, h) => (h.lastPriceAt && (a == null || h.lastPriceAt > a) ? h.lastPriceAt : a),
+    null,
+  );
   const realizedTotal = realized.reduce((s, r) => s + r.gain, 0);
   const shortTotal = realized.filter((r) => r.term === 'short').reduce((s, r) => s + r.gain, 0);
   const longTotal = realized.filter((r) => r.term === 'long').reduce((s, r) => s + r.gain, 0);
@@ -98,7 +122,32 @@ export default function Investments() {
             ))}
           </select>
         </label>
+
+        {pricesEnabled ? (
+          <button
+            data-testid="refresh-prices"
+            onClick={() => refresh.mutate()}
+            disabled={refresh.isPending}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            {refresh.isPending ? 'Refreshing…' : '↻ Refresh prices'}
+          </button>
+        ) : (
+          <span className="text-xs text-slate-400">
+            Enable live prices in <span className="font-medium">Settings</span> for market value.
+          </span>
+        )}
+        {pricesAsOf && <span className="text-xs text-slate-400">Prices as of {pricesAsOf.slice(0, 10)}</span>}
       </div>
+
+      {refreshMsg && (
+        <p
+          data-testid="refresh-status"
+          className={`mb-3 text-sm ${refreshMsg.tone === 'ok' ? 'text-emerald-600' : 'text-rose-600'}`}
+        >
+          {refreshMsg.text}
+        </p>
+      )}
 
       {queryState(report) ??
         (holdings.length === 0 && realized.length === 0 ? (
@@ -137,9 +186,17 @@ export default function Investments() {
 
             {/* Holdings */}
             <Card>
-              <div className="mb-2 flex items-baseline justify-between">
+              <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
                 <h2 className="text-sm font-semibold">Holdings</h2>
-                <span className="text-xs text-slate-400">Total cost basis {formatCurrency(totalBasis)}</span>
+                <span className="text-xs text-slate-400">
+                  Cost basis {formatCurrency(totalBasis)}
+                  {hasPrices && (
+                    <>
+                      {' '}
+                      · Market value {formatCurrency(totalMarketValue)} · Unrealized <GainCell value={totalUnrealized} />
+                    </>
+                  )}
+                </span>
               </div>
               {holdings.length === 0 ? (
                 <Empty title="No open positions" />
@@ -153,6 +210,9 @@ export default function Investments() {
                         <th scope="col" className="text-right">Shares</th>
                         <th scope="col" className="text-right">Avg cost</th>
                         <th scope="col" className="text-right">Cost basis</th>
+                        {hasPrices && <th scope="col" className="text-right">Price</th>}
+                        {hasPrices && <th scope="col" className="text-right">Market value</th>}
+                        {hasPrices && <th scope="col" className="text-right">Unrealized</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -162,13 +222,35 @@ export default function Investments() {
                           data-testid={`holding-row-${h.symbol}`}
                           className="border-t border-slate-100 dark:border-slate-800"
                         >
-                          <td className="py-2 font-medium">{h.symbol}</td>
+                          <td className="py-2 font-medium">
+                            {h.symbol}
+                            {h.unresolved && (
+                              <span className="ml-1 text-amber-500" title="Price provider couldn't resolve this symbol">
+                                ⚠
+                              </span>
+                            )}
+                          </td>
                           <td className="text-slate-500">{h.name || '—'}</td>
                           <td className="text-right tabular-nums">{formatShares(h.quantity)}</td>
                           <td className="text-right tabular-nums text-slate-500">
                             {formatCurrency(avgCostPerShare(h.basis, h.quantity))}
                           </td>
                           <td className="text-right font-medium tabular-nums">{formatCurrency(h.basis)}</td>
+                          {hasPrices && (
+                            <td className="text-right tabular-nums text-slate-500">
+                              {h.lastPrice != null ? formatCurrency(h.lastPrice) : '—'}
+                            </td>
+                          )}
+                          {hasPrices && (
+                            <td className="text-right font-medium tabular-nums">
+                              {h.marketValue != null ? formatCurrency(h.marketValue) : '—'}
+                            </td>
+                          )}
+                          {hasPrices && (
+                            <td className="text-right tabular-nums">
+                              {h.unrealized != null ? <GainCell value={h.unrealized} /> : '—'}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
