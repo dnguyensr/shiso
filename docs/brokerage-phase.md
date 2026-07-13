@@ -1,10 +1,35 @@
 # Brokerage / Investments Phase — Design Notes
 
-Status: **planned, not started.** Captures scope decisions so the phase can be
-picked up cleanly. Decided with the user: value holdings **offline** (realized
-gains from transaction history + a positions snapshot for current value), and
-give investments a **dedicated view** (positions, dates, cost basis) rather than
-forcing them into the cash-only dashboards.
+Status: **core phase implemented (2026-07-12).** Captures scope decisions so the
+phase can be picked up cleanly. Decided with the user: value holdings **offline**
+(realized gains from transaction history + a positions snapshot for current
+value), and give investments a **dedicated view** (positions, dates, cost basis)
+rather than forcing them into the cash-only dashboards.
+
+## Implementation status
+
+Done (offline core + opt-in live prices):
+
+- ✅ **Adapter/parser extension** — captures action/symbol/quantity/price/fees; an
+  action taxonomy normalizes raw strings. Quantities in integer micro-shares.
+- ✅ **Tables** — `securities` + `investment_transactions` (migration v8; 1:1 with
+  the cash leg). Export bundle v6.
+- ✅ **Cost-basis engine** (core, pure) — FIFO/LIFO/average, per-disposal realized
+  gains with short/long term, oversell/unknown-basis warnings; income helper.
+- ✅ **Investment report + view** — `getInvestmentReport`, per-account cost-basis
+  method (migration v9), dedicated **Investments** view (💹).
+- ✅ **BYOK live prices** — `PriceProvider` + Twelve Data impl, device-local API key
+  in a `settings` table (migration v10; excluded from backups), `securities` mark
+  cache, `refreshPrices`, market-value/unrealized in the report, Settings key entry
+  + how-to instructions, Investments refresh button.
+
+Deferred (follow-ups): the **daily-price trend series** (`daily_prices` +
+`getDailyHistory` + trend chart — only the latest mark is cached); **EOD
+auto-settle / on-launch stale-refresh / 15-min debounce** (only manual refresh
+is wired); **specific-lot** cost-basis method; **splits & share transfers**
+(flagged, not applied); the **positions/holdings snapshot importer** (Tier-2,
+would populate authoritative security names + a snapshot value); zero-cash
+corporate actions.
 
 ## The governing constraint
 
@@ -100,10 +125,10 @@ and a per-security cache of the latest mark + a `daily_prices` series (date,
 close, source) feeding the trend. Flag symbols the provider can't resolve
 (foreign exchanges, delisted, funds) on the `securities` row.
 
-## Open questions to resolve when starting
+## Open questions — resolved
 
-- Model investment transactions as a `transactions` subtype vs. a separate
-  table? (Leaning: separate `investment_transactions` + keep the cash leg in
-  `transactions` for cash-flow continuity.)
-- Wash-sale handling — out of scope for v1? (Leaning: yes, defer.)
-- Multi-currency securities — defer; single base currency first.
+- ✅ Investment transactions live in a **separate `investment_transactions`
+  table**, 1:1 with the cash leg in `transactions` (cash-flow analytics unchanged).
+- ✅ Wash-sale handling — **deferred** (out of scope for v1).
+- ✅ Multi-currency securities — **deferred**; single base currency (USD) first.
+  Prices are fetched/stored in the security's native currency without conversion.
