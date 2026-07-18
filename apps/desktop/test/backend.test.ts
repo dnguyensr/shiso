@@ -1581,6 +1581,53 @@ describe('analytics', () => {
     expect(last.total).toBe(320000 - 8420 - 4510 - 5175 - 150000 + 320000 - 7340);
   });
 
+  it('keeps pre-range history in a filtered net-worth opening balance', async () => {
+    const acct = await backend.createAccount({ name: 'Savings', type: 'savings', startingBalance: 100_000 });
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-01-10', amount: 10_000, description: 'Jan' });
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-02-10', amount: 20_000, description: 'Feb' });
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-03-10', amount: 30_000, description: 'Mar' });
+
+    const all = await backend.netWorth({});
+    const marchOnly = await backend.netWorth({ from: '2024-03-01', to: '2024-03-31' });
+
+    expect(all.find((p) => p.month === '2024-03')!.total).toBe(160_000);
+    expect(marchOnly).toEqual([{ month: '2024-03', perAccount: { [acct.id]: 160_000 }, total: 160_000 }]);
+  });
+
+  it('uses dated closing-balance semantics consistently for net worth, goals, and alerts', async () => {
+    const acct = await backend.createAccount({
+      name: 'Dated checking',
+      type: 'checking',
+      startingBalance: 1_000,
+      startingBalanceDate: '2024-01-15',
+    });
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-01-14', amount: -5_000, description: 'Before seed' });
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-01-15', amount: 5_000, description: 'On seed date' });
+    await backend.createTransaction({ accountId: acct.id, postedDate: '2024-01-16', amount: -2_000, description: 'After seed' });
+
+    const networth = await backend.netWorth({});
+    expect(networth).toEqual([{ month: '2024-01', perAccount: { [acct.id]: -1_000 }, total: -1_000 }]);
+
+    const goal = await backend.createGoal({ name: 'Recover', accountIds: [acct.id], targetAmount: 10_000 });
+    expect(goal.baselineAmount).toBe(-1_000);
+    expect(goal.currentAmount).toBe(-1_000);
+
+    const low = (await backend.listAlerts()).find((a) => a.kind === 'low-balance');
+    expect(low).toMatchObject({ title: 'Dated checking', amount: -1_000 });
+  });
+
+  it('does not treat a future dated seed as a known current balance', async () => {
+    await backend.createAccount({
+      name: 'Future account',
+      type: 'checking',
+      startingBalance: -50_000,
+      startingBalanceDate: '2099-01-01',
+    });
+
+    expect(await backend.netWorth({ to: '2026-12-31' })).toEqual([]);
+    expect((await backend.listAlerts()).some((a) => a.title === 'Future account')).toBe(false);
+  });
+
   it('filters spending and cash flow by date range and account subset', async () => {
     const a = await backend.createAccount({ name: 'A', adapterId: 'generic', type: 'checking' });
     const b = await backend.createAccount({ name: 'B', adapterId: 'generic', type: 'checking' });

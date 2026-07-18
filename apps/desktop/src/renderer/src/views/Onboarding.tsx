@@ -48,14 +48,16 @@ export default function Onboarding() {
   const toggleType = (t: AccountType) =>
     setTypes((prev) => {
       const next = new Set(prev);
-      next.has(t) ? next.delete(t) : next.add(t);
+      if (next.has(t)) next.delete(t);
+      else next.add(t);
       return next;
     });
 
   const toggleModule = (id: ModuleId) =>
     setEnabled((prev) => {
       const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
 

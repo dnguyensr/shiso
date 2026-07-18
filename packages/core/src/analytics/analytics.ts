@@ -148,6 +148,9 @@ export function cashFlowByMonth(
 export interface AccountSeed {
   accountId: number;
   startingBalance: number; // minor units
+  /** Closing balance on this ISO date. Transactions on or before it are
+   * already represented by the seed and must not be applied again. */
+  startingBalanceDate?: string | null;
 }
 
 export interface NetWorthPoint {
@@ -156,31 +159,76 @@ export interface NetWorthPoint {
   total: number;
 }
 
+export interface NetWorthOptions {
+  /** Display range. Transactions before `from` still establish the opening
+   * balance; transactions after `to` are ignored. */
+  range?: DateRange;
+}
+
+/** Increment a `YYYY-MM` string without using local-time date arithmetic. */
+function nextMonth(month: string): string {
+  const [year, month1] = month.split('-').map(Number) as [number, number];
+  const nextYear = month1 === 12 ? year + 1 : year;
+  const nextMonth1 = month1 === 12 ? 1 : month1 + 1;
+  return `${nextYear}-${String(nextMonth1).padStart(2, '0')}`;
+}
+
 /**
  * Net worth timeline: end-of-month balance per account (starting balance plus
- * the running sum of all that account's transactions, transfers included, since
- * transfers move real money between accounts). Produces one point per month from
- * the earliest transaction month through the latest.
+ * the running sum of all that account's applicable transactions, transfers
+ * included, since transfers move real money between accounts). Dated seeds are
+ * closing balances: the account is unknown before the seed date, and rows on or
+ * before that date are already represented by the seed. Output months are
+ * continuous, carrying balances through months without activity.
  */
 export function netWorthOverTime(
   txns: readonly AnalyticsTxn[],
   seeds: readonly AccountSeed[],
+  opts: NetWorthOptions = {},
 ): NetWorthPoint[] {
   if (txns.length === 0 && seeds.length === 0) return [];
 
-  const accountIds = new Set<number>(seeds.map((s) => s.accountId));
-  for (const t of txns) accountIds.add(t.accountId);
+  const range = opts.range ?? {};
+  const fromMonth = range.from ? monthOf(range.from) : undefined;
+  const toMonth = range.to ? monthOf(range.to) : undefined;
 
-  const startBalance = new Map<number, number>();
-  for (const id of accountIds) startBalance.set(id, 0);
-  for (const s of seeds) startBalance.set(s.accountId, s.startingBalance);
+  // Last seed wins if a caller accidentally supplies the same account twice.
+  // Transactions without an explicit seed retain the legacy zero opening.
+  const seedByAccount = new Map<number, AccountSeed>();
+  for (const seed of seeds) seedByAccount.set(seed.accountId, seed);
+  for (const txn of txns) {
+    if (!seedByAccount.has(txn.accountId)) {
+      seedByAccount.set(txn.accountId, { accountId: txn.accountId, startingBalance: 0 });
+    }
+  }
+
+  const running = new Map<number, number>();
+  const known = new Set<number>();
+  const activations = new Map<string, AccountSeed[]>();
+  const calculationMonths = new Set<string>();
+
+  for (const seed of seedByAccount.values()) {
+    if (seed.startingBalanceDate) {
+      if (range.to && seed.startingBalanceDate > range.to) continue;
+      const month = monthOf(seed.startingBalanceDate);
+      const list = activations.get(month);
+      if (list) list.push(seed);
+      else activations.set(month, [seed]);
+      calculationMonths.add(month);
+    } else {
+      running.set(seed.accountId, seed.startingBalance);
+      known.add(seed.accountId);
+    }
+  }
 
   // Sum transaction deltas per (account, month).
   const deltas = new Map<string, Map<number, number>>();
-  const months = new Set<string>();
   for (const t of txns) {
+    if (range.to && t.postedDate > range.to) continue;
+    const seedDate = seedByAccount.get(t.accountId)?.startingBalanceDate;
+    if (seedDate && t.postedDate <= seedDate) continue;
     const m = monthOf(t.postedDate);
-    months.add(m);
+    calculationMonths.add(m);
     let perAcc = deltas.get(m);
     if (!perAcc) {
       perAcc = new Map();
@@ -189,18 +237,32 @@ export function netWorthOverTime(
     perAcc.set(t.accountId, (perAcc.get(t.accountId) ?? 0) + t.amount);
   }
 
-  const sortedMonths = [...months].sort();
-  const running = new Map<number, number>(startBalance);
-  const points: NetWorthPoint[] = [];
+  // An undated seed is known before imported history. A requested range can
+  // therefore display it even when there is no transaction in that month.
+  if (fromMonth && known.size > 0) calculationMonths.add(fromMonth);
 
-  for (const month of sortedMonths) {
+  const firstMonth = [...calculationMonths].sort()[0];
+  const lastEventMonth = [...calculationMonths].sort().at(-1);
+  if (!firstMonth || !lastEventMonth) return [];
+  const lastMonth = toMonth && toMonth > lastEventMonth ? toMonth : lastEventMonth;
+
+  const points: NetWorthPoint[] = [];
+  for (let month = firstMonth; month <= lastMonth; month = nextMonth(month)) {
+    for (const seed of activations.get(month) ?? []) {
+      running.set(seed.accountId, seed.startingBalance);
+      known.add(seed.accountId);
+    }
     const perAcc = deltas.get(month);
     if (perAcc) {
       for (const [id, delta] of perAcc) running.set(id, (running.get(id) ?? 0) + delta);
     }
+    if (fromMonth && month < fromMonth) continue;
+    if (toMonth && month > toMonth) continue;
+    if (known.size === 0) continue;
+
     const perAccount: Record<number, number> = {};
     let total = 0;
-    for (const id of accountIds) {
+    for (const id of known) {
       const bal = running.get(id) ?? 0;
       perAccount[id] = bal;
       total += bal;

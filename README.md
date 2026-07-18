@@ -5,7 +5,9 @@ Mint. Your data never leaves your machine: import CSV exports from your banks,
 Shiso deduplicates and categorizes the transactions, and renders dashboards for
 spending, net worth, cash flow, and budgets.
 
-> Status: early development (Phase 0 scaffold).
+> Status: active development. Core ledger, import, budgeting, planning, reporting,
+> and initial investment workflows are implemented; correctness, positions
+> snapshots, and release hardening are in progress.
 
 ## Why
 

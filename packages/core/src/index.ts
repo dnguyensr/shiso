@@ -131,6 +131,7 @@ export {
   type CategoryTotal,
   type MonthlyCashFlow,
   type NetWorthPoint,
+  type NetWorthOptions,
   type AccountSeed,
   type BudgetTarget,
   type BudgetProgress,

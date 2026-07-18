@@ -94,6 +94,77 @@ describe('netWorthOverTime', () => {
     expect(feb.perAccount[1]).toBe(239000);
     expect(feb.total).toBe(339000);
   });
+
+  it('treats a dated seed as the closing balance on that date', () => {
+    const points = netWorthOverTime(
+      [
+        { postedDate: '2024-01-14', amount: 50_000, accountId: 1, categoryId: null, isTransfer: false },
+        { postedDate: '2024-01-15', amount: 20_000, accountId: 1, categoryId: null, isTransfer: false },
+        { postedDate: '2024-01-16', amount: -10_000, accountId: 1, categoryId: null, isTransfer: false },
+      ],
+      [{ accountId: 1, startingBalance: 100_000, startingBalanceDate: '2024-01-15' }],
+    );
+
+    expect(points).toEqual([{ month: '2024-01', perAccount: { 1: 90_000 }, total: 90_000 }]);
+  });
+
+  it('does not infer a dated account before its seed month', () => {
+    const points = netWorthOverTime(
+      [{ postedDate: '2023-12-10', amount: 50_000, accountId: 1, categoryId: null, isTransfer: false }],
+      [{ accountId: 1, startingBalance: 100_000, startingBalanceDate: '2024-01-15' }],
+    );
+
+    expect(points.map((p) => p.month)).toEqual(['2024-01']);
+    expect(points[0]!.perAccount).toEqual({ 1: 100_000 });
+  });
+
+  it('uses pre-range history to establish the displayed opening balance', () => {
+    const points = netWorthOverTime(
+      [
+        { postedDate: '2024-01-10', amount: 10_000, accountId: 1, categoryId: null, isTransfer: false },
+        { postedDate: '2024-02-10', amount: 20_000, accountId: 1, categoryId: null, isTransfer: false },
+        { postedDate: '2024-03-10', amount: 30_000, accountId: 1, categoryId: null, isTransfer: false },
+      ],
+      [{ accountId: 1, startingBalance: 100_000 }],
+      { range: { from: '2024-03-01', to: '2024-03-31' } },
+    );
+
+    expect(points).toEqual([{ month: '2024-03', perAccount: { 1: 160_000 }, total: 160_000 }]);
+  });
+
+  it('carries balances through months without activity', () => {
+    const points = netWorthOverTime(
+      [
+        { postedDate: '2024-01-10', amount: 10_000, accountId: 1, categoryId: null, isTransfer: false },
+        { postedDate: '2024-03-10', amount: 20_000, accountId: 1, categoryId: null, isTransfer: false },
+      ],
+      [{ accountId: 1, startingBalance: 100_000 }],
+    );
+
+    expect(points.map((p) => [p.month, p.total])).toEqual([
+      ['2024-01', 110_000],
+      ['2024-02', 110_000],
+      ['2024-03', 130_000],
+    ]);
+  });
+
+  it('combines accounts only after each dated seed becomes known', () => {
+    const points = netWorthOverTime(
+      [],
+      [
+        { accountId: 1, startingBalance: 100_000, startingBalanceDate: '2024-01-15' },
+        { accountId: 2, startingBalance: 200_000, startingBalanceDate: '2024-03-15' },
+      ],
+      { range: { from: '2024-01-01', to: '2024-04-30' } },
+    );
+
+    expect(points).toEqual([
+      { month: '2024-01', perAccount: { 1: 100_000 }, total: 100_000 },
+      { month: '2024-02', perAccount: { 1: 100_000 }, total: 100_000 },
+      { month: '2024-03', perAccount: { 1: 100_000, 2: 200_000 }, total: 300_000 },
+      { month: '2024-04', perAccount: { 1: 100_000, 2: 200_000 }, total: 300_000 },
+    ]);
+  });
 });
 
 describe('budgetProgress', () => {

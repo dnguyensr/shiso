@@ -1144,20 +1144,47 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const todayISO = () => new Date().toISOString().slice(0, 10);
 
-  /** Combined balance of `accountIds` as of `asOf`: starting balances + all posted transactions. */
+  /** Combined balance of `accountIds` as of `asOf`. A dated starting balance is
+   * the closing balance on that date, so earlier/same-day rows are already in the
+   * seed and an account is unknown before its seed date. */
   const combinedBalance = (accountIds: number[], asOf: string): number => {
     if (accountIds.length === 0) return 0;
-    const starting = db
-      .select({ total: sql<number>`coalesce(sum(starting_balance), 0)` })
+    const accountRows = db
+      .select({
+        id: accounts.id,
+        startingBalance: accounts.startingBalance,
+        startingBalanceDate: accounts.startingBalanceDate,
+      })
       .from(accounts)
       .where(inArray(accounts.id, accountIds))
-      .get()?.total ?? 0;
-    const posted = db
-      .select({ total: sql<number>`coalesce(sum(amount), 0)` })
+      .all();
+    const postedRows = db
+      .select({
+        accountId: transactions.accountId,
+        postedDate: transactions.postedDate,
+        amount: transactions.amount,
+      })
       .from(transactions)
       .where(and(inArray(transactions.accountId, accountIds), lte(transactions.postedDate, asOf)))
-      .get()?.total ?? 0;
-    return starting + posted;
+      .all();
+
+    const txnsByAccount = new Map<number, typeof postedRows>();
+    for (const txn of postedRows) {
+      const rows = txnsByAccount.get(txn.accountId);
+      if (rows) rows.push(txn);
+      else txnsByAccount.set(txn.accountId, [txn]);
+    }
+
+    let total = 0;
+    for (const account of accountRows) {
+      if (account.startingBalanceDate && asOf < account.startingBalanceDate) continue;
+      total += account.startingBalance;
+      for (const txn of txnsByAccount.get(account.id) ?? []) {
+        if (account.startingBalanceDate && txn.postedDate <= account.startingBalanceDate) continue;
+        total += txn.amount;
+      }
+    }
+    return total;
   };
 
   const existingAccountIds = (ids: number[]): number[] => {
@@ -1422,12 +1449,20 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   };
 
   const netWorth = async (filter: AnalyticsFilter) => {
-    const rows = analyticsRows(filter);
+    // `from` controls only which completed chart points are returned. Earlier
+    // activity is still required to establish the opening balance.
+    const rows = analyticsRows({ accountIds: filter.accountIds, to: filter.to });
     const accts = db.select().from(accounts).all();
     const seeds = accts
       .filter((a) => !filter.accountIds?.length || filter.accountIds.includes(a.id))
-      .map((a) => ({ accountId: a.id, startingBalance: a.startingBalance }));
-    return netWorthOverTime(toAnalyticsTxns(rows), seeds);
+      .map((a) => ({
+        accountId: a.id,
+        startingBalance: a.startingBalance,
+        startingBalanceDate: a.startingBalanceDate,
+      }));
+    return netWorthOverTime(toAnalyticsTxns(rows), seeds, {
+      range: { from: filter.from, to: filter.to },
+    });
   };
 
   const listRecurring = async (): Promise<RecurringSeries[]> => {
