@@ -47,9 +47,17 @@ export interface RowError {
   reason: string;
 }
 
+/** A parseable row whose semantics need user attention before relying on reports. */
+export interface RowWarning {
+  sourceLine: number;
+  raw: Record<string, string>;
+  reason: string;
+}
+
 export interface ParseResult {
   transactions: ParsedTransaction[];
   errors: RowError[];
+  warnings: RowWarning[];
 }
 
 /**

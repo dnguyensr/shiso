@@ -150,6 +150,41 @@ describe('investment import (brokerage phase step 2)', () => {
     expect(div.price).toBeNull();
   });
 
+  it('skips invalid lot actions while preserving visible unsupported-action warnings', async () => {
+    const acct = await backend.createAccount({
+      name: 'validated brokerage',
+      adapterId: 'schwab-brokerage',
+      type: 'investment',
+    });
+    const request = {
+      accountId: acct.id,
+      adapterId: 'schwab-brokerage',
+      filename: 'mixed.csv',
+      csvText: [
+        '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
+        '"03/18/2024","Buy","ABC","VALID BUY","10","$50.00","","-$500.00"',
+        '"03/19/2024","Sell","ABC","INVALID SELL","","$60.00","","$300.00"',
+        '"03/20/2024","MERGER EXCHANGE","ABC","UNKNOWN ACTION","","","","$0.00"',
+        '"03/21/2024","Stock Split","ABC","UNSUPPORTED SPLIT","2","","","$0.00"',
+      ].join('\n'),
+    };
+
+    const preview = await backend.previewImport(request);
+    expect(preview.counts.new).toBe(3);
+    expect(preview.errors).toEqual([
+      expect.objectContaining({ sourceLine: 3, reason: expect.stringMatching(/invalid sell.*quantity/i) }),
+    ]);
+    expect(preview.warnings).toEqual([
+      expect.objectContaining({ sourceLine: 4, reason: expect.stringMatching(/unknown brokerage action/i) }),
+      expect.objectContaining({ sourceLine: 5, reason: expect.stringMatching(/split.*not yet supported/i) }),
+    ]);
+
+    const result = await backend.commitImport(request);
+    expect(result).toMatchObject({ inserted: 3, errors: 1, warnings: 2 });
+    expect((await backend.listTransactions({ accountIds: [acct.id], limit: 10 })).total).toBe(3);
+    expect((await backend.getInvestmentReport(acct.id)).realized).toEqual([]);
+  });
+
   it('cascades investment_transactions away on undoImport but keeps securities', async () => {
     const acct = await importSchwab();
     const [batch] = await backend.listImportBatches(acct.id);

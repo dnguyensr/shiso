@@ -1,0 +1,5 @@
+"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"
+"04/01/2024","Buy","DEF","VALID BUY","2","$25.00","","-$50.00"
+"04/02/2024","Sell","DEF","INVALID SELL","","$30.00","","$30.00"
+"04/03/2024","MERGER EXCHANGE","DEF","UNKNOWN ACTION","","","","$0.00"
+"04/04/2024","Stock Split","DEF","UNSUPPORTED SPLIT","2","","","$0.00"

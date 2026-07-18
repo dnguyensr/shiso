@@ -146,6 +146,65 @@ describe('parseCsv', () => {
     expect(transactions[0]!.price).toBe(10000);
   });
 
+  it('rejects lot actions with missing symbols or non-positive/unparseable quantities', () => {
+    const csv = [
+      '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
+      '"03/18/2024","Buy","","NO SYMBOL","10","$50.00","","-$500.00"',
+      '"03/19/2024","Sell","","NO SYMBOL","10","$50.00","","$500.00"',
+      '"03/20/2024","Buy","ABC","MISSING QTY","","$50.00","","-$500.00"',
+      '"03/21/2024","Reinvest","ABC","BAD QTY","not-a-number","$50.00","","-$5.00"',
+      '"03/22/2024","Sell","ABC","ZERO QTY","0","$50.00","","$0.00"',
+      '"03/23/2024","Sell","ABC","NEGATIVE QTY","-2","$50.00","","$100.00"',
+      '"03/24/2024","Cash Dividend","ABC","VALID CASH ROW","","","","$12.34"',
+    ].join('\n');
+
+    const { transactions, errors, warnings } = parseCsv(csv, cfg('schwab-brokerage'));
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]!.action).toBe('dividend');
+    expect(errors).toHaveLength(6);
+    expect(errors.map((error) => error.reason)).toEqual([
+      expect.stringMatching(/symbol is required/i),
+      expect.stringMatching(/symbol is required/i),
+      expect.stringMatching(/positive quantity is required/i),
+      expect.stringMatching(/quantity is unparseable/i),
+      expect.stringMatching(/quantity must be positive/i),
+      expect.stringMatching(/quantity must be positive/i),
+    ]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('keeps unknown and unsupported corporate actions visible as warnings', () => {
+    const csv = [
+      '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
+      '"03/18/2024","MERGER EXCHANGE","ABC","UNKNOWN","","","","$0.00"',
+      '"03/19/2024","Stock Split","ABC","SPLIT","2","","","$0.00"',
+      '"03/20/2024","Journal Shares","XYZ","TRANSFER","5","","","$0.00"',
+    ].join('\n');
+
+    const { transactions, errors, warnings } = parseCsv(csv, cfg('schwab-brokerage'));
+    expect(errors).toEqual([]);
+    expect(transactions.map((transaction) => transaction.action)).toEqual(['other', 'split', 'transfer']);
+    expect(warnings.map((warning) => warning.reason)).toEqual([
+      expect.stringMatching(/unknown brokerage action/i),
+      expect.stringMatching(/split.*not yet supported/i),
+      expect.stringMatching(/transfer.*not yet applied/i),
+    ]);
+  });
+
+  it('turns malformed quoted CSV into a structural row error with the original source line', () => {
+    const csv = [
+      'Brokerage transaction export',
+      '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
+      '"03/18/2024","Buy","ABC","unterminated description,10,$50.00,,-$500.00',
+    ].join('\n');
+
+    const { transactions, errors } = parseCsv(csv, cfg('schwab-brokerage'));
+    expect(transactions).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ sourceLine: 3 });
+    expect(errors[0]!.reason).toMatch(/malformed csv.*missingquotes/i);
+  });
+
   it('leaves investment fields undefined for cash adapters', () => {
     const csv = ['Date,Description,Amount', '01/02/2024,COFFEE,-4.50'].join('\n');
     const { transactions } = parseCsv(csv, cfg('amex'));

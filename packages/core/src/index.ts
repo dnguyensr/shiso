@@ -61,6 +61,7 @@ export {
 export type {
   ParsedTransaction,
   RowError,
+  RowWarning,
   ParseResult,
   ParsedHolding,
   PositionsParseResult,

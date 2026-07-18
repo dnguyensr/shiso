@@ -173,6 +173,11 @@ holdings, a live mark, or the cash-ledger fallback.
 
 ## Phase 3 — Import and investment hardening
 
+Status: **implemented 2026-07-18.** Lot-forming and disposal actions require a
+symbol and positive quantity; structural CSV failures retain source lines;
+unknown actions, splits, and share-carrying transfers remain importable with
+visible warnings. Core, backend, and Electron mixed-file regressions pass.
+
 ### Implementation
 
 Translate Papa Parse structural failures into the existing row-error model with

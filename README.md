@@ -5,6 +5,10 @@ Mint. Your data never leaves your machine: import CSV exports from your banks,
 Shiso deduplicates and categorizes the transactions, and renders dashboards for
 spending, net worth, cash flow, and budgets.
 
+Brokerage imports additionally validate lot-forming actions before persistence:
+invalid buys, reinvestments, and sales are skipped with source-line errors, while
+unknown actions and unsupported corporate actions stay visible as warnings.
+
 > Status: active development. Core ledger, import, budgeting, planning, reporting,
 > investment transaction and positions-snapshot workflows are implemented;
 > additional correctness and release hardening remain in progress.

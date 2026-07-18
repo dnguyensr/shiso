@@ -30,6 +30,9 @@ Done (offline core + opt-in live prices):
   incomplete, and complete values feed net worth/goals/alerts.
 - ✅ **Portable backup + UI** — export bundle v7 preserves snapshots (v1–6 restore
   empty), while Import and Investments expose provenance, history, and undo.
+- ✅ **Action-aware import validation** — malformed buy/reinvest/sell rows are
+  blocked before persistence; malformed CSV, unknown actions, splits, and share
+  transfers remain visible with exact source-line errors or warnings.
 
 Production-validation pending: built-in Fidelity and Schwab column mappings pass
 the repository fixtures and Electron E2E, but still need a final pass against

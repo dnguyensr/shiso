@@ -32,7 +32,7 @@ that help a user understand what still needs attention.
 
 - [x] Correct dated starting balances and filtered net-worth history.
 - [x] Complete positions-snapshot persistence, import, valuation, and backup.
-- [ ] Reject malformed investment actions during import preview.
+- [x] Reject malformed investment actions during import preview.
 - [ ] Restore green lint, smoke, build, and deterministic Electron E2E gates.
 - [ ] Add automatic rotating backups and validated, atomic restore.
 - [ ] Restrict Electron navigation/external schemes and lazy-load optional views.
@@ -131,7 +131,7 @@ providers remain deferred until the trust and ledger workflows above are mature.
 
 ## Completed execution
 
-Completed 2026-07-17:
+Completed 2026-07-17 through 2026-07-18:
 
 - Added effective dates to core account seeds.
 - Net worth now calculates from required history before applying its display
@@ -146,10 +146,15 @@ Completed 2026-07-17:
 - Added positions backend coverage and an Electron import/undo E2E scenario.
 - Made the E2E command rebuild `better-sqlite3` for Electron and always restore
   the Node ABI afterward; all current release commands are green.
+- Added action-aware brokerage validation: buy/reinvest/sell rows now require a
+  symbol and positive quantity, malformed CSV is tied to its source line, and
+  rejected rows never reach the lot engine.
+- Added non-blocking import warnings for unknown actions, stock splits, and
+  share-carrying transfers, including backend and Electron E2E coverage.
 
 ## Next execution slice
 
-Harden brokerage action validation as specified by Phase 3 of
-[remediation-plan.md](./remediation-plan.md), then implement immutable import
-identity before beginning new ledger features. Validate the built-in positions
-mappings against user-supplied real exports before calling Phase 2 production-ready.
+Implement immutable import identity so editing an imported transaction cannot
+weaken later CSV deduplication. Then continue Phase 4 with validated atomic
+restore and rotating automatic backups. Validate the built-in positions mappings
+against user-supplied real exports before calling Phase 2 production-ready.

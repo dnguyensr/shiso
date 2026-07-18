@@ -437,7 +437,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const previewImport = async (req: ImportRequest): Promise<ImportPreview> => {
     const config = resolveAdapterConfig(req.adapterId);
-    const { transactions: parsed, errors } = parseCsv(req.csvText, config);
+    const { transactions: parsed, errors, warnings } = parseCsv(req.csvText, config);
     const decisions = classifyTransactions(parsed, buildDedupContext(req.accountId));
 
     const counts = { new: 0, duplicate: 0, review: 0 };
@@ -452,6 +452,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         reason: d.reason,
       })),
       errors: errors.map((e) => ({ sourceLine: e.sourceLine, reason: e.reason })),
+      warnings: warnings.map((warning) => ({
+        sourceLine: warning.sourceLine,
+        reason: warning.reason,
+      })),
       counts,
     };
   };
@@ -471,12 +475,19 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const commitImport = async (req: ImportRequest): Promise<ImportResult> => {
     const config = resolveAdapterConfig(req.adapterId);
-    const { transactions: parsed, errors } = parseCsv(req.csvText, config);
+    const { transactions: parsed, errors, warnings } = parseCsv(req.csvText, config);
     const decisions = classifyTransactions(parsed, buildDedupContext(req.accountId));
     const toInsert = decisions.filter((d) => d.status !== 'duplicate');
 
     if (toInsert.length === 0) {
-      return { batchId: null, inserted: 0, duplicates: decisions.length, review: 0, errors: errors.length };
+      return {
+        batchId: null,
+        inserted: 0,
+        duplicates: decisions.length,
+        review: 0,
+        errors: errors.length,
+        warnings: warnings.length,
+      };
     }
 
     const activeRules = loadRules();
@@ -546,7 +557,14 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       return batchId;
     });
 
-    return { batchId, inserted, duplicates: decisions.length - toInsert.length, review, errors: errors.length };
+    return {
+      batchId,
+      inserted,
+      duplicates: decisions.length - toInsert.length,
+      review,
+      errors: errors.length,
+      warnings: warnings.length,
+    };
   };
 
   const undoImport = async (batchId: number): Promise<void> => {

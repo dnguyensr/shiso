@@ -73,7 +73,7 @@ export default function ImportWizard() {
       setCommitted(
         `Imported ${r.inserted} transaction(s) — ${r.duplicates} duplicate(s) skipped, ${r.review} flagged for review${
           r.errors ? `, ${r.errors} row(s) skipped due to errors` : ''
-        }.`,
+        }${r.warnings ? `, ${r.warnings} warning(s)` : ''}.`,
       );
       setPreview(null);
       qc.invalidateQueries();
@@ -346,6 +346,9 @@ export default function ImportWizard() {
                   <span className="text-slate-500">{preview.counts.duplicate} duplicate</span>
                   <span className="text-amber-600">{preview.counts.review} to review</span>
                   {preview.errors.length > 0 && <span className="text-rose-600">{preview.errors.length} error(s)</span>}
+                  {preview.warnings.length > 0 && (
+                    <span className="text-amber-600">{preview.warnings.length} warning(s)</span>
+                  )}
                 </div>
 
                 {preview.errors.length > 0 && (
@@ -359,6 +362,19 @@ export default function ImportWizard() {
                     {preview.errors.slice(0, 30).map((e, i) => (
                       <div key={i} className="text-rose-700 dark:text-rose-300">
                         line {e.sourceLine}: {e.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {preview.warnings.length > 0 && (
+                  <div className="mb-3 max-h-32 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50/60 p-2 text-xs dark:border-amber-900 dark:bg-amber-950/20">
+                    <p className="mb-1 font-medium text-amber-800 dark:text-amber-300">
+                      These rows will import, but their investment behavior is not fully supported:
+                    </p>
+                    {preview.warnings.slice(0, 30).map((warning, index) => (
+                      <div key={index} className="text-amber-700 dark:text-amber-300">
+                        line {warning.sourceLine}: {warning.reason}
                       </div>
                     ))}
                   </div>

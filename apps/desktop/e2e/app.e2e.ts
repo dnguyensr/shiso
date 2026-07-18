@@ -14,6 +14,9 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
 const fixturePath = fileURLToPath(new URL('../fixtures/chase-sample.csv', import.meta.url));
 const brokerageFixture = fileURLToPath(new URL('../fixtures/schwab-brokerage-sample.csv', import.meta.url));
 const positionsFixture = fileURLToPath(new URL('../fixtures/schwab-positions-sample.csv', import.meta.url));
+const validationFixture = fileURLToPath(
+  new URL('../fixtures/schwab-brokerage-validation-sample.csv', import.meta.url),
+);
 
 let app: ElectronApplication;
 let win: Page;
@@ -92,6 +95,23 @@ test('import a brokerage CSV and see holdings + realized gains in Investments', 
   await expect(win.getByTestId('holding-row-XYZ')).toBeVisible();
   await expect(win.getByTestId('holding-row-ABC')).toBeVisible();
   await expect(win.getByTestId('realized-row-XYZ')).toBeVisible();
+});
+
+test('blocks invalid lot rows and keeps unsupported brokerage actions visible', async () => {
+  await win.getByRole('button', { name: 'Import CSV' }).click();
+  await win.getByTestId('import-account').selectOption({ label: 'E2E Brokerage' });
+  await win.getByTestId('import-adapter').selectOption('schwab-brokerage');
+  await win.locator('input[type="file"]').setInputFiles(validationFixture);
+  await win.getByRole('button', { name: 'Preview' }).click();
+
+  await expect(win.getByText('1 error(s)')).toBeVisible();
+  await expect(win.getByText('2 warning(s)')).toBeVisible();
+  await expect(win.getByText(/Invalid sell action/i)).toBeVisible();
+  await expect(win.getByText(/Unknown brokerage action/i)).toBeVisible();
+  await expect(win.getByText(/Stock split imported/i)).toBeVisible();
+
+  await win.getByRole('button', { name: /Import 3 transaction/ }).click();
+  await expect(win.getByText(/Imported 3 transaction.*1 row.*2 warning/i)).toBeVisible();
 });
 
 test('import and undo a positions snapshot with visible valuation provenance', async () => {

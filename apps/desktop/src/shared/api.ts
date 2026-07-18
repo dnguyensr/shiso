@@ -339,6 +339,7 @@ export interface ImportPreviewRow {
 export interface ImportPreview {
   rows: ImportPreviewRow[];
   errors: { sourceLine: number; reason: string }[];
+  warnings: { sourceLine: number; reason: string }[];
   counts: { new: number; duplicate: number; review: number };
 }
 
@@ -348,6 +349,7 @@ export interface ImportResult {
   duplicates: number;
   review: number;
   errors: number;
+  warnings: number;
 }
 
 export interface ImportBatchDTO {

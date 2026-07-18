@@ -4,7 +4,7 @@ import { resolveAction } from '../adapters/actions.js';
 import { parseDate } from '../dates.js';
 import { parseAmountToMinor, QUANTITY_SCALE, type Minor } from '../money.js';
 import { contentHash, normalizeDescription } from '../hash.js';
-import type { ParseResult, ParsedTransaction, RowError } from '../types.js';
+import type { ParseResult, ParsedTransaction, RowError, RowWarning } from '../types.js';
 import { field, parseNumeric, stripPreamble } from './csvShared.js';
 
 /** Parse an optional numeric column using this adapter's number format. */
@@ -71,10 +71,41 @@ export function parseCsv(csvText: string, config: AdapterConfig): ParseResult {
 
   const transactions: ParsedTransaction[] = [];
   const errors: RowError[] = [];
+  const warnings: RowWarning[] = [];
   const headerOffset = config.hasHeader ? 2 : 1; // account for header + 1-based
+
+  // Papa Parse reports malformed quoting and field-count mismatches separately
+  // from its parsed data. Surface those through Shiso's row-error contract and
+  // do not also import an affected row whose columns may have shifted.
+  const structurallyInvalidRows = new Set<number>();
+  const structuralErrorsByRow = new Map<number, (typeof parsed.errors)[number][]>();
+  for (const parseError of parsed.errors) {
+    // Quote/delimiter errors can omit `row` even though Papa still emitted one
+    // affected data row. Associate those with the first row so a single broken
+    // source line yields one coalesced Shiso error instead of a global duplicate.
+    const key =
+      parseError.row != null && rows.length
+        ? Math.min(parseError.row, rows.length - 1)
+        : parseError.row ?? (rows.length ? 0 : -1);
+    const existing = structuralErrorsByRow.get(key);
+    if (existing) existing.push(parseError);
+    else structuralErrorsByRow.set(key, [parseError]);
+  }
+  for (const [key, parseErrors] of structuralErrorsByRow) {
+    const rowIndex = key >= 0 ? key : undefined;
+    if (rowIndex !== undefined) structurallyInvalidRows.add(rowIndex);
+    errors.push({
+      sourceLine: (rowIndex ?? 0) + headerOffset + droppedLines,
+      raw: rowIndex !== undefined ? rows[rowIndex] ?? {} : {},
+      reason: `Malformed CSV (${parseErrors.map((error) => error.code).join(', ')}): ${parseErrors
+        .map((error) => error.message)
+        .join('; ')}`,
+    });
+  }
 
   rows.forEach((row, index) => {
     const sourceLine = index + headerOffset + droppedLines;
+    if (structurallyInvalidRows.has(index)) return;
 
     const rawDate = field(row, config.columns.date);
     const rawDesc = field(row, config.columns.description) ?? '';
@@ -111,11 +142,56 @@ export function parseCsv(csvText: string, config: AdapterConfig): ParseResult {
     const symbolRaw = config.columns.symbol ? field(row, config.columns.symbol) : undefined;
     const symbol = symbolRaw && symbolRaw.trim() ? symbolRaw.trim().toUpperCase() : undefined;
 
+    const quantityRaw = config.columns.quantity ? field(row, config.columns.quantity) : undefined;
     const quantity = config.columns.quantity
       ? parseColumn(row, config, config.columns.quantity, QUANTITY_SCALE)
       : undefined;
     const price = config.columns.price ? parseColumn(row, config, config.columns.price) : undefined;
     const fees = config.columns.fees ? parseColumn(row, config, config.columns.fees) : undefined;
+
+    if (action === 'buy' || action === 'reinvest' || action === 'sell') {
+      const problems: string[] = [];
+      if (!symbol) problems.push('symbol is required');
+      if (quantity == null) {
+        problems.push(
+          quantityRaw && quantityRaw.trim()
+            ? `quantity is unparseable: "${quantityRaw.trim()}"`
+            : 'a positive quantity is required',
+        );
+      } else if (quantity <= 0) {
+        problems.push('quantity must be positive');
+      }
+      if (problems.length) {
+        errors.push({
+          sourceLine,
+          raw: row,
+          reason: `Invalid ${action} action: ${problems.join('; ')}`,
+        });
+        return;
+      }
+    }
+
+    if (config.columns.action && action === 'other') {
+      warnings.push({
+        sourceLine,
+        raw: row,
+        reason: rawAction
+          ? `Unknown brokerage action "${rawAction}"; imported as unsupported other activity`
+          : 'Missing brokerage action; imported as unsupported other activity',
+      });
+    } else if (action === 'split') {
+      warnings.push({
+        sourceLine,
+        raw: row,
+        reason: 'Stock split imported, but share and lot adjustments are not yet supported',
+      });
+    } else if (action === 'transfer' && (symbol || (quantityRaw && quantityRaw.trim()))) {
+      warnings.push({
+        sourceLine,
+        raw: row,
+        reason: 'Share-carrying transfer imported, but transferred lots are not yet applied to cost basis',
+      });
+    }
 
     transactions.push({
       postedDate,
@@ -136,5 +212,5 @@ export function parseCsv(csvText: string, config: AdapterConfig): ParseResult {
     });
   });
 
-  return { transactions, errors };
+  return { transactions, errors, warnings };
 }
