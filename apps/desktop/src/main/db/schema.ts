@@ -256,6 +256,53 @@ export const securities = sqliteTable('securities', {
     .default(sql`(datetime('now'))`),
 });
 
+/** One imported point-in-time brokerage positions statement. */
+export const holdingSnapshots = sqliteTable(
+  'holding_snapshots',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    adapterId: text('adapter_id').notNull(),
+    filename: text('filename').notNull().default(''),
+    effectiveDate: text('effective_date').notNull(),
+    importedAt: text('imported_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    cashValue: integer('cash_value'),
+    accountTotal: integer('account_total'),
+    completeness: text('completeness', { enum: ['complete', 'securities_only'] })
+      .notNull()
+      .default('securities_only'),
+  },
+  (t) => ({
+    byAccountDate: index('idx_holding_snapshots_account_date').on(t.accountId, t.effectiveDate),
+  }),
+);
+
+/** Security rows belonging to a positions snapshot. */
+export const holdingSnapshotItems = sqliteTable(
+  'holding_snapshot_items',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    snapshotId: integer('snapshot_id')
+      .notNull()
+      .references(() => holdingSnapshots.id, { onDelete: 'cascade' }),
+    securityId: integer('security_id')
+      .notNull()
+      .references(() => securities.id, { onDelete: 'cascade' }),
+    quantity: integer('quantity').notNull(),
+    price: integer('price'),
+    marketValue: integer('market_value'),
+    costBasisTotal: integer('cost_basis_total'),
+  },
+  (t) => ({
+    uniqueSecurity: uniqueIndex('uniq_holding_snapshot_security').on(t.snapshotId, t.securityId),
+    bySecurity: index('idx_holding_snapshot_items_security').on(t.securityId),
+  }),
+);
+
 /**
  * Device-local key-value settings (the BYOK market-data API key + toggle). Kept
  * out of the export bundle so a shared backup never carries the user's API key.
@@ -304,6 +351,10 @@ export type Attachment = typeof attachments.$inferSelect;
 export type NewAttachment = typeof attachments.$inferInsert;
 export type Security = typeof securities.$inferSelect;
 export type NewSecurity = typeof securities.$inferInsert;
+export type HoldingSnapshot = typeof holdingSnapshots.$inferSelect;
+export type NewHoldingSnapshot = typeof holdingSnapshots.$inferInsert;
+export type HoldingSnapshotItem = typeof holdingSnapshotItems.$inferSelect;
+export type NewHoldingSnapshotItem = typeof holdingSnapshotItems.$inferInsert;
 export type InvestmentTransaction = typeof investmentTransactions.$inferSelect;
 export type NewInvestmentTransaction = typeof investmentTransactions.$inferInsert;
 export type SettingRow = typeof settings.$inferSelect;

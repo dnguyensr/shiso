@@ -13,6 +13,7 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
 
 const fixturePath = fileURLToPath(new URL('../fixtures/chase-sample.csv', import.meta.url));
 const brokerageFixture = fileURLToPath(new URL('../fixtures/schwab-brokerage-sample.csv', import.meta.url));
+const positionsFixture = fileURLToPath(new URL('../fixtures/schwab-positions-sample.csv', import.meta.url));
 
 let app: ElectronApplication;
 let win: Page;
@@ -20,9 +21,14 @@ let dbDir: string;
 
 test.beforeAll(async () => {
   dbDir = mkdtempSync(join(tmpdir(), 'shiso-e2e-'));
+  const launchEnv = { ...process.env };
+  // IDEs and Node-based Electron tooling may set this for their own subprocesses.
+  // A real Electron launch must not inherit it or Chromium flags are rejected as
+  // unknown Node options before Playwright can connect.
+  delete launchEnv.ELECTRON_RUN_AS_NODE;
   app = await electron.launch({
     args: ['.'],
-    env: { ...process.env, SHISO_DB_PATH: join(dbDir, 'e2e.sqlite') },
+    env: { ...launchEnv, SHISO_DB_PATH: join(dbDir, 'e2e.sqlite') },
   });
   win = await app.firstWindow();
   await win.waitForLoadState('domcontentloaded');
@@ -86,4 +92,28 @@ test('import a brokerage CSV and see holdings + realized gains in Investments', 
   await expect(win.getByTestId('holding-row-XYZ')).toBeVisible();
   await expect(win.getByTestId('holding-row-ABC')).toBeVisible();
   await expect(win.getByTestId('realized-row-XYZ')).toBeVisible();
+});
+
+test('import and undo a positions snapshot with visible valuation provenance', async () => {
+  await win.getByRole('button', { name: 'Import CSV' }).click();
+  await win.getByRole('button', { name: 'Positions snapshot' }).click();
+  await win.getByTestId('import-account').selectOption({ label: 'E2E Brokerage' });
+  await win.getByTestId('import-adapter').selectOption('schwab-positions');
+  await win.locator('input[type="date"]').fill('2024-03-31');
+  await win.locator('input[type="file"]').setInputFiles(positionsFixture);
+  await win.getByRole('button', { name: 'Preview' }).click();
+  await expect(win.getByText('2 holdings')).toBeVisible();
+  await expect(win.getByText('Complete account value')).toBeVisible();
+  await expect(win.getByText(/Account total/)).toContainText('$1,293.84');
+  await win.getByRole('button', { name: /Save 2-holding snapshot/ }).click();
+  await expect(win.getByText(/Saved a 2-holding positions snapshot/)).toBeVisible();
+
+  await win.getByRole('button', { name: 'Investments' }).click();
+  await win.getByTestId('inv-account-select').selectOption({ label: 'E2E Brokerage' });
+  await expect(win.getByText('Brokerage total')).toBeVisible();
+  await expect(win.getByText(/snapshot · 2024-03-31/i).first()).toBeVisible();
+
+  win.once('dialog', (dialog) => dialog.accept());
+  await win.getByRole('button', { name: 'Undo' }).click();
+  await expect(win.getByText(/no positions snapshot/i)).toBeVisible();
 });

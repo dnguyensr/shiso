@@ -4,9 +4,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { openDatabase, type ShisoDb } from '../src/main/db/client.js';
 import { createBackend } from '../src/main/backend.js';
-import { investmentTransactions, securities } from '../src/main/db/schema.js';
+import {
+  holdingSnapshotItems,
+  holdingSnapshots,
+  investmentTransactions,
+  securities,
+} from '../src/main/db/schema.js';
 import type { PriceProviderFactory } from '../src/main/prices/types.js';
-import type { ShisoApi } from '../src/shared/api.js';
+import type { ExportBundle, ShisoApi } from '../src/shared/api.js';
 
 /** A price provider that returns canned quotes (null = unresolved) — no network. */
 const fakeFactory =
@@ -156,7 +161,7 @@ describe('investment import (brokerage phase step 2)', () => {
   it('round-trips securities and investment_transactions through export/import', async () => {
     await importSchwab();
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(6);
+    expect(bundle.version).toBe(7);
     expect(bundle.securities).toHaveLength(2);
     expect(bundle.investmentTransactions).toHaveLength(4);
 
@@ -176,12 +181,20 @@ describe('investment import (brokerage phase step 2)', () => {
     const report = await backend.getInvestmentReport(acct.id, 'fifo');
 
     expect(report.method).toBe('fifo');
-    expect(report.warnings).toHaveLength(0);
+    expect(report.warnings).toEqual([expect.stringMatching(/no positions snapshot/i)]);
 
     // XYZ: bought 10 @ $500 basis, sold 5 for $299.95 -> 5 shares left, basis $250.
     // ABC: reinvested 0.246 shares @ $12.34 -> a small open position.
     // No prices fetched yet -> market fields null, unresolved false.
-    const noPrice = { lastPrice: null, lastPriceAt: null, marketValue: null, unrealized: null, unresolved: false };
+    const noPrice = {
+      lastPrice: null,
+      lastPriceAt: null,
+      marketValue: null,
+      unrealized: null,
+      unresolved: false,
+      valuationSource: 'ledger',
+      snapshotDate: null,
+    };
     expect(report.holdings).toEqual([
       { symbol: 'ABC', name: '', quantity: 246_000, basis: 1234, ...noPrice },
       { symbol: 'XYZ', name: '', quantity: 5_000_000, basis: 25000, ...noPrice },
@@ -218,6 +231,184 @@ describe('investment import (brokerage phase step 2)', () => {
 
     const all = await backend.getInvestmentReport();
     expect(all.holdings.map((h) => h.symbol)).toEqual(['ABC', 'XYZ']);
+  });
+
+  it('previews, saves, values, lists, and undoes a complete positions snapshot', async () => {
+    const acct = await importSchwab();
+    expect((await backend.listPositionsAdapters()).map((adapter) => adapter.id)).toEqual([
+      'fidelity-positions',
+      'schwab-positions',
+    ]);
+    const request = {
+      accountId: acct.id,
+      adapterId: 'schwab-positions',
+      csvText: fixture('schwab-positions-sample.csv'),
+      filename: 'schwab-positions.csv',
+      effectiveDate: '2024-03-31',
+    };
+    const preview = await backend.previewPositionsImport(request);
+    expect(preview.errors).toEqual([]);
+    expect(preview.holdings.map((holding) => holding.symbol)).toEqual(['ABC', 'XYZ']);
+    expect(preview.cashValue).toBe(21_234);
+    expect(preview.accountTotal).toBe(129_384);
+    expect(preview.completeness).toBe('complete');
+
+    const result = await backend.commitPositionsImport(request);
+    expect(result.inserted).toBe(2);
+    expect(handle.db.select().from(holdingSnapshots).all()).toHaveLength(1);
+    expect(handle.db.select().from(holdingSnapshotItems).all()).toHaveLength(2);
+
+    const [snapshot] = await backend.listHoldingSnapshots(acct.id);
+    expect(snapshot).toMatchObject({
+      id: result.snapshotId,
+      accountName: 'brokerage',
+      effectiveDate: '2024-03-31',
+      completeness: 'complete',
+      holdingCount: 2,
+    });
+    expect((await backend.listSnapshotHoldings(result.snapshotId)).map((holding) => holding.symbol)).toEqual([
+      'ABC',
+      'XYZ',
+    ]);
+
+    const report = await backend.getInvestmentReport(acct.id);
+    expect(report.accountValue).toBe(129_384);
+    expect(report.accountValueSource).toBe('snapshot_total');
+    expect(report.warnings).toEqual([]);
+    expect(report.holdings).toEqual([
+      expect.objectContaining({
+        symbol: 'ABC',
+        quantity: 15_000_000,
+        basis: 75_000,
+        marketValue: 78_150,
+        valuationSource: 'snapshot',
+        snapshotDate: '2024-03-31',
+      }),
+      expect.objectContaining({
+        symbol: 'XYZ',
+        quantity: 5_000_000,
+        basis: 35_000,
+        marketValue: 30_000,
+        valuationSource: 'snapshot',
+        snapshotDate: '2024-03-31',
+      }),
+    ]);
+    expect((await backend.netWorth({ from: '2024-03-01', to: '2024-03-31' })).at(-1)?.total).toBe(129_384);
+
+    await backend.undoHoldingSnapshot(result.snapshotId);
+    expect(handle.db.select().from(holdingSnapshots).all()).toHaveLength(0);
+    expect(handle.db.select().from(holdingSnapshotItems).all()).toHaveLength(0);
+  });
+
+  it('labels a securities-only snapshot without treating it as full net worth', async () => {
+    const acct = await importSchwab();
+    const before = (await backend.netWorth({ from: '2024-03-01', to: '2024-03-31' })).at(-1)?.total;
+    await backend.commitPositionsImport({
+      accountId: acct.id,
+      adapterId: 'fidelity-positions',
+      csvText: fixture('fidelity-positions-sample.csv'),
+      filename: 'fidelity.csv',
+      effectiveDate: '2024-03-31',
+    });
+    const report = await backend.getInvestmentReport(acct.id);
+    expect(report.accountValue).toBeNull();
+    expect(report.warnings).toEqual([expect.stringMatching(/securities only/i)]);
+    expect((await backend.netWorth({ from: '2024-03-01', to: '2024-03-31' })).at(-1)?.total).toBe(before);
+  });
+
+  it('keeps snapshot history and makes undo reveal the previous snapshot', async () => {
+    const acct = await importSchwab();
+    const baseRequest = {
+      accountId: acct.id,
+      adapterId: 'schwab-positions',
+      csvText: fixture('schwab-positions-sample.csv'),
+      filename: 'older.csv',
+      effectiveDate: '2024-03-31',
+    };
+    await backend.commitPositionsImport(baseRequest);
+    const newerCsv = baseRequest.csvText
+      .replace('"15"', '"20"')
+      .replace('$781.50', '$1,042.00')
+      .replace('$1,293.84', '$1,554.34');
+    const newer = await backend.commitPositionsImport({
+      ...baseRequest,
+      csvText: newerCsv,
+      filename: 'newer.csv',
+      effectiveDate: '2024-04-30',
+    });
+    expect((await backend.listHoldingSnapshots(acct.id)).map((snapshot) => snapshot.filename)).toEqual([
+      'newer.csv',
+      'older.csv',
+    ]);
+    expect((await backend.getInvestmentReport(acct.id)).holdings.find((holding) => holding.symbol === 'ABC')?.quantity).toBe(
+      20_000_000,
+    );
+
+    await backend.undoHoldingSnapshot(newer.snapshotId);
+    expect((await backend.getInvestmentReport(acct.id)).holdings.find((holding) => holding.symbol === 'ABC')?.quantity).toBe(
+      15_000_000,
+    );
+  });
+
+  it('refreshes snapshot-only symbols and uses only marks newer than the snapshot', async () => {
+    const priced = createBackend(handle.db, {
+      priceProviderFactory: fakeFactory({ ABC: 6000, XYZ: 7000 }, '2024-04-01T20:00:00Z'),
+    });
+    const acct = await priced.createAccount({ name: 'snapshot only', type: 'investment' });
+    await priced.commitPositionsImport({
+      accountId: acct.id,
+      adapterId: 'schwab-positions',
+      csvText: fixture('schwab-positions-sample.csv'),
+      filename: 'positions.csv',
+      effectiveDate: '2024-03-31',
+    });
+    expect(await priced.listImportBatches(acct.id)).toEqual([]);
+    expect((await priced.listTransactions({ accountIds: [acct.id], limit: 10 })).total).toBe(0);
+    await priced.setPriceConfig({ enabled: true, provider: 'twelvedata', apiKey: 'key' });
+    expect((await priced.refreshPrices(acct.id)).updated).toBe(2);
+
+    const report = await priced.getInvestmentReport(acct.id);
+    expect(report.holdings.find((holding) => holding.symbol === 'ABC')).toMatchObject({
+      quantity: 15_000_000,
+      marketValue: 90_000,
+      valuationSource: 'live',
+    });
+    expect(report.holdings.find((holding) => holding.symbol === 'XYZ')).toMatchObject({
+      quantity: 5_000_000,
+      marketValue: 35_000,
+      valuationSource: 'live',
+    });
+    expect(report.accountValue).toBe(129_384);
+  });
+
+  it('round-trips positions snapshots through a version 7 backup', async () => {
+    const acct = await importSchwab();
+    await backend.commitPositionsImport({
+      accountId: acct.id,
+      adapterId: 'schwab-positions',
+      csvText: fixture('schwab-positions-sample.csv'),
+      filename: 'positions.csv',
+      effectiveDate: '2024-03-31',
+    });
+    const bundle = await backend.exportData();
+    expect(bundle.holdingSnapshots).toHaveLength(1);
+    expect(bundle.holdingSnapshotItems).toHaveLength(2);
+
+    const fresh = openDatabase(':memory:');
+    try {
+      const freshBackend = createBackend(fresh.db);
+      await freshBackend.importData(bundle);
+      expect(await freshBackend.listHoldingSnapshots(acct.id)).toHaveLength(1);
+      expect(fresh.db.select().from(holdingSnapshotItems).all()).toHaveLength(2);
+
+      const legacy = { ...bundle, version: 6 } as Record<string, unknown>;
+      delete legacy.holdingSnapshots;
+      delete legacy.holdingSnapshotItems;
+      await freshBackend.importData(legacy as unknown as ExportBundle);
+      expect(await freshBackend.listHoldingSnapshots(acct.id)).toEqual([]);
+    } finally {
+      fresh.close();
+    }
   });
 
   it('persists and updates the per-account cost-basis method', async () => {
@@ -1070,7 +1261,7 @@ describe('bills', () => {
     expect(updated).toMatchObject({ name: 'Hosting', autopay: true, notes: 'annual', cadence: 'yearly' });
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(6);
+    expect(bundle.version).toBe(7);
     await backend.deleteBill(bill.id);
     expect(await backend.listBills()).toHaveLength(0);
 
@@ -1169,7 +1360,7 @@ describe('attachments', () => {
     const t = await txn();
     await backend.addAttachment(t.id, { filename: 'receipt.png', mimeType: 'image/png', data: HELLO });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(6);
+    expect(bundle.version).toBe(7);
     expect(bundle.attachments).toHaveLength(1);
 
     await backend.importData(bundle);

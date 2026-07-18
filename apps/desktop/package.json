@@ -12,7 +12,7 @@
     "rebuild:node": "pnpm rebuild better-sqlite3",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests",
-    "test:e2e": "electron-vite build && playwright test",
+    "test:e2e": "node scripts/test-e2e.mjs",
     "smoke": "node --import tsx scripts/smoke.ts"
   },
   "dependencies": {

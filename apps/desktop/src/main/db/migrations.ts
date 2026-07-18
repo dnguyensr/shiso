@@ -256,6 +256,34 @@ ALTER TABLE securities ADD COLUMN last_price_at TEXT;
 ALTER TABLE securities ADD COLUMN unresolved INTEGER NOT NULL DEFAULT 0;
 `;
 
+/** Point-in-time brokerage holdings snapshots and their security rows. */
+const HOLDING_SNAPSHOTS = /* sql */ `
+CREATE TABLE holding_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  adapter_id TEXT NOT NULL,
+  filename TEXT NOT NULL DEFAULT '',
+  effective_date TEXT NOT NULL,
+  imported_at TEXT NOT NULL DEFAULT (datetime('now')),
+  cash_value INTEGER,
+  account_total INTEGER,
+  completeness TEXT NOT NULL DEFAULT 'securities_only'
+);
+CREATE INDEX idx_holding_snapshots_account_date ON holding_snapshots(account_id, effective_date);
+
+CREATE TABLE holding_snapshot_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  snapshot_id INTEGER NOT NULL REFERENCES holding_snapshots(id) ON DELETE CASCADE,
+  security_id INTEGER NOT NULL REFERENCES securities(id) ON DELETE CASCADE,
+  quantity INTEGER NOT NULL,
+  price INTEGER,
+  market_value INTEGER,
+  cost_basis_total INTEGER,
+  UNIQUE(snapshot_id, security_id)
+);
+CREATE INDEX idx_holding_snapshot_items_security ON holding_snapshot_items(security_id);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -267,4 +295,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 8, name: 'investments', sql: INVESTMENTS },
   { version: 9, name: 'account-cost-basis', sql: ACCOUNT_COST_BASIS },
   { version: 10, name: 'price-cache', sql: PRICE_CACHE },
+  { version: 11, name: 'holding-snapshots', sql: HOLDING_SNAPSHOTS },
 ];

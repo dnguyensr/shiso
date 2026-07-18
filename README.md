@@ -6,8 +6,8 @@ Shiso deduplicates and categorizes the transactions, and renders dashboards for
 spending, net worth, cash flow, and budgets.
 
 > Status: active development. Core ledger, import, budgeting, planning, reporting,
-> and initial investment workflows are implemented; correctness, positions
-> snapshots, and release hardening are in progress.
+> investment transaction and positions-snapshot workflows are implemented;
+> additional correctness and release hardening remain in progress.
 
 ## Why
 
@@ -41,15 +41,16 @@ Each account is assigned an adapter; unknown formats can be mapped in-app.
 | Wells Fargo | `wells-fargo` | **No header row** — columns mapped by index (`Date, Amount, *, Check#, Description`) |
 | Citi | `citi-credit` | Separate `Debit`/`Credit` columns |
 | American Express | `amex` | Charges exported positive → inverted so spending is negative |
-| Charles Schwab | `schwab-brokerage` | Preamble before `"Date","Action",…,"Amount"`; `Action` used as description |
-| Fidelity | `fidelity-brokerage` | Preamble/footer around `Run Date,…,Amount ($),Cash Balance ($)` |
+| Charles Schwab | `schwab-brokerage`, `schwab-positions` | Transaction history plus positions snapshots with cash/account-total capture |
+| Fidelity | `fidelity-brokerage`, `fidelity-positions` | Transaction history plus positions snapshots; exports without explicit cash/total are labeled securities-only |
 | Generic | `generic`, `generic-debit-credit` | Fallbacks for simple exports |
 
 Synthetic sample files for several of these live in
 [`apps/desktop/fixtures/`](apps/desktop/fixtures). Formats are best-effort from
-public documentation and real samples — brokerage adapters capture the **cash
-amount** only (no investment lot/holding detail in v1). If your export differs,
-clone the closest adapter in-app and adjust the column mapping.
+public documentation and real samples. Brokerage transaction adapters drive cost
+basis and realized gains; positions adapters provide authoritative current
+quantities and snapshot values. If your export differs, report the headers before
+relying on the built-in mapping.
 
 ## Getting started
 
@@ -61,6 +62,7 @@ pnpm dev          # launch the desktop app in dev mode
 pnpm test         # run unit + backend-integration tests
 pnpm build        # build all packages
 pnpm lint         # eslint
+pnpm --filter @shiso/desktop test:e2e  # builds, switches native ABI, runs Electron E2E, restores Node ABI
 ```
 
 ### Native module: switching between Node and Electron (`better-sqlite3`)

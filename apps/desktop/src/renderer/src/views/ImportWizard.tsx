@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Field, PageHeader, Empty, inputClass } from '../components/ui';
 import { useAppStore } from '../store';
-import type { ImportPreview } from '../../../shared/api';
+import type { ImportPreview, PositionsImportPreview } from '../../../shared/api';
 
 export default function ImportWizard() {
   const qc = useQueryClient();
@@ -12,31 +12,49 @@ export default function ImportWizard() {
   const rememberAdapter = useAppStore((s) => s.rememberAdapter);
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api.listAccounts() });
   const adapters = useQuery({ queryKey: ['adapters'], queryFn: () => api.listAdapters() });
+  const positionsAdapters = useQuery({
+    queryKey: ['positionsAdapters'],
+    queryFn: () => api.listPositionsAdapters(),
+  });
 
+  const [mode, setMode] = useState<'transactions' | 'positions'>('transactions');
   const [accountId, setAccountId] = useState<number | null>(null);
   const [adapterOverride, setAdapterOverride] = useState<string>('');
   const [csvText, setCsvText] = useState('');
   const [filename, setFilename] = useState('');
   const [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [positionsPreview, setPositionsPreview] = useState<PositionsImportPreview | null>(null);
+  const [effectiveDate, setEffectiveDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [committed, setCommitted] = useState<string | null>(null);
 
   const account = accounts.data?.find((a) => a.id === accountId) ?? null;
   // Precedence: an explicit override for this session, then the adapter last used
   // for this account, then the account's configured adapter, then generic.
   const effectiveAdapter =
-    adapterOverride || (accountId != null ? lastAdapterByAccount[accountId] : '') || account?.adapterId || 'generic';
+    mode === 'positions'
+      ? adapterOverride || positionsAdapters.data?.[0]?.id || ''
+      : adapterOverride ||
+        (accountId != null ? lastAdapterByAccount[accountId] : '') ||
+        account?.adapterId ||
+        'generic';
 
   const batches = useQuery({
     queryKey: ['importBatches', accountId],
     queryFn: () => api.listImportBatches(accountId!),
-    enabled: accountId != null,
+    enabled: accountId != null && mode === 'transactions',
+  });
+  const snapshots = useQuery({
+    queryKey: ['holdingSnapshots', accountId],
+    queryFn: () => api.listHoldingSnapshots(accountId!),
+    enabled: accountId != null && mode === 'positions',
   });
 
   const selectAccount = (id: number | null) => {
     setAccountId(id);
     setAdapterOverride(''); // let the remembered/account adapter take over
     setPreview(null);
+    setPositionsPreview(null);
     setCommitted(null);
   };
 
@@ -62,8 +80,37 @@ export default function ImportWizard() {
     },
   });
 
+  const positionsRequest = () => ({
+    accountId: accountId!,
+    adapterId: effectiveAdapter,
+    csvText,
+    filename,
+    effectiveDate,
+  });
+
+  const doPositionsPreview = useMutation({
+    mutationFn: () => api.previewPositionsImport(positionsRequest()),
+    onSuccess: (result) => {
+      setPositionsPreview(result);
+      setCommitted(null);
+    },
+  });
+
+  const doPositionsCommit = useMutation({
+    mutationFn: () => api.commitPositionsImport(positionsRequest()),
+    onSuccess: (result) => {
+      setCommitted(`Saved a ${result.inserted}-holding positions snapshot dated ${effectiveDate}.`);
+      setPositionsPreview(null);
+      qc.invalidateQueries();
+    },
+  });
+
   const undo = useMutation({
     mutationFn: (batchId: number) => api.undoImport(batchId),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+  const undoSnapshot = useMutation({
+    mutationFn: (snapshotId: number) => api.undoHoldingSnapshot(snapshotId),
     onSuccess: () => qc.invalidateQueries(),
   });
 
@@ -75,11 +122,37 @@ export default function ImportWizard() {
     reader.readAsText(file);
   }
 
-  const ready = accountId != null && csvText.trim().length > 0;
+  const ready = accountId != null && !!effectiveAdapter && csvText.trim().length > 0;
+  const availableAccounts =
+    mode === 'positions' ? (accounts.data ?? []).filter((candidate) => candidate.type === 'investment') : accounts.data ?? [];
 
   return (
     <div className="p-6">
       <PageHeader title="Import CSV" subtitle="Export a CSV from your institution, then load it here." />
+
+      <div className="mb-4 inline-flex rounded-lg border border-slate-200 p-1 dark:border-slate-700">
+        {(['transactions', 'positions'] as const).map((value) => (
+          <button
+            key={value}
+            type="button"
+            className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+              mode === value
+                ? 'bg-emerald-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+            onClick={() => {
+              setMode(value);
+              setAccountId(null);
+              setAdapterOverride('');
+              setPreview(null);
+              setPositionsPreview(null);
+              setCommitted(null);
+            }}
+          >
+            {value === 'transactions' ? 'Transactions' : 'Positions snapshot'}
+          </button>
+        ))}
+      </div>
 
       {(accounts.data?.length ?? 0) === 0 ? (
         <Empty title="Add an account first" hint="Go to Accounts to create one, then come back to import." />
@@ -96,7 +169,7 @@ export default function ImportWizard() {
                     onChange={(e) => selectAccount(e.target.value ? Number(e.target.value) : null)}
                   >
                     <option value="">Select…</option>
-                    {accounts.data!.map((a) => (
+                    {availableAccounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}
                       </option>
@@ -110,20 +183,30 @@ export default function ImportWizard() {
                     value={effectiveAdapter}
                     onChange={(e) => setAdapterOverride(e.target.value)}
                   >
-                    {(adapters.data ?? []).map((a) => (
+                    {(mode === 'positions' ? positionsAdapters.data ?? [] : adapters.data ?? []).map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}
                       </option>
                     ))}
                   </select>
-                  <button
+                  {mode === 'transactions' && <button
                     type="button"
                     className="mt-1 text-xs text-emerald-700 hover:underline dark:text-emerald-400"
                     onClick={() => setView('adapters')}
                   >
                     Format doesn't match? Edit adapters…
-                  </button>
+                  </button>}
                 </Field>
+                {mode === 'positions' && (
+                  <Field label="Statement date">
+                    <input
+                      type="date"
+                      className={inputClass}
+                      value={effectiveDate}
+                      onChange={(event) => setEffectiveDate(event.target.value)}
+                    />
+                  </Field>
+                )}
                 <div
                   data-testid="import-dropzone"
                   onDragOver={(e) => {
@@ -156,8 +239,14 @@ export default function ImportWizard() {
                     </p>
                   )}
                 </div>
-                <Button onClick={() => doPreview.mutate()} disabled={!ready || doPreview.isPending} testId="import-preview">
-                  {doPreview.isPending ? 'Parsing…' : 'Preview'}
+                <Button
+                  onClick={() =>
+                    mode === 'positions' ? doPositionsPreview.mutate() : doPreview.mutate()
+                  }
+                  disabled={!ready || doPreview.isPending || doPositionsPreview.isPending}
+                  testId="import-preview"
+                >
+                  {doPreview.isPending || doPositionsPreview.isPending ? 'Parsing…' : 'Preview'}
                 </Button>
               </div>
             </Card>
@@ -191,6 +280,36 @@ export default function ImportWizard() {
                 </ul>
               </Card>
             )}
+            {accountId != null && mode === 'positions' && (snapshots.data?.length ?? 0) > 0 && (
+              <Card title="Saved snapshots">
+                <ul className="space-y-1" data-testid="holding-snapshots">
+                  {snapshots.data!.map((snapshot) => (
+                    <li
+                      key={snapshot.id}
+                      className="flex items-center justify-between gap-2 border-t border-slate-100 py-1.5 text-sm first:border-t-0 dark:border-slate-800"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium">{snapshot.effectiveDate}</div>
+                        <div className="truncate text-xs text-slate-400" title={snapshot.filename}>
+                          {snapshot.filename || '(unnamed)'} · {snapshot.holdingCount} holdings ·{' '}
+                          {snapshot.completeness === 'complete' ? 'complete value' : 'securities only'}
+                        </div>
+                      </div>
+                      <button
+                        className="shrink-0 text-xs text-rose-600 hover:underline"
+                        disabled={undoSnapshot.isPending}
+                        onClick={() =>
+                          confirm(`Delete the ${snapshot.effectiveDate} positions snapshot?`) &&
+                          undoSnapshot.mutate(snapshot.id)
+                        }
+                      >
+                        Undo
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            )}
           </div>
 
           <Card title="2. Preview & confirm" className="lg:col-span-2">
@@ -207,8 +326,20 @@ export default function ImportWizard() {
                 {(doPreview.error as Error).message}
               </div>
             )}
-            {!preview && !committed && <Empty title="Nothing to preview" hint="Pick a file and click Preview." />}
-            {preview && (
+            {doPositionsPreview.isError && (
+              <div className="mb-4 rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                {(doPositionsPreview.error as Error).message}
+              </div>
+            )}
+            {(doCommit.isError || doPositionsCommit.isError) && (
+              <div className="mb-4 rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                {((doCommit.error ?? doPositionsCommit.error) as Error).message}
+              </div>
+            )}
+            {!preview && !positionsPreview && !committed && (
+              <Empty title="Nothing to preview" hint="Pick a file and click Preview." />
+            )}
+            {mode === 'transactions' && preview && (
               <div>
                 <div className="mb-3 flex gap-4 text-sm">
                   <span className="text-emerald-600">{preview.counts.new} new</span>
@@ -266,6 +397,84 @@ export default function ImportWizard() {
                     testId="import-commit"
                   >
                     {doCommit.isPending ? 'Importing…' : `Import ${preview.counts.new + preview.counts.review} transaction(s)`}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {mode === 'positions' && positionsPreview && (
+              <div>
+                <div className="mb-3 flex flex-wrap gap-4 text-sm">
+                  <span className="text-emerald-600">{positionsPreview.holdings.length} holdings</span>
+                  <span className="text-slate-500">{positionsPreview.skipped} summary/footer rows</span>
+                  <span className={positionsPreview.errors.length ? 'text-rose-600' : 'text-slate-500'}>
+                    {positionsPreview.errors.length} errors
+                  </span>
+                  <span
+                    className={positionsPreview.completeness === 'complete' ? 'text-emerald-600' : 'text-amber-600'}
+                  >
+                    {positionsPreview.completeness === 'complete' ? 'Complete account value' : 'Securities only'}
+                  </span>
+                </div>
+                {positionsPreview.completeness === 'securities_only' && (
+                  <p className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+                    No explicit cash balance or account total was found. Shiso will use these quantities for holdings,
+                    but will not treat their sum as the full account value.
+                  </p>
+                )}
+                {positionsPreview.errors.length > 0 && (
+                  <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50/60 p-2 text-xs text-rose-700">
+                    {positionsPreview.errors.map((error, index) => (
+                      <div key={index}>
+                        line {error.sourceLine}: {error.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="mb-3 flex gap-4 text-sm text-slate-500">
+                  {positionsPreview.cashValue != null && <span>Cash {formatCurrency(positionsPreview.cashValue)}</span>}
+                  {positionsPreview.accountTotal != null && (
+                    <span>Account total {formatCurrency(positionsPreview.accountTotal)}</span>
+                  )}
+                </div>
+                <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-sm">
+                    <thead className="sticky top-0 bg-slate-50 text-left text-xs uppercase text-slate-400 dark:bg-slate-800">
+                      <tr>
+                        <th className="px-3 py-2">Symbol</th>
+                        <th>Name</th>
+                        <th className="text-right">Shares</th>
+                        <th className="px-3 text-right">Market value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {positionsPreview.holdings.map((holding) => (
+                        <tr key={holding.symbol} className="border-t border-slate-100 dark:border-slate-800">
+                          <td className="px-3 py-1.5 font-medium">{holding.symbol}</td>
+                          <td className="max-w-xs truncate text-slate-500">{holding.name || '—'}</td>
+                          <td className="text-right tabular-nums">
+                            {(holding.quantity / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 6 })}
+                          </td>
+                          <td className="px-3 text-right tabular-nums">
+                            {holding.marketValue != null ? formatCurrency(holding.marketValue) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="mt-4 flex justify-end">
+                  <Button
+                    onClick={() => doPositionsCommit.mutate()}
+                    disabled={
+                      doPositionsCommit.isPending ||
+                      positionsPreview.errors.length > 0 ||
+                      positionsPreview.holdings.length === 0
+                    }
+                    testId="import-commit"
+                  >
+                    {doPositionsCommit.isPending
+                      ? 'Saving…'
+                      : `Save ${positionsPreview.holdings.length}-holding snapshot`}
                   </Button>
                 </div>
               </div>

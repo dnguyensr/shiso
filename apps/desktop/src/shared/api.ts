@@ -9,6 +9,8 @@ import type {
   CostBasisMethod,
   RealizedGain,
   InvestmentIncome,
+  ParsedHolding,
+  RowError,
 } from '@shiso/core';
 
 export type { RecurringSeries, BillCadence, AlertKind, AlertSeverity, CostBasisMethod } from '@shiso/core';
@@ -71,6 +73,55 @@ export interface AdapterDTO {
   name: string;
   builtin: boolean;
   config: unknown;
+}
+
+export interface PositionsImportRequest {
+  accountId: number;
+  adapterId: string;
+  csvText: string;
+  filename: string;
+  /** Statement date in ISO YYYY-MM-DD form. */
+  effectiveDate: string;
+}
+
+export interface PositionsImportPreview {
+  holdings: ParsedHolding[];
+  errors: RowError[];
+  skipped: number;
+  cashValue: number | null;
+  accountTotal: number | null;
+  completeness: 'complete' | 'securities_only';
+}
+
+export interface PositionsImportResult {
+  snapshotId: number;
+  inserted: number;
+}
+
+export interface HoldingSnapshotDTO {
+  id: number;
+  accountId: number;
+  accountName: string;
+  adapterId: string;
+  filename: string;
+  effectiveDate: string;
+  importedAt: string;
+  cashValue: number | null;
+  accountTotal: number | null;
+  completeness: 'complete' | 'securities_only';
+  holdingCount: number;
+}
+
+export interface SnapshotHoldingDTO {
+  id: number;
+  snapshotId: number;
+  securityId: number;
+  symbol: string;
+  name: string;
+  quantity: number;
+  price: number | null;
+  marketValue: number | null;
+  costBasisTotal: number | null;
 }
 
 export interface TagDTO {
@@ -419,6 +470,10 @@ export interface HoldingDTO {
   unrealized: number | null;
   /** True when the price provider could not resolve this symbol. */
   unresolved: boolean;
+  /** Which source supplied the quantity/value shown for this holding. */
+  valuationSource: 'live' | 'snapshot' | 'ledger' | 'none' | 'mixed';
+  /** Effective date of the authoritative positions snapshot, when used. */
+  snapshotDate: string | null;
 }
 
 /** BYOK market-data configuration (device-local; never in an export bundle). */
@@ -446,6 +501,9 @@ export interface InvestmentReportDTO {
   income: InvestmentIncome;
   /** Notes about rows the engine could not fully account for (oversell, splits). */
   warnings: string[];
+  /** Full account value when it can be established without guessing. */
+  accountValue: number | null;
+  accountValueSource: 'snapshot_total' | 'snapshot_components' | 'ledger' | 'mixed';
 }
 
 export interface ExportBundle {
@@ -456,6 +514,8 @@ export interface ExportBundle {
   categories: unknown[];
   securities: unknown[];
   investmentTransactions: unknown[];
+  holdingSnapshots: unknown[];
+  holdingSnapshotItems: unknown[];
   importBatches: unknown[];
   transactions: unknown[];
   transactionSplits: unknown[];
@@ -495,6 +555,12 @@ export interface ShisoApi {
   undoImport(batchId: number): Promise<void>;
   /** Recent import batches for an account, most recent first. */
   listImportBatches(accountId: number): Promise<ImportBatchDTO[]>;
+  listPositionsAdapters(): Promise<AdapterDTO[]>;
+  previewPositionsImport(req: PositionsImportRequest): Promise<PositionsImportPreview>;
+  commitPositionsImport(req: PositionsImportRequest): Promise<PositionsImportResult>;
+  listHoldingSnapshots(accountId?: number): Promise<HoldingSnapshotDTO[]>;
+  listSnapshotHoldings(snapshotId: number): Promise<SnapshotHoldingDTO[]>;
+  undoHoldingSnapshot(snapshotId: number): Promise<void>;
 
   // Transactions
   listTransactions(query: TxnQuery): Promise<TxnPage>;
@@ -632,6 +698,12 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'commitImport',
   'undoImport',
   'listImportBatches',
+  'listPositionsAdapters',
+  'previewPositionsImport',
+  'commitPositionsImport',
+  'listHoldingSnapshots',
+  'listSnapshotHoldings',
+  'undoHoldingSnapshot',
   'listTransactions',
   'createTransaction',
   'updateTransaction',

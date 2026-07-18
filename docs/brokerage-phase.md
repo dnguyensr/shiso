@@ -1,6 +1,6 @@
 # Brokerage / Investments Phase — Design Notes
 
-Status: **core phase implemented (2026-07-12).** Captures scope decisions so the
+Status: **positions phase implemented (2026-07-17).** Captures scope decisions so the
 phase can be picked up cleanly. Decided with the user: value holdings **offline**
 (realized gains from transaction history + a positions snapshot for current
 value), and give investments a **dedicated view** (positions, dates, cost basis)
@@ -22,19 +22,19 @@ Done (offline core + opt-in live prices):
   in a `settings` table (migration v10; excluded from backups), `securities` mark
   cache, `refreshPrices`, market-value/unrealized in the report, Settings key entry
   + how-to instructions, Investments refresh button.
+- ✅ **Positions snapshots** — migration v11 stores dated snapshot headers and
+  security rows; Fidelity/Schwab previews capture holdings, cash, and account
+  totals; imports are atomic and independently undoable.
+- ✅ **Snapshot valuation** — latest dated quantities are authoritative, newer
+  live marks override snapshot values, securities-only exports remain visibly
+  incomplete, and complete values feed net worth/goals/alerts.
+- ✅ **Portable backup + UI** — export bundle v7 preserves snapshots (v1–6 restore
+  empty), while Import and Investments expose provenance, history, and undo.
 
-In progress: the **positions/holdings snapshot importer** (Tier-2, populates
-authoritative security names + a snapshot value). Core parser layer landed
-(2026-07-12) — a `positions` adapter kind (`positionsAdapterConfigSchema`),
-`parsePositions` (→ normalized holdings; skips cash/subtotal footer rows, surfaces
-a real ticker with a bad quantity as an error), Fidelity + Schwab built-in
-positions adapters, and shared CSV plumbing (`csvShared.ts`) factored out of
-`parseCsv`. **Remaining for this feature:** the `holdings_snapshots` table +
-migration, backend import wiring (adapter table stores the `kind`; store securities
-+ snapshot rows), net-worth/report integration (snapshot value for brokerage
-accounts), and the import-wizard UI for the second adapter kind. Built-in column
-mappings still need a pass against a real exported file (see the coverage note
-below). Vanguard / E*TRADE adapters follow as config once the shape is proven.
+Production-validation pending: built-in Fidelity and Schwab column mappings pass
+the repository fixtures and Electron E2E, but still need a final pass against
+user-supplied current exports (see the coverage note below). Vanguard / E*TRADE
+adapters follow as configuration once those shapes are proven.
 
 Deferred (follow-ups): the **daily-price trend series** (`daily_prices` +
 `getDailyHistory` + trend chart — only the latest mark is cached); **EOD
@@ -95,7 +95,7 @@ Both brokerages we support expose two exports: a **transaction history** CSV
 CSV snapshot (e.g. Fidelity's 16-column holdings file). The positions importer is
 the Tier-2 unlock.
 
-### Positions-importer brokerage coverage (planned)
+### Positions-importer brokerage coverage
 
 The positions snapshot is **not** Fidelity-exclusive — it's the same
 adapter-pattern config play as the transaction adapters, so once the `positions`

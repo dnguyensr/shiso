@@ -31,7 +31,7 @@ that help a user understand what still needs attention.
 ### Existing remediation phases
 
 - [x] Correct dated starting balances and filtered net-worth history.
-- [ ] Complete positions-snapshot persistence, import, valuation, and backup.
+- [x] Complete positions-snapshot persistence, import, valuation, and backup.
 - [ ] Reject malformed investment actions during import preview.
 - [ ] Restore green lint, smoke, build, and deterministic Electron E2E gates.
 - [ ] Add automatic rotating backups and validated, atomic restore.
@@ -139,9 +139,17 @@ Completed 2026-07-17:
 - Goals and low-balance alerts use identical dated-seed semantics.
 - Added core and backend regression coverage.
 - Repaired the known onboarding lint failures; lint is green.
+- Added versioned positions-snapshot persistence, Fidelity/Schwab preview and
+  import flows, history/undo, valuation provenance, and snapshot-backed net worth.
+- Advanced portable backups to version 7 while preserving restore support for
+  versions 1–6.
+- Added positions backend coverage and an Electron import/undo E2E scenario.
+- Made the E2E command rebuild `better-sqlite3` for Electron and always restore
+  the Node ABI afterward; all current release commands are green.
 
 ## Next execution slice
 
-Complete positions-snapshot persistence and valuation as specified by Phase 2 of
+Harden brokerage action validation as specified by Phase 3 of
 [remediation-plan.md](./remediation-plan.md), then implement immutable import
-identity before beginning new ledger features.
+identity before beginning new ledger features. Validate the built-in positions
+mappings against user-supplied real exports before calling Phase 2 production-ready.

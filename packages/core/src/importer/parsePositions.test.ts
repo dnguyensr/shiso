@@ -41,10 +41,15 @@ describe('parsePositions', () => {
       '"Account Total","","","","","","$1,293.84","$1,312.34","-$18.50","-1.41%","100%","--"',
     ].join('\n');
 
-    const { holdings, errors, skipped } = parsePositions(csv, cfg('schwab-positions'));
+    const { holdings, errors, skipped, cashValue, accountTotal } = parsePositions(
+      csv,
+      cfg('schwab-positions'),
+    );
     expect(errors).toHaveLength(0);
     expect(holdings.map((h) => h.symbol)).toEqual(['ABC', 'XYZ']);
     expect(skipped).toBe(2); // Cash & Cash Investments + Account Total
+    expect(cashValue).toBe(21_234);
+    expect(accountTotal).toBe(129_384);
     expect(holdings[0]!.marketValue).toBe(78150);
     expect(holdings[0]!.costBasisTotal).toBe(75000);
   });

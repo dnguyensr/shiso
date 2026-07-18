@@ -78,11 +78,16 @@ export interface ParsedHolding {
 
 export interface PositionsParseResult {
   holdings: ParsedHolding[];
+  /** Explicit cash balance captured from a brokerage summary row, if present. */
+  cashValue?: Minor;
+  /** Explicit total account value captured from a brokerage summary row, if present. */
+  accountTotal?: Minor;
   /** Rows that had a symbol but failed to yield a usable holding. */
   errors: RowError[];
   /**
    * Non-holding rows skipped intentionally (cash lines, subtotal/"Account Total"
-   * footers). Counted, not errored, so the UI can say "3 summary rows skipped"
+   * footers). Their values are captured above when available. Counted, not
+   * errored, so the UI can say "3 summary rows skipped"
    * without flagging them as problems.
    */
   skipped: number;

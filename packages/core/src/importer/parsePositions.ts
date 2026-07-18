@@ -45,6 +45,8 @@ export function parsePositions(csvText: string, config: PositionsAdapterConfig):
   const holdings: ParsedHolding[] = [];
   const errors: RowError[] = [];
   let skipped = 0;
+  let cashValue: number | undefined;
+  let accountTotal: number | undefined;
   const headerOffset = config.hasHeader ? 2 : 1; // header row + 1-based
 
   const cols = config.columns;
@@ -57,6 +59,19 @@ export function parsePositions(csvText: string, config: PositionsAdapterConfig):
 
     // No symbol → a cash/subtotal/footer line, not a holding. Skip, don't error.
     if (!symbol) {
+      skipped += 1;
+      return;
+    }
+
+    const summaryLabel = symbol.replace(/\s+/g, ' ').trim();
+    const summaryValue = cols.marketValue ? parseNumeric(row, config, cols.marketValue) : undefined;
+    if (/^(CASH|CASH & CASH INVESTMENTS|CASH AND CASH INVESTMENTS)$/.test(summaryLabel)) {
+      cashValue = summaryValue ?? cashValue;
+      skipped += 1;
+      return;
+    }
+    if (/^(ACCOUNT TOTAL|TOTAL ACCOUNT VALUE)$/.test(summaryLabel)) {
+      accountTotal = summaryValue ?? accountTotal;
       skipped += 1;
       return;
     }
@@ -84,5 +99,5 @@ export function parsePositions(csvText: string, config: PositionsAdapterConfig):
     holdings.push({ symbol, name, quantity, price, marketValue, costBasisTotal, sourceLine });
   });
 
-  return { holdings, errors, skipped };
+  return { holdings, errors, skipped, cashValue, accountTotal };
 }

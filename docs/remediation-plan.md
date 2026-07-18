@@ -71,6 +71,12 @@ with an overlapping filtered chart yields identical balances for shared months.
 
 ## Phase 2 — Positions-snapshot completion
 
+Status: **implemented 2026-07-17; real-export mapping validation remains.** The
+schema/API/UI, valuation rules, backup v7 compatibility, backend coverage, and
+Electron import/undo E2E are complete. Fidelity and Schwab mappings still need a
+final pass against user-supplied production exports before the completion gate is
+fully closed.
+
 ### Persistence and migration
 
 Add a migration with two related tables:
@@ -202,9 +208,10 @@ gain calculations because a required field parsed as undefined.
 
 ## Phase 4 — Release and operational readiness
 
-Status: **in progress.** The onboarding lint failures are repaired; deterministic
-Electron E2E, backup/restore safety, shell hardening, lazy loading, and the full
-release gate remain pending.
+Status: **in progress.** Onboarding lint and deterministic Electron E2E are
+repaired; the E2E command now switches native ABIs safely and all current release
+commands pass. Automatic backup/restore safety, shell hardening, and lazy loading
+remain pending.
 
 ### Green release pipeline
 

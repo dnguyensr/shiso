@@ -38,6 +38,10 @@ export default function Investments() {
     queryKey: ['investmentReport', accountId],
     queryFn: () => api.getInvestmentReport(accountId === 'all' ? undefined : accountId),
   });
+  const snapshots = useQuery({
+    queryKey: ['holdingSnapshots', accountId],
+    queryFn: () => api.listHoldingSnapshots(accountId === 'all' ? undefined : accountId),
+  });
 
   const setMethod = useMutation({
     mutationFn: (method: CostBasisMethod) => api.updateAccount(accountId as number, { costBasisMethod: method }),
@@ -60,6 +64,14 @@ export default function Investments() {
       qc.invalidateQueries({ queryKey: ['investmentReport'] });
     },
     onError: (e) => setRefreshMsg({ tone: 'error', text: (e as Error).message }),
+  });
+  const undoSnapshot = useMutation({
+    mutationFn: (snapshotId: number) => api.undoHoldingSnapshot(snapshotId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['holdingSnapshots'] });
+      qc.invalidateQueries({ queryKey: ['investmentReport'] });
+      qc.invalidateQueries({ queryKey: ['netWorth'] });
+    },
   });
 
   const data = report.data;
@@ -84,7 +96,7 @@ export default function Investments() {
     <div className="p-6">
       <PageHeader
         title="Investments"
-        subtitle="Holdings, realized gains and income — computed offline from your imported brokerage history"
+        subtitle="Snapshot-backed holdings plus realized gains and income from your private, offline ledger"
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -159,7 +171,7 @@ export default function Investments() {
           <div className="space-y-4">
             {data && data.warnings.length > 0 && (
               <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-700/50 dark:bg-amber-900/20 dark:text-amber-300">
-                <p className="mb-1 font-medium">Some rows need your attention</p>
+                <p className="mb-1 font-medium">Valuation notes</p>
                 <ul className="list-inside list-disc space-y-0.5">
                   {data.warnings.map((w, i) => (
                     <li key={i}>{w}</li>
@@ -169,7 +181,22 @@ export default function Investments() {
             )}
 
             {/* Income summary */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <Card>
+                <p className="text-xs uppercase text-slate-400">Account value</p>
+                <p className="mt-1 text-xl font-semibold">
+                  {data?.accountValue != null ? formatCurrency(data.accountValue) : 'Unknown'}
+                </p>
+                <p className="mt-1 text-xs text-slate-400">
+                  {data?.accountValueSource === 'snapshot_total'
+                    ? 'Brokerage total'
+                    : data?.accountValueSource === 'snapshot_components'
+                      ? 'Positions + captured cash'
+                      : data?.accountValueSource === 'ledger'
+                        ? 'Transaction-ledger fallback'
+                        : 'Mixed sources'}
+                </p>
+              </Card>
               <Card>
                 <p className="text-xs uppercase text-slate-400">Dividends</p>
                 <p className="mt-1 text-xl font-semibold text-emerald-600">{formatCurrency(data?.income.dividends ?? 0)}</p>
@@ -183,6 +210,44 @@ export default function Investments() {
                 <p className="mt-1 text-xl font-semibold text-rose-600">{formatCurrency(data?.income.fees ?? 0)}</p>
               </Card>
             </div>
+
+            {(snapshots.data?.length ?? 0) > 0 && (
+              <Card>
+                <div className="mb-2 flex items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-semibold">Positions snapshots</h2>
+                  <span className="text-xs text-slate-400">Newest statement wins per account</span>
+                </div>
+                <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+                  {snapshots.data!.slice(0, 8).map((snapshot) => (
+                    <li key={snapshot.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                      <div>
+                        <span className="font-medium">{snapshot.accountName}</span>
+                        <span className="text-slate-500"> · {snapshot.effectiveDate} · {snapshot.holdingCount} holdings</span>
+                        <span
+                          className={`ml-2 rounded-full px-2 py-0.5 text-xs ${
+                            snapshot.completeness === 'complete'
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                              : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+                          }`}
+                        >
+                          {snapshot.completeness === 'complete' ? 'Complete' : 'Securities only'}
+                        </span>
+                      </div>
+                      <button
+                        className="text-xs text-rose-600 hover:underline"
+                        disabled={undoSnapshot.isPending}
+                        onClick={() =>
+                          confirm(`Delete the ${snapshot.effectiveDate} snapshot for ${snapshot.accountName}?`) &&
+                          undoSnapshot.mutate(snapshot.id)
+                        }
+                      >
+                        Undo
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            )}
 
             {/* Holdings */}
             <Card>
@@ -229,6 +294,10 @@ export default function Investments() {
                                 ⚠
                               </span>
                             )}
+                            <div className="text-[10px] font-normal uppercase tracking-wide text-slate-400">
+                              {h.valuationSource}
+                              {h.snapshotDate ? ` · ${h.snapshotDate}` : ''}
+                            </div>
                           </td>
                           <td className="text-slate-500">{h.name || '—'}</td>
                           <td className="text-right tabular-nums">{formatShares(h.quantity)}</td>

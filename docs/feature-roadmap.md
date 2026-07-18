@@ -22,8 +22,11 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
 - **Bills** — manual bill tracking on a cadence, paid/overdue auto-detected from the ledger, add-from-recurring
 - **Alerts** — ranked feed of overdue/due bills, over/near budgets, off-track goals, low balances; nav badge + opt-in native notifications
 - **Reports** — merchant view, recurring detection, Sankey/trends/comparisons
+- **Investments** — transaction-derived realized gains/income plus dated
+  Fidelity/Schwab positions snapshots, optional BYOK latest marks, valuation
+  provenance, history, and undo
 - **Dashboard** — spending by category (pie), cash flow (bar), net worth over time (area), budget progress
-- **Data** — full export/import bundle
+- **Data** — full versioned export/import bundle (v7, including positions snapshots)
 
 ---
 
@@ -53,7 +56,9 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
 - **Merchant / payee view** — normalize merchants and report spend by merchant (Shiso only has free-text description + `normalizedDescription`).
 - **Sankey / income breakdown** — Monarch's signature cash-flow Sankey.
 - **Trends & comparisons** — spending over time, month-over-month / year-over-year, income trends, per-category time series.
-- **Investments** — holdings, allocation, performance (see [brokerage-phase.md](./brokerage-phase.md)).
+- ✅ **Investment holdings and gains** — snapshot-backed quantities/value,
+  cost basis, realized gains, and income are done. Allocation and historical
+  performance remain follow-ups (see [brokerage-phase.md](./brokerage-phase.md)).
 
 ### Other
 - **Multi-currency conversion** — a `currency` field exists per account but amounts aren't converted/consolidated into a base currency.
@@ -160,7 +165,8 @@ or deferred.
 
 - **Multi-currency conversion** — needs FX rates; only meaningful with an online
   rate fetch. Store currency now, convert later behind an opt-in fetch.
-- **Live investment prices / unrealized trend** — deferred per [brokerage-phase.md](./brokerage-phase.md).
+- **Daily investment-price history / unrealized trend** — latest BYOK marks are
+  implemented; historical series remain deferred per [brokerage-phase.md](./brokerage-phase.md).
 - **Credit-score monitoring, collaboration/households** — inherently cloud/external; out of scope for a local-only app.
 
 ---

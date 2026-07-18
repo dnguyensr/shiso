@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNull, like, lt, lte, ne, sql } from 'drizzle-orm';
 import {
   parseCsv,
+  parsePositions,
+  BUILTIN_POSITIONS_ADAPTERS,
   parseAdapterConfig,
   classifyTransactions,
   createDedupContext,
@@ -45,6 +47,8 @@ import {
   budgets,
   categories,
   goals,
+  holdingSnapshotItems,
+  holdingSnapshots,
   importBatches,
   investmentTransactions,
   rules,
@@ -77,6 +81,7 @@ import type {
   CreateTxnInput,
   ExportBundle,
   GoalDTO,
+  HoldingSnapshotDTO,
   ImportBatchDTO,
   ImportPreview,
   ImportRequest,
@@ -86,9 +91,13 @@ import type {
   NamedCategoryTotal,
   PriceConfigDTO,
   PriceRefreshResult,
+  PositionsImportPreview,
+  PositionsImportRequest,
+  PositionsImportResult,
   ReviewItemDTO,
   RuleDTO,
   ShisoApi,
+  SnapshotHoldingDTO,
   SplitDTO,
   SplitInput,
   TagDTO,
@@ -450,8 +459,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   /** Upsert a security by symbol, returning its id. Assumes an open transaction. */
   const getOrCreateSecurity = (symbol: string, name: string): number => {
     const sym = symbol.toUpperCase();
-    const existing = db.select({ id: securities.id }).from(securities).where(eq(securities.symbol, sym)).get();
-    if (existing) return existing.id;
+    const existing = db.select({ id: securities.id, name: securities.name }).from(securities).where(eq(securities.symbol, sym)).get();
+    if (existing) {
+      if (name.trim() && name.trim() !== existing.name)
+        db.update(securities).set({ name: name.trim() }).where(eq(securities.id, existing.id)).run();
+      return existing.id;
+    }
     const [row] = db.insert(securities).values({ symbol: sym, name }).returning({ id: securities.id }).all();
     return row!.id;
   };
@@ -550,6 +563,121 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .where(eq(importBatches.accountId, accountId))
       .orderBy(desc(importBatches.id))
       .all() as ImportBatchDTO[];
+
+  const listPositionsAdapters = async (): Promise<AdapterDTO[]> =>
+    BUILTIN_POSITIONS_ADAPTERS.map((adapter) => ({ ...adapter }));
+
+  const resolvePositionsImport = (req: PositionsImportRequest): PositionsImportPreview => {
+    const adapter = BUILTIN_POSITIONS_ADAPTERS.find((candidate) => candidate.id === req.adapterId);
+    if (!adapter) throw new Error(`Unknown positions adapter: ${req.adapterId}`);
+    const parsedDate = new Date(`${req.effectiveDate}T00:00:00Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(req.effectiveDate) ||
+      Number.isNaN(parsedDate.getTime()) ||
+      parsedDate.toISOString().slice(0, 10) !== req.effectiveDate
+    )
+      throw new Error('A valid statement date is required');
+    const parsed = parsePositions(req.csvText, adapter.config);
+    return {
+      ...parsed,
+      cashValue: parsed.cashValue ?? null,
+      accountTotal: parsed.accountTotal ?? null,
+      completeness:
+        parsed.accountTotal != null || parsed.cashValue != null ? 'complete' : 'securities_only',
+    };
+  };
+
+  const previewPositionsImport = async (req: PositionsImportRequest): Promise<PositionsImportPreview> =>
+    resolvePositionsImport(req);
+
+  const commitPositionsImport = async (
+    req: PositionsImportRequest,
+  ): Promise<PositionsImportResult> => {
+    const account = db.select().from(accounts).where(eq(accounts.id, req.accountId)).get();
+    if (!account) throw new Error(`Unknown account: ${req.accountId}`);
+    if (account.type !== 'investment') throw new Error('Positions snapshots can only be imported to investment accounts');
+    const preview = resolvePositionsImport(req);
+    if (preview.errors.length) throw new Error(`Fix ${preview.errors.length} positions import error(s) before saving`);
+    if (!preview.holdings.length) throw new Error('No security positions were found in this file');
+    const symbols = new Set<string>();
+    for (const holding of preview.holdings) {
+      if (symbols.has(holding.symbol)) throw new Error(`Duplicate position for ${holding.symbol}`);
+      symbols.add(holding.symbol);
+    }
+
+    const snapshotId = db.transaction(() => {
+      const [snapshot] = db
+        .insert(holdingSnapshots)
+        .values({
+          accountId: req.accountId,
+          adapterId: req.adapterId,
+          filename: req.filename.trim(),
+          effectiveDate: req.effectiveDate,
+          cashValue: preview.cashValue,
+          accountTotal: preview.accountTotal,
+          completeness: preview.completeness,
+        })
+        .returning({ id: holdingSnapshots.id })
+        .all();
+      for (const holding of preview.holdings) {
+        const securityId = getOrCreateSecurity(holding.symbol, holding.name ?? '');
+        db.insert(holdingSnapshotItems)
+          .values({
+            snapshotId: snapshot!.id,
+            securityId,
+            quantity: holding.quantity,
+            price: holding.price ?? null,
+            marketValue: holding.marketValue ?? null,
+            costBasisTotal: holding.costBasisTotal ?? null,
+          })
+          .run();
+      }
+      return snapshot!.id;
+    });
+    return { snapshotId, inserted: preview.holdings.length };
+  };
+
+  const listHoldingSnapshots = async (accountId?: number): Promise<HoldingSnapshotDTO[]> => {
+    const base = db
+      .select({ snapshot: holdingSnapshots, accountName: accounts.name })
+      .from(holdingSnapshots)
+      .innerJoin(accounts, eq(holdingSnapshots.accountId, accounts.id));
+    const rows = (accountId != null ? base.where(eq(holdingSnapshots.accountId, accountId)) : base)
+      .orderBy(desc(holdingSnapshots.effectiveDate), desc(holdingSnapshots.id))
+      .all();
+    return rows.map(({ snapshot, accountName }) => ({
+      ...snapshot,
+      accountName,
+      holdingCount: db
+        .select({ count: sql<number>`count(*)` })
+        .from(holdingSnapshotItems)
+        .where(eq(holdingSnapshotItems.snapshotId, snapshot.id))
+        .get()!.count,
+    }));
+  };
+
+  const listSnapshotHoldings = async (snapshotId: number): Promise<SnapshotHoldingDTO[]> =>
+    db
+      .select({
+        id: holdingSnapshotItems.id,
+        snapshotId: holdingSnapshotItems.snapshotId,
+        securityId: holdingSnapshotItems.securityId,
+        symbol: securities.symbol,
+        name: securities.name,
+        quantity: holdingSnapshotItems.quantity,
+        price: holdingSnapshotItems.price,
+        marketValue: holdingSnapshotItems.marketValue,
+        costBasisTotal: holdingSnapshotItems.costBasisTotal,
+      })
+      .from(holdingSnapshotItems)
+      .innerJoin(securities, eq(holdingSnapshotItems.securityId, securities.id))
+      .where(eq(holdingSnapshotItems.snapshotId, snapshotId))
+      .orderBy(asc(securities.symbol))
+      .all();
+
+  const undoHoldingSnapshot = async (snapshotId: number): Promise<void> => {
+    db.delete(holdingSnapshots).where(eq(holdingSnapshots.id, snapshotId)).run();
+  };
 
   // ---- transactions --------------------------------------------------------
 
@@ -1144,6 +1272,45 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const todayISO = () => new Date().toISOString().slice(0, 10);
 
+  /** Full investment-account value from the latest complete snapshot on/before a date. */
+  const snapshotAccountValue = (accountId: number, asOf: string): number | null => {
+    const snapshot = db
+      .select()
+      .from(holdingSnapshots)
+      .where(and(eq(holdingSnapshots.accountId, accountId), lte(holdingSnapshots.effectiveDate, asOf)))
+      .orderBy(desc(holdingSnapshots.effectiveDate), desc(holdingSnapshots.id))
+      .get();
+    if (!snapshot) return null;
+    if (snapshot.accountTotal != null) return snapshot.accountTotal;
+    if (snapshot.completeness !== 'complete') return null;
+    const items = db
+      .select({
+        quantity: holdingSnapshotItems.quantity,
+        marketValue: holdingSnapshotItems.marketValue,
+        lastPrice: securities.lastPrice,
+        lastPriceAt: securities.lastPriceAt,
+      })
+      .from(holdingSnapshotItems)
+      .innerJoin(securities, eq(holdingSnapshotItems.securityId, securities.id))
+      .where(eq(holdingSnapshotItems.snapshotId, snapshot.id))
+      .all();
+    let value = snapshot.cashValue ?? 0;
+    for (const item of items) {
+      const liveDate = item.lastPriceAt?.slice(0, 10);
+      const liveIsApplicable =
+        item.lastPrice != null &&
+        liveDate != null &&
+        liveDate > snapshot.effectiveDate &&
+        liveDate <= asOf;
+      const marketValue = liveIsApplicable
+        ? Math.round((item.lastPrice! * item.quantity) / QUANTITY_SCALE)
+        : item.marketValue;
+      if (marketValue == null) return null;
+      value += marketValue;
+    }
+    return value;
+  };
+
   /** Combined balance of `accountIds` as of `asOf`. A dated starting balance is
    * the closing balance on that date, so earlier/same-day rows are already in the
    * seed and an account is unknown before its seed date. */
@@ -1152,6 +1319,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const accountRows = db
       .select({
         id: accounts.id,
+        type: accounts.type,
         startingBalance: accounts.startingBalance,
         startingBalanceDate: accounts.startingBalanceDate,
       })
@@ -1178,11 +1346,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     let total = 0;
     for (const account of accountRows) {
       if (account.startingBalanceDate && asOf < account.startingBalanceDate) continue;
-      total += account.startingBalance;
+      let balance = account.startingBalance;
       for (const txn of txnsByAccount.get(account.id) ?? []) {
         if (account.startingBalanceDate && txn.postedDate <= account.startingBalanceDate) continue;
-        total += txn.amount;
+        balance += txn.amount;
       }
+      const snapshotValue = account.type === 'investment' ? snapshotAccountValue(account.id, asOf) : null;
+      total += snapshotValue ?? balance;
     }
     return total;
   };
@@ -1460,9 +1630,46 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         startingBalance: a.startingBalance,
         startingBalanceDate: a.startingBalanceDate,
       }));
-    return netWorthOverTime(toAnalyticsTxns(rows), seeds, {
+    const analytics = toAnalyticsTxns(rows);
+    const selectedInvestmentIds = accts
+      .filter(
+        (account) =>
+          account.type === 'investment' &&
+          (!filter.accountIds?.length || filter.accountIds.includes(account.id)),
+      )
+      .map((account) => account.id);
+    if (selectedInvestmentIds.length) {
+      const snapshotDates = db
+        .select({ accountId: holdingSnapshots.accountId, effectiveDate: holdingSnapshots.effectiveDate })
+        .from(holdingSnapshots)
+        .where(inArray(holdingSnapshots.accountId, selectedInvestmentIds))
+        .all();
+      for (const snapshot of snapshotDates) {
+        if (filter.to && snapshot.effectiveDate > filter.to) continue;
+        analytics.push({
+          accountId: snapshot.accountId,
+          postedDate: snapshot.effectiveDate,
+          amount: 0,
+          categoryId: null,
+          isTransfer: false,
+          kind: null,
+        });
+      }
+    }
+    const points = netWorthOverTime(analytics, seeds, {
       range: { from: filter.from, to: filter.to },
     });
+    for (const point of points) {
+      const monthEnd = filter.to?.startsWith(`${point.month}-`) ? filter.to : `${point.month}-31`;
+      for (const accountId of selectedInvestmentIds) {
+        const snapshotValue = snapshotAccountValue(accountId, monthEnd);
+        if (snapshotValue == null) continue;
+        const previous = point.perAccount[accountId] ?? 0;
+        point.perAccount[accountId] = snapshotValue;
+        point.total += snapshotValue - previous;
+      }
+    }
+    return points;
   };
 
   const listRecurring = async (): Promise<RecurringSeries[]> => {
@@ -1496,6 +1703,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         : 'fifo');
     const base = db
       .select({
+        accountId: transactions.accountId,
         date: transactions.postedDate,
         amount: transactions.amount,
         action: investmentTransactions.action,
@@ -1515,7 +1723,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       amount: r.amount,
     }));
 
-    const { realized, holdings, warnings } = computeCostBasis(txns, resolvedMethod);
+    const { realized, warnings: costBasisWarnings } = computeCostBasis(txns, resolvedMethod);
     const income = investmentIncome(txns);
 
     const secRows = db
@@ -1529,28 +1737,191 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .from(securities)
       .all();
     const secBySymbol = new Map(secRows.map((s) => [s.symbol, s]));
-    const holdingDtos = holdings
-      .map((h) => {
-        const sec = secBySymbol.get(h.symbol);
-        const lastPrice = sec?.lastPrice ?? null;
-        const marketValue = lastPrice != null ? Math.round((lastPrice * h.quantity) / QUANTITY_SCALE) : null;
+
+    const selectedAccounts = db
+      .select({ id: accounts.id, name: accounts.name })
+      .from(accounts)
+      .where(
+        accountId != null
+          ? and(eq(accounts.id, accountId), eq(accounts.type, 'investment'))
+          : eq(accounts.type, 'investment'),
+      )
+      .all();
+    const ledgerByAccount = new Map<number, Map<string, { symbol: string; quantity: number; basis: number }>>();
+    for (const account of selectedAccounts) {
+      const accountTxns: InvestmentTxn[] = rows
+        .filter((row) => row.accountId === account.id)
+        .map((row) => ({
+          date: row.date,
+          action: row.action as NormalizedAction,
+          symbol: row.symbol ?? '',
+          quantity: row.quantity,
+          amount: row.amount,
+        }));
+      const accountHoldings = computeCostBasis(accountTxns, resolvedMethod).holdings;
+      ledgerByAccount.set(account.id, new Map(accountHoldings.map((holding) => [holding.symbol, holding])));
+    }
+
+    const latestSnapshotByAccount = new Map<number, typeof holdingSnapshots.$inferSelect>();
+    if (selectedAccounts.length) {
+      const snapshotRows = db
+        .select()
+        .from(holdingSnapshots)
+        .where(inArray(holdingSnapshots.accountId, selectedAccounts.map((account) => account.id)))
+        .orderBy(desc(holdingSnapshots.effectiveDate), desc(holdingSnapshots.id))
+        .all();
+      for (const snapshot of snapshotRows)
+        if (!latestSnapshotByAccount.has(snapshot.accountId)) latestSnapshotByAccount.set(snapshot.accountId, snapshot);
+    }
+    const snapshotIds = [...latestSnapshotByAccount.values()].map((snapshot) => snapshot.id);
+    const snapshotItems = snapshotIds.length
+      ? db
+          .select({ item: holdingSnapshotItems, symbol: securities.symbol, name: securities.name })
+          .from(holdingSnapshotItems)
+          .innerJoin(securities, eq(holdingSnapshotItems.securityId, securities.id))
+          .where(inArray(holdingSnapshotItems.snapshotId, snapshotIds))
+          .all()
+      : [];
+
+    type AggregateHolding = {
+      symbol: string;
+      name: string;
+      quantity: number;
+      basis: number;
+      marketValue: number;
+      marketKnown: boolean;
+      sources: Set<'live' | 'snapshot' | 'ledger' | 'none'>;
+      snapshotDates: Set<string>;
+    };
+    const aggregate = new Map<string, AggregateHolding>();
+    const addHolding = (
+      symbol: string,
+      name: string,
+      quantity: number,
+      basis: number,
+      marketValue: number | null,
+      source: 'live' | 'snapshot' | 'ledger' | 'none',
+      snapshotDate?: string,
+    ) => {
+      const current = aggregate.get(symbol) ?? {
+        symbol,
+        name,
+        quantity: 0,
+        basis: 0,
+        marketValue: 0,
+        marketKnown: true,
+        sources: new Set<'live' | 'snapshot' | 'ledger' | 'none'>(),
+        snapshotDates: new Set<string>(),
+      };
+      current.quantity += quantity;
+      current.basis += basis;
+      if (marketValue == null) current.marketKnown = false;
+      else current.marketValue += marketValue;
+      current.sources.add(source);
+      if (snapshotDate) current.snapshotDates.add(snapshotDate);
+      aggregate.set(symbol, current);
+    };
+
+    const warnings = [...costBasisWarnings];
+    const accountValues: Array<{ value: number | null; source: InvestmentReportDTO['accountValueSource'] }> = [];
+    for (const account of selectedAccounts) {
+      const snapshot = latestSnapshotByAccount.get(account.id);
+      const ledgerHoldings = ledgerByAccount.get(account.id) ?? new Map();
+      if (!snapshot) {
+        warnings.push(`${account.name}: no positions snapshot; showing transaction-ledger quantities.`);
+        for (const holding of ledgerHoldings.values()) {
+          const sec = secBySymbol.get(holding.symbol);
+          const marketValue =
+            sec?.lastPrice != null ? Math.round((sec.lastPrice * holding.quantity) / QUANTITY_SCALE) : null;
+          addHolding(
+            holding.symbol,
+            sec?.name ?? '',
+            holding.quantity,
+            holding.basis,
+            marketValue,
+            marketValue != null ? 'live' : 'ledger',
+          );
+        }
+        accountValues.push({ value: combinedBalance([account.id], todayISO()), source: 'ledger' });
+        continue;
+      }
+
+      const items = snapshotItems.filter(({ item }) => item.snapshotId === snapshot.id);
+      let componentValue = snapshot.cashValue ?? 0;
+      let componentsKnown = true;
+      for (const { item, symbol, name } of items) {
+        const sec = secBySymbol.get(symbol);
+        const liveIsNewer =
+          sec?.lastPrice != null &&
+          sec.lastPriceAt != null &&
+          sec.lastPriceAt.slice(0, 10) > snapshot.effectiveDate;
+        const marketValue = liveIsNewer
+          ? Math.round((sec!.lastPrice! * item.quantity) / QUANTITY_SCALE)
+          : item.marketValue;
+        const basis = item.costBasisTotal ?? ledgerHoldings.get(symbol)?.basis ?? 0;
+        addHolding(
+          symbol,
+          name,
+          item.quantity,
+          basis,
+          marketValue,
+          liveIsNewer ? 'live' : marketValue != null ? 'snapshot' : 'none',
+          snapshot.effectiveDate,
+        );
+        if (marketValue == null) componentsKnown = false;
+        else componentValue += marketValue;
+      }
+      if (snapshot.accountTotal != null) {
+        accountValues.push({ value: snapshot.accountTotal, source: 'snapshot_total' });
+      } else if (snapshot.completeness === 'complete' && componentsKnown) {
+        accountValues.push({ value: componentValue, source: 'snapshot_components' });
+      } else {
+        accountValues.push({ value: null, source: 'snapshot_components' });
+        warnings.push(
+          `${account.name}: the ${snapshot.effectiveDate} snapshot contains securities only, so it is not treated as the full account value.`,
+        );
+      }
+    }
+
+    const holdingDtos = [...aggregate.values()]
+      .map((holding) => {
+        const sec = secBySymbol.get(holding.symbol);
+        const marketValue = holding.marketKnown ? holding.marketValue : null;
+        const sources = [...holding.sources];
+        const snapshotDates = [...holding.snapshotDates];
         return {
-          symbol: h.symbol,
-          name: sec?.name ?? '',
-          quantity: h.quantity,
-          basis: h.basis,
-          lastPrice,
+          symbol: holding.symbol,
+          name: holding.name || sec?.name || '',
+          quantity: holding.quantity,
+          basis: holding.basis,
+          lastPrice: sec?.lastPrice ?? null,
           lastPriceAt: sec?.lastPriceAt ?? null,
           marketValue,
-          unrealized: marketValue != null ? marketValue - h.basis : null,
+          unrealized: marketValue != null ? marketValue - holding.basis : null,
           unresolved: sec?.unresolved ?? false,
+          valuationSource: sources.length === 1 ? sources[0]! : ('mixed' as const),
+          snapshotDate: snapshotDates.length === 1 ? snapshotDates[0]! : null,
         };
       })
       .sort((a, b) => a.symbol.localeCompare(b.symbol));
     // Newest sale first; break ties by symbol for a stable order.
     realized.sort((a, b) => (a.soldDate === b.soldDate ? a.symbol.localeCompare(b.symbol) : a.soldDate < b.soldDate ? 1 : -1));
 
-    return { method: resolvedMethod, holdings: holdingDtos, realized, income, warnings };
+    const knownAccountValue = accountValues.every((entry) => entry.value != null);
+    const accountValue = knownAccountValue
+      ? accountValues.reduce((total, entry) => total + entry.value!, 0)
+      : null;
+    const sources = new Set(accountValues.map((entry) => entry.source));
+    const accountValueSource = sources.size === 1 ? accountValues[0]?.source ?? 'ledger' : 'mixed';
+    return {
+      method: resolvedMethod,
+      holdings: holdingDtos,
+      realized,
+      income,
+      warnings,
+      accountValue,
+      accountValueSource,
+    };
   };
 
   // ---- BYOK live prices ----------------------------------------------------
@@ -1595,7 +1966,17 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .innerJoin(investmentTransactions, eq(investmentTransactions.securityId, securities.id))
       .innerJoin(transactions, eq(investmentTransactions.transactionId, transactions.id));
     const symRows = (accountId != null ? symBase.where(eq(transactions.accountId, accountId)) : symBase).all();
-    const symbols = symRows.map((r) => r.symbol);
+    const snapshotSymBase = db
+      .selectDistinct({ symbol: securities.symbol })
+      .from(securities)
+      .innerJoin(holdingSnapshotItems, eq(holdingSnapshotItems.securityId, securities.id))
+      .innerJoin(holdingSnapshots, eq(holdingSnapshotItems.snapshotId, holdingSnapshots.id));
+    const snapshotSymRows = (
+      accountId != null
+        ? snapshotSymBase.where(eq(holdingSnapshots.accountId, accountId))
+        : snapshotSymBase
+    ).all();
+    const symbols = [...new Set([...symRows, ...snapshotSymRows].map((row) => row.symbol))];
     if (symbols.length === 0) return { updated: 0, unresolved: [], asOf: null };
 
     const provider = deps.priceProviderFactory(config.provider, config.apiKey);
@@ -1672,12 +2053,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 6;
+  const EXPORT_VERSION = 7;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
-  // `securities`/`investmentTransactions` (each defaults to empty).
-  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6]);
+  // `securities`/`investmentTransactions` (each defaults to empty); v6 predates
+  // positions snapshots.
+  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7]);
 
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
@@ -1687,6 +2069,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     categories: db.select().from(categories).all(),
     securities: db.select().from(securities).all(),
     investmentTransactions: db.select().from(investmentTransactions).all(),
+    holdingSnapshots: db.select().from(holdingSnapshots).all(),
+    holdingSnapshotItems: db.select().from(holdingSnapshotItems).all(),
     importBatches: db.select().from(importBatches).all(),
     transactions: db.select().from(transactions).all(),
     transactionSplits: db.select().from(transactionSplits).all(),
@@ -1716,6 +2100,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       db.delete(budgets).run();
       db.delete(rules).run();
       db.delete(attachments).run();
+      db.delete(holdingSnapshotItems).run();
+      db.delete(holdingSnapshots).run();
       db.delete(investmentTransactions).run();
       db.delete(securities).run();
       db.delete(transactionSplits).run();
@@ -1733,9 +2119,15 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       for (const r of rows<typeof transactions.$inferInsert>(bundle.transactions)) db.insert(transactions).values(r).run();
       // Securities are standalone reference data; absent in pre-v6 bundles (default to []).
       for (const r of rows<typeof securities.$inferInsert>(bundle.securities)) db.insert(securities).values(r).run();
+      // Snapshot headers reference accounts; absent in pre-v7 bundles.
+      for (const r of rows<typeof holdingSnapshots.$inferInsert>(bundle.holdingSnapshots))
+        db.insert(holdingSnapshots).values(r).run();
       // Investment legs reference transactions + securities; absent in pre-v6 bundles.
       for (const r of rows<typeof investmentTransactions.$inferInsert>(bundle.investmentTransactions))
         db.insert(investmentTransactions).values(r).run();
+      // Snapshot items reference both snapshot headers and securities; absent in pre-v7 bundles.
+      for (const r of rows<typeof holdingSnapshotItems.$inferInsert>(bundle.holdingSnapshotItems))
+        db.insert(holdingSnapshotItems).values(r).run();
       // Splits reference transactions; absent in v1 bundles (defaults to []).
       for (const r of rows<typeof transactionSplits.$inferInsert>(bundle.transactionSplits)) db.insert(transactionSplits).values(r).run();
       // Attachments reference transactions; absent in pre-v5 bundles (defaults to []).
@@ -1766,6 +2158,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     commitImport,
     undoImport,
     listImportBatches,
+    listPositionsAdapters,
+    previewPositionsImport,
+    commitPositionsImport,
+    listHoldingSnapshots,
+    listSnapshotHoldings,
+    undoHoldingSnapshot,
     listTransactions,
     createTransaction,
     updateTransaction,
