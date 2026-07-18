@@ -72,7 +72,7 @@ with an overlapping filtered chart yields identical balances for shared months.
 ## Phase 2 — Positions-snapshot completion
 
 Status: **implemented 2026-07-17; real-export mapping validation remains.** The
-schema/API/UI, valuation rules, backup v7 compatibility, backend coverage, and
+schema/API/UI, valuation rules, backup v8 compatibility, backend coverage, and
 Electron import/undo E2E are complete. Fidelity and Schwab mappings still need a
 final pass against user-supplied production exports before the completion gate is
 fully closed.
@@ -149,9 +149,10 @@ complete or securities-only account snapshot.
 
 ### Backup compatibility
 
-Bump the export bundle to version 7 and include snapshot headers and items. Restore
-versions 1–6 with empty snapshot collections and version 7 with preserved IDs and
-relationships. Device-local price-provider settings remain excluded.
+Version 7 introduced snapshot headers and items; version 8 adds immutable import
+identity. Restore versions 1–6 with empty snapshot collections and versions 7–8
+with preserved IDs and relationships. Device-local price-provider settings remain
+excluded.
 
 ### Acceptance tests
 
@@ -163,7 +164,8 @@ relationships. Device-local price-provider settings remain excluded.
 - Live marks override only security valuation and preserve captured cash.
 - Securities-only snapshots display an incomplete-value warning.
 - Investment net worth falls back correctly when no snapshot exists.
-- Version 7 round-trips snapshots; versions 1–6 restore with none.
+- Version 8 round-trips snapshots; versions 1–6 restore with none and version 7
+  remains accepted.
 
 ### Completion gate
 
@@ -213,10 +215,10 @@ gain calculations because a required field parsed as undefined.
 
 ## Phase 4 — Release and operational readiness
 
-Status: **in progress.** Onboarding lint and deterministic Electron E2E are
-repaired; the E2E command now switches native ABIs safely and all current release
-commands pass. Automatic backup/restore safety, shell hardening, and lazy loading
-remain pending.
+Status: **in progress.** Onboarding lint, deterministic Electron E2E, and
+automatic backup/restore safety are implemented. The E2E command switches native
+ABIs safely and all current release commands pass. Shell hardening and lazy
+loading remain pending.
 
 ### Green release pipeline
 
@@ -231,6 +233,11 @@ remain pending.
 
 ### Backup and restore safety
 
+Status: **implemented 2026-07-18.** Startup creates at most one portable backup
+per local day through a temporary-file/atomic-rename write, retains the latest
+seven successful daily files, and continues opening the healthy local dataset if
+backup creation fails. Manual exports use the same atomic writer.
+
 Create an automatic portable JSON backup after the first successful startup of a
 local calendar day. Write to a temporary file and atomically rename it only after
 serialization succeeds. Keep the latest seven successful daily backups and exclude
@@ -239,6 +246,11 @@ device-local API keys exactly as manual export does.
 Before destructive restore, validate the selected bundle's version and table row
 shapes. Restore in one database transaction, then run SQLite foreign-key and
 integrity checks. Report failure without replacing the active dataset.
+
+Restore validation now rejects unsupported versions, absent current-version table
+payloads, unknown or incorrectly typed row fields, and broken references before a
+transaction can commit. Device-local settings remain outside both manual and
+automatic portable backups.
 
 ### Electron and performance hardening
 

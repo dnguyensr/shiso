@@ -9,6 +9,8 @@ import {
   holdingSnapshots,
   investmentTransactions,
   securities,
+  transactionImportIdentities,
+  transactions,
 } from '../src/main/db/schema.js';
 import type { PriceProviderFactory } from '../src/main/prices/types.js';
 import type { ExportBundle, ShisoApi } from '../src/shared/api.js';
@@ -196,7 +198,7 @@ describe('investment import (brokerage phase step 2)', () => {
   it('round-trips securities and investment_transactions through export/import', async () => {
     await importSchwab();
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(7);
+    expect(bundle.version).toBe(8);
     expect(bundle.securities).toHaveLength(2);
     expect(bundle.investmentTransactions).toHaveLength(4);
 
@@ -416,7 +418,7 @@ describe('investment import (brokerage phase step 2)', () => {
     expect(report.accountValue).toBe(129_384);
   });
 
-  it('round-trips positions snapshots through a version 7 backup', async () => {
+  it('round-trips positions snapshots through a version 8 backup', async () => {
     const acct = await importSchwab();
     await backend.commitPositionsImport({
       accountId: acct.id,
@@ -540,6 +542,97 @@ describe('deduplication at the DB level', () => {
     expect(second.duplicates).toBe(7);
     const page = await backend.listTransactions({ limit: 1000 });
     expect(page.total).toBe(7);
+  });
+
+  it('retains original import identity after editing fields and moving accounts', async () => {
+    const origin = await account('generic');
+    const destination = await account('generic');
+    const request = {
+      accountId: origin.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,ORIGINAL STORE,-10.00\n',
+      filename: 'original.csv',
+    };
+    await backend.commitImport(request);
+    const [imported] = handle.db.select().from(transactions).all();
+    const identity = handle.db.select().from(transactionImportIdentities).get()!;
+    expect(identity).toMatchObject({
+      transactionId: imported!.id,
+      accountId: origin.id,
+      fingerprint: imported!.contentHash,
+    });
+    const originalFingerprint = identity.fingerprint;
+
+    await backend.updateTransaction(imported!.id, {
+      accountId: destination.id,
+      postedDate: '2024-01-02',
+      amount: -1_500,
+      description: 'CORRECTED STORE',
+    });
+    const edited = handle.db.select().from(transactions).where(eq(transactions.id, imported!.id)).get()!;
+    const editedIdentity = handle.db.select().from(transactionImportIdentities).get()!;
+    expect(edited.contentHash).not.toBe(imported!.contentHash);
+    expect(editedIdentity.fingerprint).toBe(originalFingerprint);
+    expect(editedIdentity.accountId).toBe(origin.id);
+
+    const preview = await backend.previewImport(request);
+    expect(preview.counts).toEqual({ new: 0, duplicate: 1, review: 0 });
+    const result = await backend.commitImport(request);
+    expect(result).toMatchObject({ inserted: 0, duplicates: 1 });
+    expect((await backend.listTransactions({ limit: 10 })).total).toBe(1);
+    expect((await backend.listTransactions({ accountIds: [destination.id], limit: 10 })).rows[0]).toMatchObject({
+      description: 'CORRECTED STORE',
+      amount: -1_500,
+    });
+  });
+
+  it('does not let a matching manual row consume an import identity', async () => {
+    const acct = await account('generic');
+    await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-01-01',
+      amount: -1_000,
+      description: 'STORE',
+    });
+    const result = await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,STORE,-10.00\n',
+      filename: 'store.csv',
+    });
+    expect(result.inserted).toBe(1);
+    expect((await backend.listTransactions({ accountIds: [acct.id], limit: 10 })).total).toBe(2);
+  });
+
+  it('backfills immutable identities when restoring a version 7 backup', async () => {
+    const acct = await account('generic');
+    const request = {
+      accountId: acct.id,
+      adapterId: 'generic',
+      csvText: 'Date,Description,Amount\n2024-01-01,LEGACY STORE,-10.00\n',
+      filename: 'legacy.csv',
+    };
+    await backend.commitImport(request);
+    const current = await backend.exportData();
+    const legacy = { ...current, version: 7, transactionImportIdentities: [] };
+    expect(current.transactionImportIdentities).toHaveLength(1);
+
+    const fresh = openDatabase(':memory:');
+    try {
+      const freshBackend = createBackend(fresh.db);
+      await freshBackend.importData(current);
+      expect(fresh.db.select().from(transactionImportIdentities).all()).toHaveLength(1);
+      await freshBackend.importData(legacy);
+      const restored = fresh.db.select().from(transactions).get()!;
+      expect(fresh.db.select().from(transactionImportIdentities).get()).toMatchObject({
+        transactionId: restored.id,
+        fingerprint: restored.contentHash,
+        accountId: acct.id,
+      });
+      expect((await freshBackend.commitImport(request)).inserted).toBe(0);
+    } finally {
+      fresh.close();
+    }
   });
 
   it('flags a same date+amount, different description row for review', async () => {
@@ -1296,7 +1389,7 @@ describe('bills', () => {
     expect(updated).toMatchObject({ name: 'Hosting', autopay: true, notes: 'annual', cadence: 'yearly' });
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(7);
+    expect(bundle.version).toBe(8);
     await backend.deleteBill(bill.id);
     expect(await backend.listBills()).toHaveLength(0);
 
@@ -1395,7 +1488,7 @@ describe('attachments', () => {
     const t = await txn();
     await backend.addAttachment(t.id, { filename: 'receipt.png', mimeType: 'image/png', data: HELLO });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(7);
+    expect(bundle.version).toBe(8);
     expect(bundle.attachments).toHaveLength(1);
 
     await backend.importData(bundle);
@@ -1444,6 +1537,50 @@ describe('data export / import', () => {
     expect(after.transactions).toEqual(bundle.transactions);
     expect(after.rules).toEqual(bundle.rules);
     expect(after.budgets).toEqual(bundle.budgets);
+    expect(handle.sqlite.pragma('foreign_key_check')).toEqual([]);
+    expect(handle.sqlite.pragma('integrity_check', { simple: true })).toBe('ok');
+  });
+
+  it('rejects malformed table payloads before changing the active dataset', async () => {
+    const acct = await backend.createAccount({ name: 'Keep me', type: 'checking' });
+    await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-02-01',
+      amount: -1234,
+      description: 'Existing row',
+    });
+    const before = await backend.exportData();
+
+    const missingTable = { ...before, accounts: undefined } as unknown as ExportBundle;
+    await expect(backend.importData(missingTable)).rejects.toThrow(/accounts must be an array/i);
+
+    const wrongRowType = {
+      ...before,
+      transactions: (before.transactions as Record<string, unknown>[]).map((row) => ({ ...row, amount: '12.34' })),
+    } as ExportBundle;
+    await expect(backend.importData(wrongRowType)).rejects.toThrow(/transactions\[0\]\.amount has the wrong type/i);
+
+    const after = await backend.exportData();
+    expect({ ...after, exportedAt: before.exportedAt }).toEqual(before);
+  });
+
+  it('rolls back a structurally valid restore that violates referential integrity', async () => {
+    const acct = await backend.createAccount({ name: 'Still here', type: 'checking' });
+    await backend.createTransaction({
+      accountId: acct.id,
+      postedDate: '2024-03-01',
+      amount: 500,
+      description: 'Protected row',
+    });
+    const before = await backend.exportData();
+    const dangling = {
+      ...before,
+      transactions: (before.transactions as Record<string, unknown>[]).map((row) => ({ ...row, accountId: 999_999 })),
+    } as ExportBundle;
+
+    await expect(backend.importData(dangling)).rejects.toThrow(/foreign key/i);
+    const after = await backend.exportData();
+    expect({ ...after, exportedAt: before.exportedAt }).toEqual(before);
   });
 
   it('rejects a bundle with an unsupported version', async () => {
@@ -1536,7 +1673,7 @@ describe('review queue', () => {
   });
 
   it('merge enriches the kept row and removes the duplicate', async () => {
-    await seedReview();
+    const acct = await seedReview();
     const item = (await backend.listReviewQueue())[0]!;
     const target = item.matches[0]!;
     // Give the flagged row a category the target lacks, to prove it carries over.
@@ -1551,6 +1688,26 @@ describe('review queue', () => {
     expect(kept.id).toBe(target.id);
     expect(kept.categoryId).toBe(groceries.id); // carried over
     expect(kept.notes).toContain('alt: STORE B'); // alternate description noted
+    expect(
+      handle.db
+        .select()
+        .from(transactionImportIdentities)
+        .where(eq(transactionImportIdentities.transactionId, target.id))
+        .all(),
+    ).toHaveLength(2);
+    for (const [description, filename] of [
+      ['STORE A', 'a.csv'],
+      ['STORE B', 'b.csv'],
+    ] as const) {
+      expect(
+        await backend.commitImport({
+          accountId: acct.id,
+          adapterId: 'generic',
+          csvText: `Date,Description,Amount\n2024-01-01,${description},-10.00\n`,
+          filename,
+        }),
+      ).toMatchObject({ inserted: 0, duplicates: 1 });
+    }
   });
 });
 

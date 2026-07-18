@@ -1,13 +1,20 @@
 import { app, BrowserWindow, shell, ipcMain, dialog } from 'electron';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openDatabase, type ShisoDb } from './db/client.js';
 import { createBackend } from './backend.js';
 import { registerIpc } from './ipc.js';
 import { createTwelveDataProvider } from './prices/twelveData.js';
 import type { PriceProvider } from './prices/types.js';
+import { createDailyBackup, writeJsonAtomically } from './backup.js';
 
 let dbHandle: ShisoDb | null = null;
+
+// Keep E2E renderer preferences, localStorage, cache, and cookies isolated along
+// with its database. Must be set before `ready` so Chromium initializes against
+// the temporary profile rather than the developer's real app data.
+const userDataOverride = process.env['SHISO_USER_DATA_PATH'];
+if (userDataOverride) app.setPath('userData', userDataOverride);
 
 function databasePath(): string {
   // SHISO_DB_PATH lets E2E/tests point at an isolated database; otherwise a
@@ -48,7 +55,7 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   dbHandle = openDatabase(databasePath());
   const backend = createBackend(dbHandle.db, {
     // BYOK price providers. Twelve Data is the only impl today; the factory keys on
@@ -73,7 +80,7 @@ app.whenReady().then(() => {
     if (canceled || !filePath) return { ok: false, canceled: true };
     try {
       const bundle = await backend.exportData();
-      await writeFile(filePath, JSON.stringify(bundle, null, 2), 'utf8');
+      await writeJsonAtomically(filePath, bundle);
       return { ok: true, path: filePath };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -98,6 +105,18 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+
+  // One portable backup per local calendar day, written beside the database via
+  // temp-file + atomic rename. A backup failure is reported but never blocks use
+  // of the already-open, healthy local dataset.
+  try {
+    await createDailyBackup({
+      directory: join(app.getPath('userData'), 'backups'),
+      exportData: () => backend.exportData(),
+    });
+  } catch (error) {
+    console.error('Automatic backup failed:', error);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

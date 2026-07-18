@@ -28,8 +28,9 @@ Done (offline core + opt-in live prices):
 - ✅ **Snapshot valuation** — latest dated quantities are authoritative, newer
   live marks override snapshot values, securities-only exports remain visibly
   incomplete, and complete values feed net worth/goals/alerts.
-- ✅ **Portable backup + UI** — export bundle v7 preserves snapshots (v1–6 restore
-  empty), while Import and Investments expose provenance, history, and undo.
+- ✅ **Portable backup + UI** — export bundle v8 preserves snapshots and immutable
+  import identity (v7 introduced snapshots; v1–6 restore them empty), while Import
+  and Investments expose provenance, history, and undo.
 - ✅ **Action-aware import validation** — malformed buy/reinvest/sell rows are
   blocked before persistence; malformed CSV, unknown actions, splits, and share
   transfers remain visible with exact source-line errors or warnings.

@@ -520,6 +520,7 @@ export interface ExportBundle {
   holdingSnapshotItems: unknown[];
   importBatches: unknown[];
   transactions: unknown[];
+  transactionImportIdentities: unknown[];
   transactionSplits: unknown[];
   rules: unknown[];
   budgets: unknown[];

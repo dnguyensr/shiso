@@ -26,7 +26,8 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
   Fidelity/Schwab positions snapshots, optional BYOK latest marks, valuation
   provenance, history, and undo
 - **Dashboard** — spending by category (pie), cash flow (bar), net worth over time (area), budget progress
-- **Data** — full versioned export/import bundle (v7, including positions snapshots)
+- **Data** — full versioned export/import bundle (v8, including positions snapshots
+  and immutable import identity)
 
 ---
 
@@ -85,8 +86,9 @@ or deferred.
 ### Tier 1 — Foundational, high value, groundwork exists, fully offline
 
 1. ✅ **Manual transaction entry + full editing.** *Done.* `createTransaction` /
-   `updateTransaction` (any field; edits re-salt the content hash so the row opts
-   out of dedup), `source: 'manual' | 'import'`, entry + edit modals.
+   `updateTransaction` (any field; edits re-salt the mutable row hash while an
+   imported row retains its original dedup fingerprint), `source: 'manual' |
+   'import'`, entry + edit modals.
 2. ✅ **Split transactions.** *Done.* `transaction_splits` overlay — lines sum to the
    parent amount (net worth unaffected) and override its category in analytics.
 3. ✅ **Finish tags (API + UI).** *Done.* Tag CRUD + per-transaction assignment, tag

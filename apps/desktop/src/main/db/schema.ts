@@ -92,6 +92,31 @@ export const transactions = sqliteTable(
   }),
 );
 
+/**
+ * Immutable identities of CSV rows represented by a transaction. This is a
+ * separate many-to-one table because merging a review duplicate into an
+ * established row must preserve both source fingerprints. `accountId` is the
+ * immutable account the source row was imported into, not necessarily the
+ * transaction's current account after an edit.
+ */
+export const transactionImportIdentities = sqliteTable(
+  'transaction_import_identities',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    transactionId: integer('transaction_id')
+      .notNull()
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    accountId: integer('account_id').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    externalId: text('external_id'),
+  },
+  (t) => ({
+    uniqFingerprint: uniqueIndex('uniq_txn_import_fingerprint').on(t.accountId, t.fingerprint),
+    uniqExternal: uniqueIndex('uniq_txn_import_external').on(t.accountId, t.externalId),
+    byTransaction: index('idx_txn_import_identity_transaction').on(t.transactionId),
+  }),
+);
+
 export const rules = sqliteTable('rules', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   priority: integer('priority').notNull().default(100),

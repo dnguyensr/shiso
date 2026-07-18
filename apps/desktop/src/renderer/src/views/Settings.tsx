@@ -133,7 +133,9 @@ export default function Settings() {
         <Card title="Data">
           <p className="mb-3 text-sm text-slate-500">
             Shiso stores everything locally in a single SQLite file. Export a portable JSON backup, or restore one on a
-            new machine. Restoring <span className="font-medium">replaces</span> the current data.
+            new machine. It also keeps the latest seven daily backups in a <span className="font-medium">backups</span>
+            folder beside the data file. Restoring <span className="font-medium">replaces</span> the current data only
+            after the backup passes validation.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button onClick={doExport} disabled={busy !== null} testId="data-export">

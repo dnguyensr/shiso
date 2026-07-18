@@ -284,6 +284,33 @@ CREATE TABLE holding_snapshot_items (
 CREATE INDEX idx_holding_snapshot_items_security ON holding_snapshot_items(security_id);
 `;
 
+/**
+ * Preserve the original import identity when editable fields (or account) change.
+ * Existing imported rows can only be backfilled from their current content hash;
+ * new imports persist the pristine parser fingerprint before any edits occur.
+ */
+const IMMUTABLE_IMPORT_IDENTITY = /* sql */ `
+CREATE TABLE transaction_import_identities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  external_id TEXT
+);
+
+CREATE UNIQUE INDEX uniq_txn_import_fingerprint
+ON transaction_import_identities(account_id, fingerprint);
+CREATE UNIQUE INDEX uniq_txn_import_external
+ON transaction_import_identities(account_id, external_id);
+CREATE INDEX idx_txn_import_identity_transaction
+ON transaction_import_identities(transaction_id);
+
+INSERT INTO transaction_import_identities (transaction_id, account_id, fingerprint, external_id)
+SELECT id, account_id, content_hash, external_id
+FROM transactions
+WHERE source = 'import';
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -296,4 +323,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 9, name: 'account-cost-basis', sql: ACCOUNT_COST_BASIS },
   { version: 10, name: 'price-cache', sql: PRICE_CACHE },
   { version: 11, name: 'holding-snapshots', sql: HOLDING_SNAPSHOTS },
+  { version: 12, name: 'immutable-import-identity', sql: IMMUTABLE_IMPORT_IDENTITY },
 ];

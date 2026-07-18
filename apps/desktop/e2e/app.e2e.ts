@@ -31,7 +31,11 @@ test.beforeAll(async () => {
   delete launchEnv.ELECTRON_RUN_AS_NODE;
   app = await electron.launch({
     args: ['.'],
-    env: { ...launchEnv, SHISO_DB_PATH: join(dbDir, 'e2e.sqlite') },
+    env: {
+      ...launchEnv,
+      SHISO_DB_PATH: join(dbDir, 'e2e.sqlite'),
+      SHISO_USER_DATA_PATH: join(dbDir, 'user-data'),
+    },
   });
   win = await app.firstWindow();
   await win.waitForLoadState('domcontentloaded');
@@ -69,6 +73,27 @@ test('create account, import CSV, and see dashboards populate', async () => {
   await expect(win.getByText('Spending by category')).toBeVisible();
   // At least one chart SVG should be present.
   await expect(win.locator('svg.recharts-surface').first()).toBeVisible();
+});
+
+test('editing an imported row preserves its original CSV dedup identity', async () => {
+  await win.getByTestId('nav-transactions').click();
+  await win.getByTestId('txn-search').fill('SHELL OIL 555');
+  const shellRow = win.getByRole('row').filter({ hasText: 'SHELL OIL 555' });
+  await shellRow.getByRole('button', { name: 'edit' }).click();
+  await win.getByTestId('txn-form-date').fill('2024-01-11');
+  await win.getByTestId('txn-form-amount').fill('-50.00');
+  await win.getByTestId('txn-form-description').fill('CORRECTED SHELL OIL');
+  await win.getByTestId('txn-form-submit').click();
+  await expect(win.getByTestId('txn-modal')).not.toBeVisible();
+  await win.getByTestId('txn-search').fill('CORRECTED SHELL OIL');
+  await expect(win.getByText('CORRECTED SHELL OIL')).toBeVisible();
+
+  await win.getByRole('button', { name: 'Import CSV' }).click();
+  await win.getByTestId('import-account').selectOption({ label: 'E2E Checking' });
+  await win.locator('input[type="file"]').setInputFiles(fixturePath);
+  await win.getByRole('button', { name: 'Preview' }).click();
+  await expect(win.getByText('7 duplicate')).toBeVisible();
+  await expect(win.getByTestId('import-commit')).toBeDisabled();
 });
 
 test('import a brokerage CSV and see holdings + realized gains in Investments', async () => {

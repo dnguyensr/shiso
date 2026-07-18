@@ -40,6 +40,11 @@ Electron GUI (Playwright E2E is CI-only) — a reasonable follow-up.
 - No other table change for this phase.
 
 ### Dedup / contentHash decision
+
+> Superseded 2026-07-18: migration v12 now preserves an immutable import
+> fingerprint and origin account separately from the editable row hash. The
+> salted-hash behavior below remains correct for manual rows and collision-free
+> editing, but imported rows no longer opt out of future re-import matching.
 Manual and edited rows must never trip the unique content-hash index. Decision:
 **salt the content hash for non-import rows.** `contentHash` for a manual/edited row
 becomes `fnv1a64(date|amount|normDesc|<nonce>)` where the nonce is the row's own id (or a

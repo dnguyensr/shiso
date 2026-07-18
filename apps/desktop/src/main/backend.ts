@@ -56,10 +56,12 @@ import {
   settings,
   tags,
   transactionSplits,
+  transactionImportIdentities,
   transactionTags,
   transactions,
 } from './db/schema.js';
 import type { PriceProviderFactory } from './prices/types.js';
+import { validateExportBundle } from './backup.js';
 import type {
   AccountDTO,
   AddAttachmentInput,
@@ -415,8 +417,6 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const buildDedupContext = (accountId: number) => {
     const existing = db
       .select({
-        externalId: transactions.externalId,
-        contentHash: transactions.contentHash,
         postedDate: transactions.postedDate,
         amount: transactions.amount,
         normalizedDescription: transactions.normalizedDescription,
@@ -424,9 +424,19 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .from(transactions)
       .where(eq(transactions.accountId, accountId))
       .all();
+    const importIdentities = db
+      .select({
+        externalId: transactionImportIdentities.externalId,
+        fingerprint: transactionImportIdentities.fingerprint,
+      })
+      .from(transactionImportIdentities)
+      .where(eq(transactionImportIdentities.accountId, accountId))
+      .all();
     return createDedupContext({
-      externalIds: existing.filter((e) => e.externalId).map((e) => e.externalId as string),
-      contentHashes: existing.map((e) => e.contentHash),
+      externalIds: importIdentities
+        .filter((identity) => identity.externalId)
+        .map((identity) => identity.externalId as string),
+      contentHashes: importIdentities.map((identity) => identity.fingerprint),
       dateAmountPairs: existing.map((e) => ({
         date: e.postedDate,
         amount: e.amount,
@@ -535,6 +545,14 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           .all();
         // A conflict (onConflictDoNothing) yields no row -> skip counting/investment leg.
         if (!txnRow) continue;
+        db.insert(transactionImportIdentities)
+          .values({
+            transactionId: txnRow.id,
+            accountId: req.accountId,
+            fingerprint: t.contentHash,
+            externalId: t.externalId ?? null,
+          })
+          .run();
         inserted++;
         if (needsReview) review++;
 
@@ -871,8 +889,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       set.merchant = deriveMerchant(patch.description);
     }
 
-    // Editing a hashable field re-salts the content hash: the edit can't collide
-    // with the dedup index, and the row opts out of future re-import matching.
+    // Editing a hashable field re-salts the mutable content hash so the edit
+    // cannot collide with another ledger row. The immutable import fingerprint
+    // remains untouched and continues to block the original CSV row.
     if (patch.postedDate !== undefined || patch.amount !== undefined || patch.description !== undefined) {
       set.contentHash = saltedContentHash(
         patch.postedDate ?? current.postedDate,
@@ -1087,6 +1106,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       db.update(transactions)
         .set({ categoryId: target.categoryId ?? review.categoryId, notes })
         .where(eq(transactions.id, targetId))
+        .run();
+      // The target now represents both source rows. Re-point every immutable
+      // identity before deleting the review row (whose cascade would remove it).
+      db.update(transactionImportIdentities)
+        .set({ transactionId: targetId })
+        .where(eq(transactionImportIdentities.transactionId, reviewId))
         .run();
       db.delete(transactions).where(eq(transactions.id, reviewId)).run();
     });
@@ -2071,14 +2096,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 7;
+  const EXPORT_VERSION = 8;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
   // `securities`/`investmentTransactions` (each defaults to empty); v6 predates
-  // positions snapshots.
-  const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7]);
-
+  // positions snapshots; v7 predates immutable import fingerprints.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -2089,6 +2112,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     investmentTransactions: db.select().from(investmentTransactions).all(),
     holdingSnapshots: db.select().from(holdingSnapshots).all(),
     holdingSnapshotItems: db.select().from(holdingSnapshotItems).all(),
+    transactionImportIdentities: db.select().from(transactionImportIdentities).all(),
     importBatches: db.select().from(importBatches).all(),
     transactions: db.select().from(transactions).all(),
     transactionSplits: db.select().from(transactionSplits).all(),
@@ -2102,12 +2126,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   });
 
   const importData = async (bundle: ExportBundle): Promise<void> => {
-    if (!bundle || typeof bundle !== 'object') throw new Error('Invalid backup file');
-    if (!SUPPORTED_IMPORT_VERSIONS.has(bundle.version)) {
-      throw new Error(
-        `Unsupported backup version: ${bundle.version ?? 'missing'} (expected ${[...SUPPORTED_IMPORT_VERSIONS].join(' or ')})`,
-      );
-    }
+    validateExportBundle(bundle);
     // Ids are preserved, so insert parents before children and wipe in reverse.
     const rows = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
     db.transaction(() => {
@@ -2121,6 +2140,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       db.delete(holdingSnapshotItems).run();
       db.delete(holdingSnapshots).run();
       db.delete(investmentTransactions).run();
+      db.delete(transactionImportIdentities).run();
       db.delete(securities).run();
       db.delete(transactionSplits).run();
       db.delete(transactions).run();
@@ -2135,6 +2155,35 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       for (const r of rows<typeof adapters.$inferInsert>(bundle.adapters)) db.insert(adapters).values(r).run();
       for (const r of rows<typeof importBatches.$inferInsert>(bundle.importBatches)) db.insert(importBatches).values(r).run();
       for (const r of rows<typeof transactions.$inferInsert>(bundle.transactions)) db.insert(transactions).values(r).run();
+      const importedIdentities = rows<typeof transactionImportIdentities.$inferInsert>(
+        bundle.transactionImportIdentities,
+      );
+      if (importedIdentities.length) {
+        for (const identity of importedIdentities)
+          db.insert(transactionImportIdentities).values(identity).run();
+      } else {
+        // Pre-v8 backups do not carry immutable identities. Reconstruct the best
+        // available identity from each imported row before imports can resume.
+        const importedRows = db
+          .select({
+            id: transactions.id,
+            accountId: transactions.accountId,
+            fingerprint: transactions.contentHash,
+            externalId: transactions.externalId,
+          })
+          .from(transactions)
+          .where(eq(transactions.source, 'import'))
+          .all();
+        for (const row of importedRows)
+          db.insert(transactionImportIdentities)
+            .values({
+              transactionId: row.id,
+              accountId: row.accountId,
+              fingerprint: row.fingerprint,
+              externalId: row.externalId,
+            })
+            .run();
+      }
       // Securities are standalone reference data; absent in pre-v6 bundles (default to []).
       for (const r of rows<typeof securities.$inferInsert>(bundle.securities)) db.insert(securities).values(r).run();
       // Snapshot headers reference accounts; absent in pre-v7 bundles.
@@ -2157,6 +2206,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       for (const r of rows<typeof bills.$inferInsert>(bundle.bills)) db.insert(bills).values(r).run();
       for (const r of rows<typeof tags.$inferInsert>(bundle.tags)) db.insert(tags).values(r).run();
       for (const r of rows<typeof transactionTags.$inferInsert>(bundle.transactionTags)) db.insert(transactionTags).values(r).run();
+
+      const foreignKeyFailures = db.all(sql`PRAGMA foreign_key_check`) as unknown[];
+      if (foreignKeyFailures.length > 0) throw new Error('Backup restore failed foreign-key validation');
+      const integrity = db.get(sql`PRAGMA integrity_check`) as { integrity_check?: string } | undefined;
+      if (integrity?.integrity_check !== 'ok') throw new Error('Backup restore failed database integrity validation');
     });
   };
 

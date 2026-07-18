@@ -33,15 +33,15 @@ that help a user understand what still needs attention.
 - [x] Correct dated starting balances and filtered net-worth history.
 - [x] Complete positions-snapshot persistence, import, valuation, and backup.
 - [x] Reject malformed investment actions during import preview.
-- [ ] Restore green lint, smoke, build, and deterministic Electron E2E gates.
-- [ ] Add automatic rotating backups and validated, atomic restore.
+- [x] Restore green lint, smoke, build, and deterministic Electron E2E gates.
+- [x] Add automatic rotating backups and validated, atomic restore.
 - [ ] Restrict Electron navigation/external schemes and lazy-load optional views.
 
 Detailed acceptance criteria are in [remediation-plan.md](./remediation-plan.md).
 
 ### Additional correctness findings
 
-- [ ] **Immutable import identity.** Keep an original import fingerprint separate
+- [x] **Immutable import identity.** Keep an original import fingerprint separate
       from editable transaction fields. Editing an imported row must not cause the
       original CSV row to be inserted again on a later import.
 - [ ] **Mixed-currency guard.** Until conversion exists, do not silently combine
@@ -151,10 +151,24 @@ Completed 2026-07-17 through 2026-07-18:
   rejected rows never reach the lot engine.
 - Added non-blocking import warnings for unknown actions, stock splits, and
   share-carrying transfers, including backend and Electron E2E coverage.
+- Added migration v12 with immutable import fingerprints and origin accounts.
+  Editing or moving an imported row no longer weakens deduplication, while manual
+  rows remain independent.
+- Advanced backups to version 8 and backfill the best available immutable identity
+  when restoring versions 1–7.
+- Isolated the complete Electron E2E user-data profile so persisted renderer
+  preferences cannot leak between runs.
+- Added one portable automatic backup per local calendar day with atomic writes,
+  seven-successful-day retention, and the same device-secret exclusions as manual
+  export.
+- Added validation for backup versions, complete table payloads, row fields, and
+  serialized types before restore. Restores now roll back on insertion,
+  foreign-key, or SQLite integrity failures instead of replacing the active
+  dataset.
 
 ## Next execution slice
 
-Implement immutable import identity so editing an imported transaction cannot
-weaken later CSV deduplication. Then continue Phase 4 with validated atomic
-restore and rotating automatic backups. Validate the built-in positions mappings
-against user-supplied real exports before calling Phase 2 production-ready.
+Continue Phase 4 by restricting Electron navigation and external URL schemes,
+enabling renderer sandboxing if the preload remains compatible, and lazy-loading
+optional views. Validate the built-in positions mappings against user-supplied
+real exports before calling Phase 2 production-ready.
