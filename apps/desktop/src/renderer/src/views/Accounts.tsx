@@ -105,7 +105,13 @@ export default function Accounts() {
                 <input className={inputClass} data-testid="account-starting" value={form.startingBalance} onChange={(e) => patch({ startingBalance: e.target.value })} />
               </Field>
               <Field label="As of date">
-                <input type="date" className={inputClass} value={form.startingBalanceDate} onChange={(e) => patch({ startingBalanceDate: e.target.value })} />
+                <input
+                  type="date"
+                  className={inputClass}
+                  data-testid="account-starting-date"
+                  value={form.startingBalanceDate}
+                  onChange={(e) => patch({ startingBalanceDate: e.target.value })}
+                />
               </Field>
             </div>
             <div className="flex gap-2">

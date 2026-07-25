@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +74,8 @@ test('create account, import CSV, and see dashboards populate', async () => {
   await win.getByRole('button', { name: 'Accounts' }).click();
   await win.getByPlaceholder('Everyday Checking').fill('E2E Checking');
   await win.getByRole('combobox').nth(1).selectOption('chase-credit'); // adapter select
+  await win.getByTestId('account-starting').fill('1000.00');
+  await win.getByTestId('account-starting-date').fill('2024-01-15');
   await win.getByRole('button', { name: 'Add account' }).click();
   await expect(win.getByText('E2E Checking')).toBeVisible();
 
@@ -141,6 +143,26 @@ test('import a brokerage CSV and see holdings + realized gains in Investments', 
   await expect(win.getByTestId('realized-row-XYZ')).toBeVisible();
 });
 
+test('dated net worth retains prior history across date and account filters', async () => {
+  await win.getByTestId('nav-dashboard').click();
+  await win
+    .getByTestId('account-filter')
+    .getByRole('button', { name: 'E2E Checking', exact: true })
+    .click();
+  await win.getByTestId('date-preset').selectOption('custom');
+  await win.getByTestId('date-from').fill('2024-02-01');
+  await win.getByTestId('date-to').fill('2024-02-29');
+
+  await expect(win.getByTestId('stat-income')).toContainText('$3,200.00');
+  await expect(win.getByTestId('stat-spending')).toContainText('$73.40');
+  await expect(win.getByTestId('stat-net')).toContainText('$3,126.60');
+  // The Jan 15 seed is a closing balance; Jan 28 activity is carried into the
+  // February-only display range, while earlier January imports remain excluded.
+  await expect(win.getByTestId('stat-networth')).toContainText('$2,626.60');
+
+  await win.getByTestId('reset-filter').click();
+});
+
 test('blocks invalid lot rows and keeps unsupported brokerage actions visible', async () => {
   await win.getByRole('button', { name: 'Import CSV' }).click();
   await win.getByTestId('import-account').selectOption({ label: 'E2E Brokerage' });
@@ -180,4 +202,44 @@ test('import and undo a positions snapshot with visible valuation provenance', a
   win.once('dialog', (dialog) => dialog.accept());
   await win.getByRole('button', { name: 'Undo' }).click();
   await expect(win.getByText(/no positions snapshot/i)).toBeVisible();
+});
+
+test('exports, mutates, and restores a portable backup through Settings', async () => {
+  const backupPath = join(dbDir, 'portable-e2e-backup.json');
+  await app.evaluate(({ dialog }, filePath) => {
+    Object.defineProperty(dialog, 'showSaveDialog', {
+      configurable: true,
+      value: async () => ({ canceled: false, filePath }),
+    });
+  }, backupPath);
+
+  await win.getByTestId('nav-settings').click();
+  await win.getByTestId('data-export').click();
+  await expect(win.getByTestId('data-status')).toContainText('Backup saved');
+
+  const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
+  expect(bundle.version).toBe(8);
+  expect(bundle.accounts).toBeInstanceOf(Array);
+  expect(bundle).not.toHaveProperty('settings');
+
+  await win.getByTestId('nav-accounts').click();
+  await win.getByTestId('account-name').fill('Temporary after backup');
+  await win.getByTestId('account-submit').click();
+  await expect(win.getByText('Temporary after backup')).toBeVisible();
+
+  await app.evaluate(({ dialog }, filePath) => {
+    Object.defineProperty(dialog, 'showOpenDialog', {
+      configurable: true,
+      value: async () => ({ canceled: false, filePaths: [filePath] }),
+    });
+  }, backupPath);
+  await win.getByTestId('nav-settings').click();
+  win.once('dialog', (dialog) => dialog.accept());
+  await win.getByTestId('data-import').click();
+  await expect(win.getByTestId('data-status')).toContainText('Restored from');
+
+  await win.getByTestId('nav-accounts').click();
+  await expect(win.getByText('Temporary after backup')).toHaveCount(0);
+  await expect(win.getByText('E2E Checking')).toBeVisible();
+  await expect(win.getByText('E2E Brokerage')).toBeVisible();
 });

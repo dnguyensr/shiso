@@ -215,11 +215,10 @@ gain calculations because a required field parsed as undefined.
 
 ## Phase 4 — Release and operational readiness
 
-Status: **in progress; implementation complete.** Onboarding lint, deterministic
-Electron E2E, automatic backup/restore safety, shell hardening, sandboxing, and
-lazy loading are implemented. All current release commands pass; the remaining
-completion work is the broader dated/filter and backup-round-trip E2E coverage
-listed below.
+Status: **implemented 2026-07-24.** Onboarding lint, deterministic Electron E2E,
+automatic backup/restore safety, shell hardening, sandboxing, and lazy loading
+are implemented. The packaged suite now covers dated/filter analytics and a
+portable export-mutate-restore round trip, and all release commands pass.
 
 ### Green release pipeline
 

@@ -11,7 +11,8 @@ unknown actions and unsupported corporate actions stay visible as warnings.
 
 > Status: active development. Core ledger, import, budgeting, planning, reporting,
 > investment transaction and positions-snapshot workflows are implemented;
-> additional correctness and release hardening remain in progress.
+> release hardening is complete, while mixed-currency and ledger-scale correctness
+> work remains in progress.
 
 ## Why
 

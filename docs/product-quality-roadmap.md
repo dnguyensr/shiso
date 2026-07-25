@@ -170,10 +170,13 @@ Completed 2026-07-17 through 2026-07-18:
   with the typed preload bridge intact.
 - Lazy-loaded all 13 optional views into separate production chunks, keeping core
   ledger and setup views eager while reducing the initial renderer bundle.
+- Closed the Phase 4 packaged acceptance suite with a dated closing-balance
+  scenario across February-only/account filters and a portable version 8
+  export-mutate-restore round trip through Settings.
 
 ## Next execution slice
 
-Close the remaining Phase 4 E2E breadth for dated/filtered analytics and portable
-backup round trips, then add the mixed-currency guard and complete-ledger loading.
-Validate the built-in positions mappings against user-supplied real exports before
-calling Phase 2 production-ready.
+Add the mixed-currency guard, then replace the Transactions view's fixed 200-row
+window with complete incremental ledger loading and preserve user-facing import
+provenance. Validate the built-in positions mappings against user-supplied real
+exports before calling Phase 2 production-ready.
