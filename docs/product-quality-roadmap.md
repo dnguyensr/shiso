@@ -35,7 +35,7 @@ that help a user understand what still needs attention.
 - [x] Reject malformed investment actions during import preview.
 - [x] Restore green lint, smoke, build, and deterministic Electron E2E gates.
 - [x] Add automatic rotating backups and validated, atomic restore.
-- [ ] Restrict Electron navigation/external schemes and lazy-load optional views.
+- [x] Restrict Electron navigation/external schemes and lazy-load optional views.
 
 Detailed acceptance criteria are in [remediation-plan.md](./remediation-plan.md).
 
@@ -165,10 +165,15 @@ Completed 2026-07-17 through 2026-07-18:
   serialized types before restore. Restores now roll back on insertion,
   foreign-key, or SQLite integrity failures instead of replacing the active
   dataset.
+- Restricted operating-system URL opening to HTTP(S), denied unexpected renderer
+  navigation and all in-app new windows, and enabled Electron renderer sandboxing
+  with the typed preload bridge intact.
+- Lazy-loaded all 13 optional views into separate production chunks, keeping core
+  ledger and setup views eager while reducing the initial renderer bundle.
 
 ## Next execution slice
 
-Continue Phase 4 by restricting Electron navigation and external URL schemes,
-enabling renderer sandboxing if the preload remains compatible, and lazy-loading
-optional views. Validate the built-in positions mappings against user-supplied
-real exports before calling Phase 2 production-ready.
+Close the remaining Phase 4 E2E breadth for dated/filtered analytics and portable
+backup round trips, then add the mixed-currency guard and complete-ledger loading.
+Validate the built-in positions mappings against user-supplied real exports before
+calling Phase 2 production-ready.

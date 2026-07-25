@@ -2,25 +2,29 @@ import Dashboard from './views/Dashboard';
 import Accounts from './views/Accounts';
 import ImportWizard from './views/ImportWizard';
 import Transactions from './views/Transactions';
-import Merchants from './views/Merchants';
-import Recurring from './views/Recurring';
-import Reports from './views/Reports';
-import Investments from './views/Investments';
-import Budgets from './views/Budgets';
-import Goals from './views/Goals';
-import Bills from './views/Bills';
-import Alerts, { alertMessage } from './views/Alerts';
-import Categories from './views/Categories';
-import Tags from './views/Tags';
-import Rules from './views/Rules';
-import Review from './views/Review';
-import AdapterEditor from './views/AdapterEditor';
 import Settings from './views/Settings';
 import Onboarding from './views/Onboarding';
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
+import { alertMessage } from './alerts';
 import { useAppStore, type View } from './store';
+
+// Optional modules are separate production chunks and are fetched only when the
+// user opens them. Core ledger/setup views stay eager for immediate startup.
+const Merchants = lazy(() => import('./views/Merchants'));
+const Recurring = lazy(() => import('./views/Recurring'));
+const Reports = lazy(() => import('./views/Reports'));
+const Investments = lazy(() => import('./views/Investments'));
+const Budgets = lazy(() => import('./views/Budgets'));
+const Goals = lazy(() => import('./views/Goals'));
+const Bills = lazy(() => import('./views/Bills'));
+const Alerts = lazy(() => import('./views/Alerts'));
+const Categories = lazy(() => import('./views/Categories'));
+const Tags = lazy(() => import('./views/Tags'));
+const Rules = lazy(() => import('./views/Rules'));
+const Review = lazy(() => import('./views/Review'));
+const AdapterEditor = lazy(() => import('./views/AdapterEditor'));
 
 const NAV: { id: View; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '📊' },
@@ -155,22 +159,30 @@ export default function App() {
       <main className="flex-1 overflow-y-auto">
         {view === 'dashboard' && <Dashboard />}
         {view === 'transactions' && <Transactions />}
-        {view === 'merchants' && <Merchants />}
-        {view === 'recurring' && <Recurring />}
-        {view === 'reports' && <Reports />}
-        {view === 'investments' && <Investments />}
-        {view === 'budgets' && <Budgets />}
-        {view === 'goals' && <Goals />}
-        {view === 'bills' && <Bills />}
-        {view === 'alerts' && <Alerts />}
-        {view === 'categories' && <Categories />}
-        {view === 'tags' && <Tags />}
-        {view === 'rules' && <Rules />}
-        {view === 'review' && <Review />}
         {view === 'accounts' && <Accounts />}
-        {view === 'adapters' && <AdapterEditor />}
         {view === 'settings' && <Settings />}
         {view === 'import' && <ImportWizard />}
+        <Suspense
+          fallback={
+            <div className="p-6 text-sm text-slate-500" data-testid="view-loading">
+              Loading view…
+            </div>
+          }
+        >
+          {view === 'merchants' && <Merchants />}
+          {view === 'recurring' && <Recurring />}
+          {view === 'reports' && <Reports />}
+          {view === 'investments' && <Investments />}
+          {view === 'budgets' && <Budgets />}
+          {view === 'goals' && <Goals />}
+          {view === 'bills' && <Bills />}
+          {view === 'alerts' && <Alerts />}
+          {view === 'categories' && <Categories />}
+          {view === 'tags' && <Tags />}
+          {view === 'rules' && <Rules />}
+          {view === 'review' && <Review />}
+          {view === 'adapters' && <AdapterEditor />}
+        </Suspense>
       </main>
     </div>
   );

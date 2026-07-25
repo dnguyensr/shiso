@@ -73,7 +73,9 @@ Investment/brokerage features are tracked separately in [brokerage-phase.md](./b
   wizard. Core tabs (Dashboard, Transactions, Accounts, Import, Settings) always
   stay. Catalog + hybrid seeding in `renderer/src/modules.ts`; state (`modules`,
   `onboarded`) in the store, reconciled on load and grandfathering existing users
-  past the wizard (everything stays on).
+  past the wizard (everything stays on). All 13 optional views are lazy-loaded as
+  separate production chunks, so hidden or unopened modules stay off the initial
+  renderer path.
 
 ---
 

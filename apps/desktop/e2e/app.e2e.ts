@@ -50,6 +50,25 @@ test.afterAll(async () => {
   if (dbDir) rmSync(dbDir, { recursive: true, force: true });
 });
 
+test('runs the preload in a sandbox with renderer navigation guards', async () => {
+  const security = await app.evaluate(({ BrowserWindow }) => {
+    const webContents = BrowserWindow.getAllWindows()[0]?.webContents;
+    const inspectable = webContents as typeof webContents & {
+      getLastWebPreferences: () => { sandbox?: boolean };
+    };
+    return {
+      preferences: inspectable?.getLastWebPreferences(),
+      navigationGuards: webContents?.listenerCount('will-navigate'),
+      redirectGuards: webContents?.listenerCount('will-redirect'),
+    };
+  });
+  const preferences = security.preferences;
+  expect(preferences?.sandbox).toBe(true);
+  expect(security.navigationGuards).toBeGreaterThan(0);
+  expect(security.redirectGuards).toBeGreaterThan(0);
+  expect(await win.evaluate(() => typeof window.shiso.listAccounts)).toBe('function');
+});
+
 test('create account, import CSV, and see dashboards populate', async () => {
   // Create an account.
   await win.getByRole('button', { name: 'Accounts' }).click();

@@ -215,10 +215,11 @@ gain calculations because a required field parsed as undefined.
 
 ## Phase 4 — Release and operational readiness
 
-Status: **in progress.** Onboarding lint, deterministic Electron E2E, and
-automatic backup/restore safety are implemented. The E2E command switches native
-ABIs safely and all current release commands pass. Shell hardening and lazy
-loading remain pending.
+Status: **in progress; implementation complete.** Onboarding lint, deterministic
+Electron E2E, automatic backup/restore safety, shell hardening, sandboxing, and
+lazy loading are implemented. All current release commands pass; the remaining
+completion work is the broader dated/filter and backup-round-trip E2E coverage
+listed below.
 
 ### Green release pipeline
 
@@ -253,6 +254,12 @@ transaction can commit. Device-local settings remain outside both manual and
 automatic portable backups.
 
 ### Electron and performance hardening
+
+Status: **implemented 2026-07-18.** The renderer is sandboxed, external opening
+is limited to HTTP(S), new windows are always denied, and top-level navigation is
+limited to the exact packaged or development renderer document. The production
+build emits 13 optional-view chunks rather than loading disabled modules on the
+initial path.
 
 - Allow external opening only for `https:` and, where required, `http:` URLs.
 - Deny unexpected renderer navigation and new-window creation.

@@ -20,7 +20,7 @@ import { Card, PageHeader, Empty, InfoTooltip, Button } from '../components/ui';
 import { ControlBar } from '../components/ControlBar';
 import { categorical, chartChrome } from '../components/palette';
 import { useAppStore, toAnalyticsFilter, type DashboardWidgetId } from '../store';
-import { alertMessage, ALERT_TARGET } from './Alerts';
+import { alertMessage, ALERT_TARGET } from '../alerts';
 import { monthBounds, currentMonth } from '@shiso/core';
 import type { AlertSeverity } from '../../../shared/api';
 

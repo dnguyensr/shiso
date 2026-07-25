@@ -1,42 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { api, formatCurrency } from '../api';
+import { api } from '../api';
 import { Card, Empty, PageHeader, queryState } from '../components/ui';
-import { useAppStore, type View } from '../store';
-import type { AlertDTO, AlertKind, AlertSeverity } from '../../../shared/api';
-
-/** Which view each alert links to when clicked. */
-export const ALERT_TARGET: Record<AlertKind, View> = {
-  'bill-overdue': 'bills',
-  'bill-due-soon': 'bills',
-  'budget-over': 'budgets',
-  'budget-near': 'budgets',
-  'goal-off-track': 'goals',
-  'low-balance': 'accounts',
-};
+import { useAppStore } from '../store';
+import { ALERT_TARGET, alertMessage } from '../alerts';
+import type { AlertSeverity } from '../../../shared/api';
 
 const ICON: Record<AlertSeverity, string> = { critical: '🔴', warning: '🟠', info: '🔵' };
-
-/** A one-line human summary of an alert. Shared by the feed and native notifications. */
-export function alertMessage(a: AlertDTO): string {
-  const money = formatCurrency(Math.abs(a.amount));
-  const when = a.days === 0 ? 'today' : a.days != null && a.days > 0 ? `in ${a.days}d` : null;
-  switch (a.kind) {
-    case 'bill-overdue': {
-      const ago = a.days != null ? `${-a.days}d ago` : 'recently';
-      return `${a.title} — ${money} was due ${a.date} (${ago}).`;
-    }
-    case 'bill-due-soon':
-      return `${a.title} — ${money} due ${a.date}${when ? ` (${when})` : ''}.`;
-    case 'budget-over':
-      return `${a.title} is over budget by ${money} this month.`;
-    case 'budget-near':
-      return `${a.title} — only ${money} left in this month's budget.`;
-    case 'goal-off-track':
-      return `${a.title} is behind pace${a.date ? ` for ${a.date}` : ''} — ${money} to go.`;
-    case 'low-balance':
-      return `${a.title} balance is ${a.amount < 0 ? '−' : ''}${money}.`;
-  }
-}
 
 const SEVERITY_STYLE: Record<AlertSeverity, string> = {
   critical: 'border-rose-200 bg-rose-50 dark:border-rose-900 dark:bg-rose-950/30',

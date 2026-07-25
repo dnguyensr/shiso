@@ -1,12 +1,14 @@
 import { app, BrowserWindow, shell, ipcMain, dialog } from 'electron';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { openDatabase, type ShisoDb } from './db/client.js';
 import { createBackend } from './backend.js';
 import { registerIpc } from './ipc.js';
 import { createTwelveDataProvider } from './prices/twelveData.js';
 import type { PriceProvider } from './prices/types.js';
 import { createDailyBackup, writeJsonAtomically } from './backup.js';
+import { isAllowedExternalUrl, isAllowedRendererNavigation } from './navigation.js';
 
 let dbHandle: ShisoDb | null = null;
 
@@ -23,6 +25,9 @@ function databasePath(): string {
 }
 
 function createWindow(): void {
+  const rendererFile = join(__dirname, '../renderer/index.html');
+  const devUrl = process.env['ELECTRON_RENDERER_URL'];
+  const trustedRendererUrl = devUrl || pathToFileURL(rendererFile).toString();
   const win = new BrowserWindow({
     width: 1320,
     height: 880,
@@ -32,7 +37,7 @@ function createWindow(): void {
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
     },
@@ -40,18 +45,26 @@ function createWindow(): void {
 
   win.on('ready-to-show', () => win.show());
 
-  // Open external links in the user's browser, never in-app.
+  // Open only ordinary web links in the user's browser, never in-app. Schemes
+  // such as file:, javascript:, data:, and custom protocol handlers stay denied.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isAllowedExternalUrl(url)) {
+      void shell.openExternal(url).catch((error) => console.error('Opening external URL failed:', error));
+    }
     return { action: 'deny' };
   });
 
+  const preventUnexpectedNavigation = (event: Electron.Event, url: string) => {
+    if (!isAllowedRendererNavigation(url, trustedRendererUrl)) event.preventDefault();
+  };
+  win.webContents.on('will-navigate', preventUnexpectedNavigation);
+  win.webContents.on('will-redirect', preventUnexpectedNavigation);
+
   // In dev electron-vite injects the renderer dev-server URL; in prod load the file.
-  const devUrl = process.env['ELECTRON_RENDERER_URL'];
   if (devUrl) {
     win.loadURL(devUrl);
   } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'));
+    win.loadFile(rendererFile);
   }
 }
 
