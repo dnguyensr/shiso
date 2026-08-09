@@ -126,6 +126,76 @@ test('maps a credit card and exposes the accessible baseline optimizer workflow'
   await expect(product).toHaveValue('wells-fargo-active-cash');
 });
 
+test('adds a capped custom legacy card from the optimizer UI', async () => {
+  await win.getByTestId('nav-rewards').click();
+  await win.getByPlaceholder('Legacy Bank').fill('E2E Legacy Bank');
+  await win.getByPlaceholder('Legacy Cash Card').fill('E2E Legacy Cash Card');
+  await win
+    .locator('label')
+    .filter({ hasText: 'Catch-all rate (%)' })
+    .first()
+    .locator('input')
+    .fill('3');
+  await win
+    .locator('label')
+    .filter({ hasText: 'Annual fee ($)' })
+    .first()
+    .locator('input')
+    .fill('49');
+  await win
+    .locator('label')
+    .filter({ hasText: 'Cap spend ($, optional)' })
+    .first()
+    .locator('input')
+    .fill('50');
+  await win
+    .locator('label')
+    .filter({ hasText: 'Cap period' })
+    .first()
+    .locator('select')
+    .selectOption('calendar_month');
+  await win.getByRole('button', { name: 'Add custom card' }).click();
+  await expect(win.getByText('Add a future terms version')).toBeVisible();
+  await expect(win.getByLabel(/Custom card/)).toHaveValue(/custom-/);
+});
+
+test('previews spend, compares another card, and reruns a saved analysis', async () => {
+  await win.getByTestId('nav-transactions').click();
+  await win.getByTestId('txn-add').click();
+  await win.getByTestId('txn-form-account').selectOption({ label: 'E2E Cash Card' });
+  await win.getByTestId('txn-form-date').fill('2026-08-09');
+  await win.getByTestId('txn-form-amount').fill('-100.00');
+  await win.getByTestId('txn-form-description').fill('E2E optimizer purchase');
+  await win.getByTestId('txn-form-submit').click();
+  await expect(win.getByText('E2E optimizer purchase')).toBeVisible();
+
+  await win.getByTestId('nav-rewards').click();
+  await win.getByText('Compare another catalog card', { exact: true }).click();
+  await expect(win.getByText('Prerequisites')).toBeVisible();
+  await win
+    .locator('label')
+    .filter({ hasText: 'Chase Freedom Unlimited' })
+    .getByRole('checkbox')
+    .uncheck();
+  await win
+    .locator('label')
+    .filter({ hasText: 'Wells Fargo Active Cash' })
+    .getByRole('checkbox')
+    .uncheck();
+  await win.getByRole('button', { name: 'Preview spending' }).click();
+  const eligibleMetric = win.getByText('Eligible spend').locator('..');
+  await expect(eligibleMetric).toContainText('$100.00');
+
+  await win.getByRole('button', { name: 'Run optimizer' }).click();
+  await expect(win.getByText(/Candidate .* vs current baseline/)).toBeVisible();
+  await expect(win.getByText(/Some results are provisional:/)).toBeVisible();
+  const firstRerun = win.getByTestId(/reward-rerun-/).first();
+  await expect(firstRerun).toBeVisible();
+  await firstRerun.click();
+  await expect(win.getByText(/Terms versions applied:/)).toBeVisible();
+  await expect(win.getByTestId(/reward-rerun-/)).toHaveCount(2);
+});
+
 test('editing an imported row preserves its original CSV dedup identity', async () => {
   await win.getByTestId('nav-transactions').click();
   await win.getByTestId('txn-search').fill('SHELL OIL 555');

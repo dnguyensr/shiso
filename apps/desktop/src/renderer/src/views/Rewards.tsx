@@ -216,6 +216,18 @@ export default function Rewards() {
       runs.refetch();
     },
   });
+  const rerunMutation = useMutation({
+    mutationFn: (runId: number) => api.rerunRewardOptimizerRun(runId),
+    onSuccess: (result) => {
+      setRunResult(result);
+      setPreview(result.result.preview);
+      runs.refetch();
+    },
+  });
+  const archiveMutation = useMutation({
+    mutationFn: (runId: number) => api.updateRewardOptimizerRun(runId, { archived: true }),
+    onSuccess: () => runs.refetch(),
+  });
   const customMutation = useMutation({
     mutationFn: () => {
       const baselineRateBps = Math.round(Number(customForm.baselineRate) * 100);
@@ -960,7 +972,7 @@ export default function Rewards() {
                 {runs.data!.slice(0, 10).map((run) => (
                   <div
                     key={run.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-800"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-800"
                   >
                     <span className="font-medium">
                       {run.label ||
@@ -969,6 +981,25 @@ export default function Rewards() {
                     <span className="text-slate-500">
                       {formatCurrency(run.result.portfolio.netRewardMinor)}
                     </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="ghost"
+                        disabled={rerunMutation.isPending}
+                        onClick={() => rerunMutation.mutate(run.id)}
+                        testId={`reward-rerun-${run.id}`}
+                      >
+                        Rerun with current terms
+                      </Button>
+                      {!run.archived && (
+                        <button
+                          className="text-xs text-slate-500 hover:underline"
+                          disabled={archiveMutation.isPending}
+                          onClick={() => archiveMutation.mutate(run.id)}
+                        >
+                          Archive
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

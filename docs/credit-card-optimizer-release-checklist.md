@@ -30,9 +30,12 @@ and the built app available:
 pnpm --filter @shiso/desktop test:e2e
 ```
 
-The E2E suite covers sandbox/navigation guards, account/import flows, backup
-restore, and the accessible baseline card-optimizer mapping path. The backup
-assertion is pinned to bundle version 9.
+The 11-test E2E suite covers sandbox/navigation guards, account/import flows,
+backup restore, custom capped-card entry, eligible-spend preview, prerequisite
+warnings, current-plus-one comparison, saved-run reruns, and the accessible
+baseline card-optimizer mapping path. The backup assertion is pinned to bundle
+version 9. Core also includes a 10,000-item optimizer performance regression
+guard.
 
 For a direct manual launch with `electron .`, rebuild the native dependency
 for Electron first, then restore the Node build after closing the app:

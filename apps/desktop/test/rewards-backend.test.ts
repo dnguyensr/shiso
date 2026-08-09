@@ -126,6 +126,41 @@ describe('credit-card rewards backend', () => {
     );
   });
 
+  it('can archive, rerun, and delete an immutable saved run', async () => {
+    const account = await backend.createAccount({ name: 'History card', type: 'credit_card' });
+    await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-08-09',
+      amount: -10_000,
+      description: 'History purchase',
+    });
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-08-01',
+      observationTo: '2026-08-31',
+      projectionFrom: '2026-08-01',
+      projectionTo: '2026-08-31',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      label: 'Original terms',
+    });
+
+    const archived = await backend.updateRewardOptimizerRun(run.id, { archived: true });
+    expect(archived.archived).toBe(true);
+    expect(archived.result).toEqual(run.result);
+
+    const rerun = await backend.rerunRewardOptimizerRun(run.id, '2026-08-10');
+    expect(rerun.id).not.toBe(run.id);
+    expect(rerun.label).toBe('Original terms (rerun)');
+    expect(rerun.termsAsOf).toBe('2026-08-10');
+    expect(rerun.result.portfolio.netRewardMinor).toBe(run.result.portfolio.netRewardMinor);
+
+    await backend.deleteRewardOptimizerRun(run.id);
+    expect(await backend.getRewardOptimizerRun(run.id)).toBeNull();
+    expect(await backend.getRewardOptimizerRun(rerun.id)).not.toBeNull();
+  });
+
   it('creates a custom legacy product and preserves appended terms versions', async () => {
     const custom = await backend.createCustomRewardProduct({
       issuer: 'Legacy Bank',

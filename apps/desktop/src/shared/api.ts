@@ -177,6 +177,11 @@ export interface RewardOptimizerRunDTO {
   result: RewardOptimizerRunResult;
 }
 
+export interface UpdateRewardOptimizerRunInput {
+  label?: string;
+  archived?: boolean;
+}
+
 export interface CategoryDTO {
   id: number;
   name: string;
@@ -701,6 +706,13 @@ export interface ShisoApi {
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
   getRewardOptimizerRun(id: number): Promise<RewardOptimizerRunDTO | null>;
+  updateRewardOptimizerRun(
+    id: number,
+    patch: UpdateRewardOptimizerRunInput,
+  ): Promise<RewardOptimizerRunDTO>;
+  deleteRewardOptimizerRun(id: number): Promise<void>;
+  /** Re-run a saved request with the current catalog terms as a new immutable run. */
+  rerunRewardOptimizerRun(id: number, termsAsOf?: string): Promise<RewardOptimizerRunDTO>;
 
   // Adapters
   listAdapters(): Promise<AdapterDTO[]>;
@@ -864,6 +876,9 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',
+  'updateRewardOptimizerRun',
+  'deleteRewardOptimizerRun',
+  'rerunRewardOptimizerRun',
   'listAdapters',
   'saveAdapter',
   'deleteAdapter',

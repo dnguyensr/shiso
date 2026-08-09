@@ -24,10 +24,10 @@ no cloud, no login, no bank-sync APIs. You feed it CSVs, it gives you the charts
 
 Monorepo (pnpm workspaces), TypeScript end-to-end:
 
-| Package | What it is |
-| --- | --- |
+| Package                          | What it is                                                                                                                                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`packages/core`](packages/core) | Framework-agnostic domain logic: CSV parsing, per-institution adapters, dedup, the categorization rules engine, and dashboard analytics. Pure functions over typed data — unit-tested without Electron. |
-| [`apps/desktop`](apps/desktop) | Electron app (via `electron-vite`): `src/main` (Node backend + SQLite), `src/preload` (typed IPC bridge), `src/renderer` (React + Vite + Tailwind UI). |
+| [`apps/desktop`](apps/desktop)   | Electron app (via `electron-vite`): `src/main` (Node backend + SQLite), `src/preload` (typed IPC bridge), `src/renderer` (React + Vite + Tailwind UI).                                                  |
 
 Data lives in a single local SQLite file in the OS app-data directory, accessed
 through Drizzle ORM. The React renderer talks to the Node backend over typed
@@ -39,16 +39,16 @@ Shiso ships declarative **adapters** for common US export formats (in
 [`packages/core/src/adapters/builtin.ts`](packages/core/src/adapters/builtin.ts)).
 Each account is assigned an adapter; unknown formats can be mapped in-app.
 
-| Institution | Adapter id(s) | Format notes |
-| --- | --- | --- |
-| Chase | `chase-bank`, `chase-credit` | Signed `Amount`; credit export includes a `Category` hint |
-| Bank of America | `bofa-bank`, `bofa-credit` | Bank export has a summary **preamble** before the `…,Running Bal.` header (skipped via `headerContains`) |
-| Wells Fargo | `wells-fargo` | **No header row** — columns mapped by index (`Date, Amount, *, Check#, Description`) |
-| Citi | `citi-credit` | Separate `Debit`/`Credit` columns |
-| American Express | `amex` | Charges exported positive → inverted so spending is negative |
-| Charles Schwab | `schwab-brokerage`, `schwab-positions` | Transaction history plus positions snapshots with cash/account-total capture |
-| Fidelity | `fidelity-brokerage`, `fidelity-positions` | Transaction history plus positions snapshots; exports without explicit cash/total are labeled securities-only |
-| Generic | `generic`, `generic-debit-credit` | Fallbacks for simple exports |
+| Institution      | Adapter id(s)                              | Format notes                                                                                                  |
+| ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| Chase            | `chase-bank`, `chase-credit`               | Signed `Amount`; credit export includes a `Category` hint                                                     |
+| Bank of America  | `bofa-bank`, `bofa-credit`                 | Bank export has a summary **preamble** before the `…,Running Bal.` header (skipped via `headerContains`)      |
+| Wells Fargo      | `wells-fargo`                              | **No header row** — columns mapped by index (`Date, Amount, *, Check#, Description`)                          |
+| Citi             | `citi-credit`                              | Separate `Debit`/`Credit` columns                                                                             |
+| American Express | `amex`                                     | Charges exported positive → inverted so spending is negative                                                  |
+| Charles Schwab   | `schwab-brokerage`, `schwab-positions`     | Transaction history plus positions snapshots with cash/account-total capture                                  |
+| Fidelity         | `fidelity-brokerage`, `fidelity-positions` | Transaction history plus positions snapshots; exports without explicit cash/total are labeled securities-only |
+| Generic          | `generic`, `generic-debit-credit`          | Fallbacks for simple exports                                                                                  |
 
 Synthetic sample files for several of these live in
 [`apps/desktop/fixtures/`](apps/desktop/fixtures). Formats are best-effort from
@@ -75,10 +75,10 @@ pnpm --filter @shiso/desktop test:e2e  # builds, switches native ABI, runs Elect
 `better-sqlite3` is a native addon, and there is **one** compiled binary that can
 match only **one** runtime ABI at a time:
 
-| Runtime | Uses the binary | ABI (`NODE_MODULE_VERSION`) |
-| --- | --- | --- |
-| **The app** (`pnpm dev`, Playwright E2E) | Electron's bundled Node | Electron 33 → **130** |
-| **Tests / smoke** (`pnpm test`, `pnpm --filter @shiso/desktop smoke`) | your system Node | Node 24 → **137** |
+| Runtime                                                               | Uses the binary         | ABI (`NODE_MODULE_VERSION`) |
+| --------------------------------------------------------------------- | ----------------------- | --------------------------- |
+| **The app** (`pnpm dev`, Playwright E2E)                              | Electron's bundled Node | Electron 33 → **130**       |
+| **Tests / smoke** (`pnpm test`, `pnpm --filter @shiso/desktop smoke`) | your system Node        | Node 24 → **137**           |
 
 If you see `Error: … was compiled against a different Node.js version using
 NODE_MODULE_VERSION 137 … requires 130` (or the reverse), the binary is built for
@@ -98,7 +98,7 @@ So a typical loop is: `run rebuild:electron` → `pnpm dev`; then `run rebuild:n
 the binary in the Node ABI** (they run the default install script), so rebuild for
 Electron again before launching the app.
 
-> Use `run rebuild:electron` — a bare `pnpm … rebuild` invokes pnpm's *built-in*
+> Use `run rebuild:electron` — a bare `pnpm … rebuild` invokes pnpm's _built-in_
 > rebuild command (Node ABI) instead of the script, which is the opposite of what
 > you want when targeting Electron.
 

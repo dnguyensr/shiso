@@ -136,6 +136,7 @@ import type {
   RewardOptimizerRunDTO,
   RewardOptimizerRunInput,
   RewardOptimizerRunResult,
+  UpdateRewardOptimizerRunInput,
   RewardProductDTO,
   RewardSpendPreviewDTO,
   RewardSpendPreviewItemDTO,
@@ -1074,6 +1075,46 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const getRewardOptimizerRun = async (id: number): Promise<RewardOptimizerRunDTO | null> => {
     const row = db.select().from(optimizerRuns).where(eq(optimizerRuns.id, id)).get();
     return row ? toRewardRunDTO(row) : null;
+  };
+
+  const updateRewardOptimizerRun = async (
+    id: number,
+    patch: UpdateRewardOptimizerRunInput,
+  ): Promise<RewardOptimizerRunDTO> => {
+    if (patch.label === undefined && patch.archived === undefined)
+      throw new Error('A run label or archive state is required');
+    const existing = db.select().from(optimizerRuns).where(eq(optimizerRuns.id, id)).get();
+    if (!existing) throw new Error(`Optimizer run not found: ${id}`);
+    const [updated] = db
+      .update(optimizerRuns)
+      .set({
+        ...(patch.label !== undefined ? { label: patch.label.trim() } : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+      })
+      .where(eq(optimizerRuns.id, id))
+      .returning()
+      .all();
+    if (!updated) throw new Error(`Optimizer run not found: ${id}`);
+    return toRewardRunDTO(updated);
+  };
+
+  const deleteRewardOptimizerRun = async (id: number): Promise<void> => {
+    const result = db.delete(optimizerRuns).where(eq(optimizerRuns.id, id)).run();
+    if (result.changes === 0) throw new Error(`Optimizer run not found: ${id}`);
+  };
+
+  const rerunRewardOptimizerRun = async (
+    id: number,
+    termsAsOf = new Date().toISOString().slice(0, 10),
+  ): Promise<RewardOptimizerRunDTO> => {
+    const existing = db.select().from(optimizerRuns).where(eq(optimizerRuns.id, id)).get();
+    if (!existing) throw new Error(`Optimizer run not found: ${id}`);
+    const request = existing.request as RewardOptimizerRunInput;
+    return runRewardOptimizer({
+      ...request,
+      termsAsOf,
+      label: request.label ? `${request.label} (rerun)` : 'Rerun',
+    });
   };
 
   // ---- adapters ------------------------------------------------------------
@@ -3289,6 +3330,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     runRewardOptimizer,
     listRewardOptimizerRuns,
     getRewardOptimizerRun,
+    updateRewardOptimizerRun,
+    deleteRewardOptimizerRun,
+    rerunRewardOptimizerRun,
     listAdapters,
     saveAdapter,
     deleteAdapter,
