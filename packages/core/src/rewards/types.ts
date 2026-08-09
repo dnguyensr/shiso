@@ -1,0 +1,321 @@
+import { z } from 'zod';
+
+/** A positive integer ratio. Rates are kept as ratios so reward math never
+ * depends on JavaScript floating point rounding. */
+export interface RewardRatio {
+  numerator: number;
+  denominator: number;
+}
+
+export type RewardCurrencyKind = 'cashback' | 'points' | 'miles';
+
+/**
+ * A reward unit and its human meaning. For Phase 1 cashback, one reward unit
+ * is one minor currency unit and the redemption ratio is 1:1. Points/miles
+ * can use a different redemption ratio without changing the earn rule shape.
+ */
+export interface RewardCurrency {
+  id: string;
+  kind: RewardCurrencyKind;
+  name: string;
+}
+
+export type RewardProductKind = 'credit_card' | 'debit_card';
+export type RewardProductStatus = 'active' | 'discontinued' | 'invite_only' | 'unknown';
+
+export type RewardRuleKind = 'base' | 'fallback' | 'bonus' | 'adjustment';
+export type RewardRuleScope = 'all_eligible_purchases';
+
+export type RewardCapMetric = 'eligible_spend';
+export type RewardCapPeriod =
+  'none' | 'calendar_month' | 'calendar_quarter' | 'calendar_year' | 'cardmember_year';
+
+export interface RewardCap {
+  id: string;
+  metric: RewardCapMetric;
+  /** Cap amount in minor currency units for eligible-spend caps. */
+  amountMinor: number;
+  period: RewardCapPeriod;
+  /** Required for cardmember-year caps. ISO date, usually account open date. */
+  anchorDate?: string;
+  /** Rules that share this pool consume the same cap state. */
+  sharedPoolId?: string;
+  /** Whether a purchase may be split at the cap boundary. */
+  splitTransactions: boolean;
+}
+
+export type RewardFactValue = boolean | string | number;
+
+export interface RewardRequirement {
+  key: string;
+  label: string;
+  expected?: RewardFactValue;
+}
+
+export type RewardCalculationGranularity = 'per_transaction' | 'per_period' | 'aggregate';
+export type RewardRoundingMode = 'floor' | 'nearest' | 'ceil';
+
+export interface RewardCalculation {
+  granularity: RewardCalculationGranularity;
+  rounding: RewardRoundingMode;
+}
+
+export interface RewardRule {
+  id: string;
+  kind: RewardRuleKind;
+  scope: RewardRuleScope;
+  /** Earned reward units per one minor unit of eligible spend. */
+  earnRate: RewardRatio;
+  rewardCurrencyId: string;
+  /** Minor currency value per one reward unit. */
+  redemptionValue: RewardRatio;
+  cap?: RewardCap;
+  requirements?: readonly RewardRequirement[];
+  /** Rule applied when this rule is capped or otherwise has overflow. */
+  fallbackRuleId?: string;
+}
+
+export type ProductCostKind = 'annual_fee' | 'membership' | 'other';
+export type ProductCostCadence = 'annual' | 'monthly' | 'one_time';
+
+export interface ProductCost {
+  id: string;
+  kind: ProductCostKind;
+  cadence: ProductCostCadence;
+  amountMinor: number;
+  label: string;
+  required: boolean;
+}
+
+export interface ProductSource {
+  id: string;
+  url: string;
+  title: string;
+  retrievedAt: string;
+  reviewedAt: string;
+  notes?: string;
+}
+
+/** Immutable economic terms for one product/variant and effective date. */
+export interface RewardProductVersion {
+  id: string;
+  productId: string;
+  variantId?: string;
+  displayName: string;
+  productKind: RewardProductKind;
+  status: RewardProductStatus;
+  currency: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  recordedAt: string;
+  supersedesVersionId?: string;
+  baseRuleId: string;
+  rules: readonly RewardRule[];
+  costs?: readonly ProductCost[];
+  calculation?: RewardCalculation;
+  sources?: readonly ProductSource[];
+  /** Built-in/reviewed facts are verified; custom facts are user supplied. */
+  dataQuality?: 'verified' | 'partial' | 'user_supplied';
+}
+
+export type RewardSpendEligibility = 'eligible' | 'excluded' | 'ambiguous';
+
+/** A normalized spend line supplied by the backend or a test fixture. */
+export interface RewardSpendItem {
+  id: string;
+  /** Evaluation date. The backend may project an observed transaction onto it. */
+  date: string;
+  /** Optional original ledger date for explanations and audit. */
+  originalDate?: string;
+  /** Positive purchase; negative refund/credit. */
+  amountMinor: number;
+  currency: string;
+  eligibility?: RewardSpendEligibility;
+  /** Links a refund to the purchase whose cap tranche it reverses. */
+  refundOfId?: string;
+}
+
+export interface RewardEvaluationPeriod {
+  from: string;
+  to: string;
+}
+
+export interface RewardEvaluationContext {
+  facts?: Readonly<Record<string, RewardFactValue | undefined>>;
+  period: RewardEvaluationPeriod;
+  /** Whether required costs should be included in net value. */
+  includeCosts?: boolean;
+  /** Full cadence charge or time-proportional charge for this scenario. */
+  costTreatment?: 'full' | 'prorated';
+}
+
+export type RewardEvaluationStatus = 'eligible' | 'provisional' | 'ineligible';
+
+export type RewardWarningCode =
+  | 'MISSING_PREREQUISITE'
+  | 'UNMET_PREREQUISITE'
+  | 'UNSUPPORTED_SCOPE'
+  | 'UNSUPPORTED_CAP'
+  | 'CAP_OVERFLOW_UNMODELED'
+  | 'MISSING_CAP_ANCHOR'
+  | 'OUTSIDE_PERIOD'
+  | 'CURRENCY_MISMATCH'
+  | 'INVALID_SPEND'
+  | 'UNKNOWN_REWARD_CURRENCY'
+  | 'UNKNOWN_RULE'
+  | 'RULE_CYCLE'
+  | 'UNSUPPORTED_PRODUCT'
+  | 'UNMODELED_REFUND';
+
+export interface RewardWarning {
+  code: RewardWarningCode;
+  message: string;
+  ruleId?: string;
+  spendItemId?: string;
+}
+
+export interface RewardSegment {
+  spendItemId: string;
+  date: string;
+  periodKey: string;
+  ruleId: string;
+  amountMinor: number;
+  rewardValueMinor: number;
+  /** The cap pool state after this segment, when the rule is capped. */
+  capPoolId?: string;
+}
+
+export interface RewardCapUsage {
+  capId: string;
+  poolId: string;
+  periodKey: string;
+  limitMinor: number;
+  usedMinor: number;
+  remainingMinor: number;
+}
+
+export interface RewardCostLine {
+  costId: string;
+  label: string;
+  amountMinor: number;
+}
+
+export interface RewardEvaluation {
+  productId: string;
+  productVersionId: string;
+  status: RewardEvaluationStatus;
+  eligibleSpendMinor: number;
+  grossRewardMinor: number;
+  costsMinor: number;
+  netRewardMinor: number;
+  effectiveRateBps: number | null;
+  segments: readonly RewardSegment[];
+  capUsage: readonly RewardCapUsage[];
+  costs: readonly RewardCostLine[];
+  warnings: readonly RewardWarning[];
+}
+
+export interface PortfolioAllocation {
+  spendItemId: string;
+  productId: string;
+  amountMinor: number;
+  rewardValueMinor: number;
+}
+
+export interface PortfolioEvaluation {
+  status: RewardEvaluationStatus;
+  eligibleSpendMinor: number;
+  grossRewardMinor: number;
+  costsMinor: number;
+  netRewardMinor: number;
+  allocations: readonly PortfolioAllocation[];
+  perProduct: readonly RewardEvaluation[];
+  warnings: readonly RewardWarning[];
+}
+
+const ratioSchema = z.object({
+  numerator: z.number().int().nonnegative(),
+  denominator: z.number().int().positive(),
+});
+
+const requirementSchema = z.object({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  expected: z.union([z.boolean(), z.string(), z.number()]).optional(),
+});
+
+const capSchema = z.object({
+  id: z.string().min(1),
+  metric: z.literal('eligible_spend'),
+  amountMinor: z.number().int().positive(),
+  period: z.enum([
+    'none',
+    'calendar_month',
+    'calendar_quarter',
+    'calendar_year',
+    'cardmember_year',
+  ]),
+  anchorDate: z.string().optional(),
+  sharedPoolId: z.string().optional(),
+  splitTransactions: z.boolean(),
+});
+
+const ruleSchema: z.ZodType<RewardRule> = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['base', 'fallback', 'bonus', 'adjustment']),
+  scope: z.literal('all_eligible_purchases'),
+  earnRate: ratioSchema,
+  rewardCurrencyId: z.string().min(1),
+  redemptionValue: ratioSchema,
+  cap: capSchema.optional(),
+  requirements: z.array(requirementSchema).optional(),
+  fallbackRuleId: z.string().min(1).optional(),
+});
+
+const costSchema: z.ZodType<ProductCost> = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['annual_fee', 'membership', 'other']),
+  cadence: z.enum(['annual', 'monthly', 'one_time']),
+  amountMinor: z.number().int().nonnegative(),
+  label: z.string().min(1),
+  required: z.boolean(),
+});
+
+const sourceSchema: z.ZodType<ProductSource> = z.object({
+  id: z.string().min(1),
+  url: z.string().url(),
+  title: z.string().min(1),
+  retrievedAt: z.string().min(1),
+  reviewedAt: z.string().min(1),
+  notes: z.string().optional(),
+});
+
+export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.object({
+  id: z.string().min(1),
+  productId: z.string().min(1),
+  variantId: z.string().min(1).optional(),
+  displayName: z.string().min(1),
+  productKind: z.enum(['credit_card', 'debit_card']),
+  status: z.enum(['active', 'discontinued', 'invite_only', 'unknown']),
+  currency: z.string().length(3),
+  effectiveFrom: z.string().min(10),
+  effectiveTo: z.string().min(10).optional(),
+  recordedAt: z.string().min(1),
+  supersedesVersionId: z.string().min(1).optional(),
+  baseRuleId: z.string().min(1),
+  rules: z.array(ruleSchema),
+  costs: z.array(costSchema).optional(),
+  calculation: z
+    .object({
+      granularity: z.enum(['per_transaction', 'per_period', 'aggregate']),
+      rounding: z.enum(['floor', 'nearest', 'ceil']),
+    })
+    .optional(),
+  sources: z.array(sourceSchema).optional(),
+  dataQuality: z.enum(['verified', 'partial', 'user_supplied']).optional(),
+});
+
+/** Validate a catalog/product version before it reaches the evaluator. */
+export function parseRewardProductVersion(value: unknown): RewardProductVersion {
+  return rewardProductVersionSchema.parse(value);
+}

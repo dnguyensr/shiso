@@ -14,6 +14,17 @@ import {
   holdingSnapshots,
   importBatches,
   investmentTransactions,
+  accountProductLinks,
+  accountRewardProfiles,
+  catalogSources,
+  optimizerRuns,
+  paymentProducts,
+  paymentProductVersions,
+  productCosts,
+  productVersionSources,
+  rewardCaps,
+  rewardCurrencies,
+  rewardRules,
   rules,
   securities,
   tags,
@@ -24,8 +35,8 @@ import {
 } from './db/schema.js';
 import type { ExportBundle } from '../shared/api.js';
 
-const EXPORT_VERSION = 8;
-export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8]);
+const EXPORT_VERSION = 9;
+export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
 type BundleTable = Exclude<keyof ExportBundle, 'version' | 'exportedAt'>;
 type ColumnShape = {
@@ -54,6 +65,17 @@ const BUNDLE_TABLES = [
   ['holdingSnapshots', holdingSnapshots, 7],
   ['holdingSnapshotItems', holdingSnapshotItems, 7],
   ['transactionImportIdentities', transactionImportIdentities, 8],
+  ['paymentProducts', paymentProducts, 9],
+  ['paymentProductVersions', paymentProductVersions, 9],
+  ['rewardCurrencies', rewardCurrencies, 9],
+  ['rewardCaps', rewardCaps, 9],
+  ['rewardRules', rewardRules, 9],
+  ['productCosts', productCosts, 9],
+  ['catalogSources', catalogSources, 9],
+  ['productVersionSources', productVersionSources, 9],
+  ['accountProductLinks', accountProductLinks, 9],
+  ['accountRewardProfiles', accountRewardProfiles, 9],
+  ['optimizerRuns', optimizerRuns, 9],
 ] as const satisfies readonly (readonly [BundleTable, unknown, number])[];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -88,9 +110,11 @@ export function validateExportBundle(value: unknown): asserts value is ExportBun
 
     const columns = getTableColumns(table as never) as Record<string, ColumnShape>;
     for (const [index, row] of payload.entries()) {
-      if (!isRecord(row)) throw new Error(`Invalid backup file: ${name}[${index}] must be an object`);
+      if (!isRecord(row))
+        throw new Error(`Invalid backup file: ${name}[${index}] must be an object`);
       for (const key of Object.keys(row)) {
-        if (!(key in columns)) throw new Error(`Invalid backup file: ${name}[${index}].${key} is not recognized`);
+        if (!(key in columns))
+          throw new Error(`Invalid backup file: ${name}[${index}].${key} is not recognized`);
       }
       for (const [key, column] of Object.entries(columns)) {
         const present = Object.prototype.hasOwnProperty.call(row, key);
@@ -128,7 +152,10 @@ export async function writeJsonAtomically(
   fileSystem: BackupFileSystem = nodeFileSystem,
 ): Promise<void> {
   await fileSystem.mkdir(dirname(targetPath), { recursive: true });
-  const temporaryPath = join(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`);
+  const temporaryPath = join(
+    dirname(targetPath),
+    `.${basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`,
+  );
   try {
     await fileSystem.writeFile(temporaryPath, JSON.stringify(value, null, 2), 'utf8');
     await fileSystem.rename(temporaryPath, targetPath);
@@ -157,7 +184,13 @@ export async function createDailyBackup(options: {
   retain?: number;
   fileSystem?: BackupFileSystem;
 }): Promise<DailyBackupResult> {
-  const { directory, exportData, now = new Date(), retain = 7, fileSystem = nodeFileSystem } = options;
+  const {
+    directory,
+    exportData,
+    now = new Date(),
+    retain = 7,
+    fileSystem = nodeFileSystem,
+  } = options;
   const targetPath = join(directory, `shiso-backup-${localDateStamp(now)}.json`);
   await fileSystem.mkdir(directory, { recursive: true });
   const pruneExpired = async (): Promise<void> => {
@@ -178,7 +211,8 @@ export async function createDailyBackup(options: {
   }
 
   const bundle = await exportData();
-  if (bundle.version !== EXPORT_VERSION) throw new Error(`Cannot write automatic backup version ${bundle.version}`);
+  if (bundle.version !== EXPORT_VERSION)
+    throw new Error(`Cannot write automatic backup version ${bundle.version}`);
   await writeJsonAtomically(targetPath, bundle, fileSystem);
   await pruneExpired();
   return { created: true, path: targetPath };

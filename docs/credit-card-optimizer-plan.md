@@ -1,0 +1,658 @@
+# On-demand card optimizer plan
+
+Status: Slice 0/1 implemented; catalog/API/UI pending  
+Prepared: 2026-08-09  
+Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
+
+## Decision summary
+
+Shiso should add an optional **Card Optimizer** module that runs locally against the user's imported spending. The first release answers two questions:
+
+1. **Current cards:** which already-owned catch-all card should receive otherwise-unbonused spend, and when should a capped card hand off to another card?
+2. **One other card:** how would the best eligible catalog candidate compare with the user's current baseline, after explicit fees and prerequisites?
+
+Phase 1 evaluates only the base reward that applies to ordinary eligible purchases without a spending-category restriction. It supports monthly, calendar-quarter, calendar-year, and cardmember-year caps from the start. It does not optimize dining, travel, rotating categories, sign-up bonuses, transfer partners, or relationship-balance tiers yet.
+
+The long-lived architectural decisions are:
+
+- Model a payment product separately from its immutable, effective-dated terms versions.
+- Represent earn rules, caps, prerequisites, fees, reward currency, redemption value, and calculation/rounding behavior independently. A marketing headline is not itself a cash value.
+- Use one evaluator for built-in and user-created legacy/custom products.
+- Give every analysis an observation window, a projection horizon, and a separate **terms-as-of date**.
+- Save a complete immutable analysis snapshot, including exact product-version IDs and an engine version.
+- Keep runtime analysis offline. Initial catalog updates ship with Shiso releases; developer research/review is a separate workflow using primary issuer sources.
+- Store no card number, CVV, expiration date, login, or other credential. An account maps only to a catalog identity/version and user-supplied reward settings.
+
+## Why the model cannot be just `card -> percentage`
+
+Current issuer terms already demonstrate the dimensions the model must preserve:
+
+- Chase currently describes Freedom Unlimited as unlimited 1.5% on ordinary purchases, with separate category and portal rates. Its terms also exclude cash advances, cash-like transactions, fees, and other non-purchases. [Official Chase product and offer terms](https://creditcards.chase.com/cash-back-credit-cards/freedom/unlimited)
+- Wells Fargo currently describes Active Cash as two cents per dollar of net purchases and says cash rewards are unlimited unless stated otherwise; its terms also specify calculation behavior and ineligible transaction classes. [Official Wells Fargo terms](https://www.wellsfargo.com/credit-cards/active-cash/terms/?tabularIndicator=N)
+- Robinhood currently awards different base points depending on Gold membership, allows multiple redemption methods with different values, and requires the appropriate account/membership for the headline outcome. [Official Robinhood rewards rules](https://api.robinhood.com/creditcard/legal/reward-terms) and [Gold Card page](https://robinhood.com/creditcard/)
+- PayPal Debit currently requires a category election each month and caps the selected-category bonus at $1,000 of spend per calendar month. That is out of Phase 1, but it proves the need for effective-dated elections, category matching, and cap pools later. [Official PayPal category guide](https://www.paypal.com/us/digital-wallet/rewards/rewards-categories)
+- U.S. Bank's Cash+/Shopper flows likewise require periodic category selection, and available categories can change. [Official U.S. Bank category-selection help](https://www.usbank.com/customer-service/knowledge-base/KB0069468.html)
+
+These are examples of rule shapes, not endorsements or a promise that the terms will still be current when implementation begins. Every seeded product must be reverified against its official program terms on the day its catalog version is reviewed.
+
+## Product principles
+
+### Trust before coverage
+
+It is better to show six verified products with their conditions and source dates than dozens of marketing percentages with hidden assumptions. Every result must identify:
+
+- the terms version and effective/observed date used;
+- source and last review date;
+- required memberships, accounts, or redemption methods;
+- cap use and overflow;
+- excluded or uncertain spend;
+- gross rewards, explicit costs, net value, and effective rate;
+- whether a number is exact, estimated, or blocked by missing data.
+
+### Deterministic and explainable
+
+The same inputs, catalog versions, settings, and engine version must produce byte-for-byte equivalent normalized results. The UI should be able to explain every candidate as a small set of reward tranches, for example: “3% on the first $10,000 in this calendar year; 2% on the remaining $14,000.”
+
+### Local-first
+
+Transactions never leave the machine. The initial production app does not scrape issuer websites. Research tooling may run during development, but a reviewed, validated catalog snapshot ships with an app release and is inserted append-only.
+
+### Advice boundaries
+
+The tool estimates rewards, not approval odds, credit-score impact, taxes, interest, or suitability. Results should say “best estimated rewards under these assumptions,” not “you should apply.” If the user carries a balance, the UI should warn that interest can overwhelm rewards and should not attempt an APR optimizer in this phase.
+
+## Phase 1 scope: baseline catch-all cash back
+
+### Included
+
+- On-demand runs over a user-selected historical observation window, defaulting to the last 12 complete months.
+- A forward evaluation horizon, defaulting to 12 months beginning on the terms-as-of date, so fees, cap resets, and “annual value” use the same dates.
+- USD only. Non-USD accounts are excluded with a visible explanation.
+- Map each Shiso credit-card account to:
+  - a built-in catalog product;
+  - a discontinued/legacy catalog product; or
+  - a custom product created from a flat-rewards template.
+- Flat catch-all rates such as 1.5%, 2%, or a conditional 3%.
+- Spend caps that reset monthly, quarterly, annually, or on a cardmember anniversary.
+- A lower fallback catch-all rate after a cap, including zero.
+- Product annual fees and mandatory membership costs, with user-controlled cost treatment.
+- Prerequisites that can be answered as simple facts in Phase 1, such as membership active, required account present, or required redemption method selected.
+- Exact issuer-specific reward calculation/rounding when known; conservative estimate plus a warning when unknown.
+- Compare:
+  - each current card as a single-card destination;
+  - the optimized current-card catch-all sequence when caps matter;
+  - each selected catalog candidate as the one new card;
+  - current portfolio versus current portfolio plus one candidate.
+- Persist, reopen, label, and delete completed analyses.
+
+### Explicitly deferred
+
+- Category bonuses, merchant offers, MCC-level matching, portals, mobile-wallet bonuses, rotating categories, and user-selected categories.
+- Relationship tiers such as invested/deposit-balance boosts.
+- Points/miles transfer partners and subjective travel valuations, beyond the minimum reward-currency/redemption primitives needed to value a conditional cash redemption correctly.
+- Sign-up bonuses, minimum-spend requirements, issuer application rules, approval likelihood, and hard-pull effects.
+- APR, carried-balance interest, balance transfers, utilization, and credit-score advice.
+- Foreign-transaction fees and currency conversion.
+- Business-card tax treatment or personal/business transaction separation.
+- Authorized-user-specific offers and targeted promotions.
+
+## Phase 1 user journey
+
+### 1. Set up cards
+
+The optimizer starts with every Shiso account whose type is `credit_card` and offers an “Add another payment card” path for a rewards debit card later.
+
+For each account, the user can:
+
+- search issuer and product name, including discontinued products;
+- inspect the version, effective date, headline base rate, cap, fee, requirements, and source review date;
+- select “My terms are different” and pin a different known version;
+- choose “Custom/legacy card” and enter name, catch-all rate, cap/reset/fallback, fee, effective date, and notes;
+- edit a custom card by creating a new version, never by rewriting a version used by a saved run.
+
+The UI must never request a full card number. The existing local account name remains the user's private label.
+
+### 2. Choose the goal
+
+Phase 1 exposes two clear goals:
+
+- **Optimize cards I already have**
+- **Compare one other catch-all card**
+
+Common controls are observation window, projection horizon/method, spending accounts, current cards, terms-as-of date, fee assumptions, and prerequisite answers. The second goal adds catalog candidate filters such as no annual fee, product availability, and issuer.
+
+### 3. Review eligible spending
+
+Before running, show:
+
+- total net purchase spend;
+- excluded transfers/payments, income, fees, cash-like transactions, non-USD rows, and rows needing review;
+- uncategorized or ambiguous transactions;
+- manual include/exclude overrides for this run.
+
+Phase 1 may use Shiso's existing transfer and category information, but it must not claim that every negative credit-card row earns rewards. Card payments, cash advances, interest, annual fees, returned payments, and cash equivalents are common exclusions.
+
+### 4. View results
+
+Lead with the comparison, not a card advertisement:
+
+- current observed baseline;
+- best current single card;
+- best current capped-card sequence;
+- best selected outside candidate;
+- incremental projected value over the current baseline (labeled annual only for a 12-month horizon);
+- gross rewards, costs, net value, and effective rate;
+- spend needed to break even on incremental costs;
+- cap timeline and overflow card;
+- prerequisites and assumptions;
+- confidence/data-quality flags;
+- source links and “reviewed on” date.
+
+Allow drill-down by month and reward tranche, plus “why this won” and “why this did not win.” Do not show affiliate rankings or default to sorting on a sign-up bonus.
+
+## Date and version semantics
+
+This feature needs three distinct time concepts:
+
+1. **Observation window**: the historical transactions used to build the spending profile.
+2. **Projection horizon**: the future/scenario dates over which rewards, cap resets, and recurring costs are evaluated. Phase 1 defaults to 12 months beginning on the terms-as-of date.
+3. **Terms-as-of date**: the starting product terms and availability used for the counterfactual forecast; it normally equals the projection start.
+
+The default optimizer is a forecast: it applies terms valid on the terms-as-of date to the selected historical spending profile, projected into the evaluation horizon. With the default 12-month observation and projection, preserve month-of-year seasonality and stable transaction ordering while rebasing dates. A shorter or incomplete observation window requires an explicit projection method and an `ESTIMATED_SPEND` warning rather than silent annualization. It does not apply each original transaction's historical card terms, because the question is “what should handle similar spend now?”
+
+Within the projection horizon, follow any future terms version whose effective date was already known and recorded when the run was created. If a version has a known end but no reviewed successor, do not extrapolate it silently: mark the uncovered portion unknown and make the candidate provisional. A version discovered or corrected after the run cannot affect the saved result.
+
+A later “reconstruct rewards actually earned” report may use transaction-date terms. That is a different analysis mode and should not be conflated with the optimizer.
+
+Every run stores its observation window, projection method/horizon, projected spend items, and exact selected version IDs. A product change creates a new effective-dated version. A research correction creates a superseding catalog record while retaining the erroneous record for old-run reproduction. No catalog update recalculates a saved run automatically; the UI may offer “rerun using current terms” as a new run.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  T[Local transactions] --> P[Eligible-spend profile]
+  A[Account-to-product mappings] --> E[Rewards evaluator]
+  C[Versioned reviewed catalog] --> E
+  U[Run assumptions and prerequisites] --> E
+  P --> E
+  E --> O[Catch-all optimizer]
+  O --> R[Immutable saved run]
+  R --> UI[Card Optimizer UI]
+```
+
+### Repository boundaries
+
+- `packages/core/src/rewards/`: pure domain types, eligibility normalization, exact reward evaluation, cap calendar logic, portfolio optimizer, explanations, and tests.
+- `packages/card-catalog/`: schema-validated built-in product facts, source metadata, review tooling, fixtures, and catalog validation. It contains no user data and performs no runtime network access.
+- `apps/desktop/src/main/`: Drizzle tables, migration 13+, append-only catalog seeding, account mappings, analysis queries, and backup/restore.
+- `apps/desktop/src/shared/api.ts`: typed DTOs and IPC methods.
+- `apps/desktop/src/renderer/src/views/CardOptimizer.tsx`: setup, run builder, results, history, and custom-product editor.
+- `apps/desktop/src/renderer/src/modules.ts`: optional module registration and onboarding/settings copy.
+
+The evaluator accepts plain typed inputs and has no SQLite, Electron, React, or HTTP dependency. The backend is responsible for resolving database rows into a complete evaluator request.
+
+## Core domain model
+
+### Product identity versus terms version
+
+`PaymentProduct` is the stable identity: issuer, family, product kind (`credit_card` or `debit_card`), and stable slug. Name, availability, fee, reward terms, and issuer wording live in `PaymentProductVersion` because all can change.
+
+`PaymentProductVersion` contains:
+
+- globally stable version ID and product ID;
+- variant/entitlement track for grandfathered programs;
+- `effectiveFrom` and optional known `effectiveTo`;
+- `observedAt`, `recordedAt`, and source review date;
+- `supersedesVersionId` for catalog corrections;
+- availability state, display name, currency, and region;
+- reward calculation granularity and rounding policy;
+- structured fee and prerequisite references;
+- data quality (`verified`, `partial`, `user_supplied`) and notes;
+- a canonical-content hash.
+
+Selection for a current run starts with the newest non-superseded record effective on the terms-as-of date within the selected variant, then follows only scheduled successor versions already present in that run's catalog snapshot. Saved runs use their pinned IDs directly.
+
+### Reward currency and redemption
+
+Do not store “3 points” as “3%.” Separate:
+
+- earn quantity and reward currency;
+- redemption option and unit value;
+- eligibility/prerequisite for that redemption option.
+
+Rates use integer rational numbers, not floating point. A rule can express reward units per spend unit exactly, and a redemption valuation converts earned units to integer minor currency units under a documented rounding policy. Phase 1's simple cash-back rules become a straightforward specialization.
+
+This also lets the result distinguish “3 points per dollar” from “3% cash back only when redeemed through a qualifying method.” User-selected point valuations arrive later without a schema replacement.
+
+### Reward rules
+
+Each version owns an ordered set of immutable `RewardRule` records:
+
+- kind: `base`, `bonus`, `fallback`, or `adjustment`;
+- scope matcher, using a versioned JSON condition DSL;
+- earn-rate rational;
+- reward currency;
+- optional shared cap pool;
+- prerequisite condition;
+- stacking group and priority;
+- fallback rule reference;
+- calculation and rounding override when necessary.
+
+Phase 1 only evaluates rules whose scope is `all_eligible_purchases`. Future matchers include reward category, merchant/MCC, purchase channel, portal, mobile wallet, selected category, promotion window, geography, and transaction amount. Unknown matcher versions fail closed rather than silently earning the base rate.
+
+### Caps
+
+`RewardCap` is a reusable rule component with:
+
+- metric: eligible spend, earned units, or reward value;
+- amount in the metric's integer unit;
+- reset cadence: calendar month, calendar quarter, calendar year, cardmember year, or no reset;
+- reset anchor and timezone policy;
+- shared-pool key for multiple rules drawing from one cap;
+- overflow/fallback rule;
+- whether a transaction may split at the cap boundary.
+
+Cap state is scoped to a candidate card and period. The engine exposes cap utilization and remaining room as result data rather than burying it in an explanation string.
+
+### Prerequisites, fees, and user settings
+
+Use a versioned condition DSL for product requirements, initially supporting booleans and enumerated choices:
+
+- membership active;
+- linked account present;
+- redemption method;
+- enrollment completed;
+- account open date known.
+
+Later conditions can add relationship balance tiers, selected reward categories, residency, and channel constraints. Unknown/unanswered required facts make the candidate ineligible or provisional, never implicitly satisfied.
+
+Fees/costs are structured records with kind, amount, cadence, effective dates, waiver condition, and allocation policy. Results show both:
+
+- **gross reward value**; and
+- **net value under the user's cost assumptions**.
+
+For an existing card, an already-committed annual fee may be shown as sunk for the immediate routing decision and as avoidable for a renewal decision. For a candidate card, incremental mandatory cost is included by default. Bundled memberships must be user-adjustable because their non-card benefits may have independent value.
+
+### Spending profile
+
+The evaluator should receive a privacy-minimized `SpendItem` shape:
+
+- stable run-local ID and optional source transaction ID;
+- original posted date and projected evaluation date;
+- positive eligible-spend amount in minor units;
+- currency;
+- refund/adjustment relation when known;
+- normalized Shiso category, merchant, and future reward-category evidence;
+- eligibility state and reason;
+- user override state.
+
+Descriptions are not needed by the catch-all evaluator and should be omitted from saved optimizer snapshots unless a future matcher requires them.
+
+## SQLite plan
+
+Migration 13 should establish the stable identity/version/run boundary even though Phase 1 populates only its catch-all subset.
+
+| Table                      | Purpose                                                                              | Phase 1 behavior                                              |
+| -------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| `payment_products`         | Stable built-in or custom identity                                                   | Append stable IDs; archive, never hard-delete if referenced   |
+| `payment_product_versions` | Effective-dated immutable terms and calculation metadata                             | Built-in and custom versions use the same shape               |
+| `reward_currencies`        | Cashback/points/miles unit definition                                                | Seed cash plus currencies needed by verified Phase 1 products |
+| `reward_rules`             | Ordered earn/fallback rules with versioned matcher JSON                              | Only catch-all scopes execute in Phase 1                      |
+| `reward_caps`              | Spend/reward cap and reset rules                                                     | Monthly, quarterly, calendar-year, cardmember-year            |
+| `product_costs`            | Annual fee or required membership cost                                               | Explicit gross/net comparison                                 |
+| `product_prerequisites`    | Structured eligibility/entitlement requirements                                      | Simple facts only                                             |
+| `catalog_sources`          | Official URL, title, retrieved/reviewed dates, effective-date evidence, content hash | At least one primary source per verified economic fact set    |
+| `product_version_sources`  | Many-to-many source linkage                                                          | Preserves evidence for each version                           |
+| `account_product_links`    | Shiso account to product/variant mapping                                             | One active link per account, with optional pinned version     |
+| `account_reward_profiles`  | Effective-dated user facts/elections/valuation settings                              | Basic prerequisite answers now; category elections later      |
+| `optimizer_runs`           | Immutable request/result snapshot                                                    | Engine/catalog version, inputs, outputs, warnings, timestamps |
+
+Use text UUIDs/stable slugs for catalog-owned IDs and integer local IDs only where appropriate. All monetary values remain integer minor units. Rational earn/redemption values use integer numerator/denominator columns. JSON fields always carry an explicit `schemaVersion` and are parsed through Zod before use.
+
+Database constraints and validators must enforce:
+
+- product-version and rule IDs are immutable;
+- no supersession cycles;
+- valid date ordering;
+- positive rational denominators;
+- cap metric/unit compatibility;
+- fallback rules belong to the same product version;
+- built-in catalog facts cannot be edited through user APIs;
+- referenced custom versions can be archived but not deleted;
+- account mappings point only to compatible account/product kinds;
+- saved runs are insert-only except label/archive state.
+
+### Backup and restore
+
+The current portable bundle is version 8. The first optimizer schema raises it to version 9 and adds all catalog, custom product, account mapping/profile, and optimizer run tables. Older v1-v8 backups restore with empty optimizer data. Restore order must preserve product/version/rule dependencies before account links and runs.
+
+Although built-in facts can be reseeded, include the exact referenced versions and source metadata in backups so a restored saved run remains explainable even after the bundled catalog advances. Device-local secrets remain excluded; this feature introduces none.
+
+## Catalog packaging and maintenance
+
+### Source format
+
+Store reviewed catalog entries as small, human-readable JSON or TypeScript data files grouped by issuer/product, validated by the same Zod contracts used at seed time. Each economic fact set includes:
+
+- official issuer program/product URL;
+- retrieved and reviewed timestamps;
+- issuer-published/effective date when available;
+- extracted structured facts, not a copied terms document;
+- short reviewer note for ambiguity;
+- content fingerprint/hash and review status.
+
+Issuer terms, not blogs or affiliate sites, are authoritative. Secondary sources may flag a possible change but cannot by themselves move a product to `verified`.
+
+### Append-only seeding
+
+Unlike the current built-in adapter upsert, catalog version seeding uses stable IDs and `ON CONFLICT DO NOTHING` for immutable version/rule/source rows. A corrected or changed record receives a new ID. Stable product identity metadata may be updated only when it does not alter historical economics; display fields needed for old results are also snapshotted in the version/run.
+
+### Developer review workflow
+
+Add scripts such as:
+
+- `pnpm catalog:validate`: schema, constraints, canonical hashes, rule reachability, cap/fallback integrity, and golden calculations;
+- `pnpm catalog:review-due`: list active products not reviewed within the configured interval;
+- `pnpm catalog:check-sources`: developer-only request that checks official source availability and fingerprints for likely changes;
+- `pnpm catalog:diff <product>`: semantic diff of two versions;
+- `pnpm catalog:add-version <product>`: scaffold a new immutable version and evidence record.
+
+A source-content change opens a review task; it never automatically changes rates. The reviewer determines whether the change is economic, editorial, a promotion, or an availability change, adds a version/correction, updates fixtures, and records the effective-date confidence.
+
+Suggested review cadence:
+
+- active/volatile products and promotions: monthly;
+- ordinary active products: quarterly;
+- discontinued products still mapped by users: semiannually or upon user report;
+- all shipped Phase 1 products: mandatory recheck before release.
+
+CI should fail on stale review dates only for the small release-critical catalog, and warn for broader legacy coverage. Runtime should display staleness rather than pretend stale facts are current.
+
+### Future catalog delivery
+
+Phase 1 catalog updates ride with signed Shiso application releases. A later opt-in remote catalog can download a signed manifest, verify signature and schema version, and append versions locally. It must retain the bundled fallback and never send transaction or account data to the catalog service.
+
+## Eligible-spend normalization
+
+Add a backend profile builder that reads only the selected accounts/range and emits normalized `SpendItem`s. Default policy:
+
+- include net ordinary purchase spend;
+- exclude transfers/card payments and transfer-kind categories;
+- exclude income and zero-value rows;
+- net identifiable refunds/credits against eligible spend and cap state;
+- exclude known interest, fees, balance transfers, cash advances, cash equivalents, and returned payments;
+- exclude rows still in Shiso's review queue;
+- flag rather than guess when classification is ambiguous;
+- require an explicit user choice before including ambiguous amounts.
+
+The future-proof path is an `optimizer eligibility` overlay, not a mutation of the user's ledger category. Store per-run overrides in the run snapshot; add durable transaction-level reward overrides only if users repeatedly need them.
+
+For Phase 1, project the normalized spending profile into the selected evaluation horizon, then aggregate eligible spend into cap reset buckets after applying refund adjustments. Preserve enough line-level evidence to reproduce issuer per-transaction rounding where required.
+
+## Evaluator and optimizer
+
+### Candidate evaluation
+
+For each candidate/version:
+
+1. Resolve prerequisites and redemption assumptions.
+2. Validate currency, projection horizon, and required account-open/reset anchors.
+3. Sort projected spend deterministically by evaluation date and stable ID.
+4. Evaluate eligible catch-all rules with exact rational arithmetic.
+5. Track each cap pool and split at a boundary only when the terms allow it.
+6. Advance to a reviewed scheduled terms version when its effective date is reached; stop or mark an interval unknown when coverage ends.
+7. Apply fallback rules to overflow.
+8. Apply the issuer's transaction/statement/aggregate rounding policy.
+9. Value earned reward currency under the selected redemption.
+10. Apply explicit costs according to the selected goal.
+11. Emit totals plus typed explanation steps, cap state, and warnings.
+
+Do not use JavaScript floating point for rewards. Use integer numerator/denominator operations with safe-integer guards; move to `bigint` internally if multiplication can exceed `Number.MAX_SAFE_INTEGER`, serializing final values as checked minor-unit integers.
+
+### Portfolio optimization in Phase 1
+
+Catch-all-only rules make the first optimizer tractable and explainable. For every reset bucket, convert cards into marginal gross-reward tranches (rate, capacity, prerequisites, and fallback), then allocate eligible spend from highest marginal value to lowest without double-counting spend. Apply fixed fees/membership costs to the completed candidate portfolio before ranking net results; do not incorrectly smear a fixed cost across individual transactions.
+
+Phase 1 returns:
+
+- best single current card;
+- best current-card tranche sequence;
+- best single outside candidate;
+- best current sequence with that one candidate added.
+
+The route should minimize unnecessary switches when two choices are economically equal. Add a user option for minimum meaningful gain (for example, do not recommend a switch for less than a user-set annual dollar threshold). General threshold bonuses, minimum-spend offers, and category interactions later require a constraint solver; they should not be forced into the Phase 1 greedy tranche model.
+
+### Baselines
+
+Show three distinct comparisons when data supports them:
+
+- **Observed routing estimate:** transactions remain on the accounts where they occurred, evaluated under mapped terms.
+- **Best current catch-all:** the same spend routed across owned candidates.
+- **Current plus one:** best current routing after adding one catalog candidate.
+
+Because issuer statement rewards are not imported, call the first one an estimate rather than “actual rewards earned.” A later reconciliation feature can compare imported reward statements to modeled results.
+
+## API plan
+
+Add typed methods in `ShisoApi` in cohesive groups:
+
+- catalog: list/search products and versions, read version detail/evidence;
+- mappings: read/update account product link and reward profile;
+- custom products: create identity, append version, archive;
+- preview: build eligible-spend summary and exclusions without saving;
+- analysis: run, list summaries, read full result, rename/archive/delete, rerun with current terms.
+
+The renderer sends intent and user assumptions, not arbitrary reward-rule JSON for built-ins. The backend resolves and validates all IDs, version dates, account ownership, and custom-rule inputs before calling core.
+
+Return typed warnings such as `STALE_CATALOG`, `MISSING_PREREQUISITE`, `UNKNOWN_ELIGIBILITY`, `CAP_ANCHOR_REQUIRED`, `UNSUPPORTED_CURRENCY`, and `ESTIMATED_ROUNDING`; do not rely on parsing prose.
+
+## UI integration
+
+Register `card_optimizer` as an optional Planning module. Credit-card accounts should seed it on during first-run onboarding, while existing users see it available in Settings without forced navigation.
+
+The view has four tabs/steps:
+
+1. **Cards**: mappings, terms, custom/legacy editor, review dates.
+2. **Analyze**: goal, observation window/accounts, projection horizon, candidates, prerequisites, fee assumptions, eligibility review.
+3. **Results**: comparison cards, routing sequence, cap meter/timeline, incremental value, explanations, sources.
+4. **History**: saved immutable runs with terms date, catalog freshness, and rerun action.
+
+Reuse current React Query/API patterns and existing UI primitives. Add drill-through to Transactions using the existing store handoff, with the optimizer's eligibility filter represented as a supported query or a list of transaction IDs.
+
+Accessibility requirements include keyboard-complete setup, non-color-only winner/cap states, plain-language rate explanations, and table equivalents for charts.
+
+## Delivery slices
+
+### Slice 0: lock contracts and fixtures
+
+- Approve Phase 1 definitions, observation/projection/terms date semantics, cost treatment, and advice copy.
+- Add representative golden fixtures: unlimited 1.5%, unlimited 2%, conditional 3%, capped high rate with fallback, monthly cap, annual cap, missing prerequisite, and custom legacy product.
+- Define Zod schemas, stable IDs, warning codes, and normalized result shape.
+
+Exit: fixture inputs and expected integer outputs are reviewable before database/UI work.
+
+### Slice 1: core evaluator
+
+- Implement reward currency/value, rational math, prerequisites, cap periods, rounding, rule evaluation, typed explanations, and candidate evaluation in `packages/core`.
+- Implement spend-bucket and refund behavior.
+- Export the API through `packages/core/src/index.ts`.
+
+Exit: core tests cover every Phase 1 rule shape without Electron or SQLite.
+
+### Slice 2: catalog foundation
+
+- Create `packages/card-catalog` and catalog validation scripts.
+- Seed a deliberately small set of issuer-verified representative products covering the golden rule shapes.
+- Record official sources, review dates, and known ambiguity.
+- Document the review/add-version workflow.
+
+Exit: CI validates the catalog and every shipped product has a fresh primary source plus a golden scenario.
+
+### Slice 3: persistence and backup
+
+- Add migration 13 and Drizzle schema.
+- Implement append-only catalog seeding, custom version writes, mappings/profiles, and immutable run storage.
+- Raise backup bundle to v9 and test v1-v8 compatibility plus v9 round trips.
+
+Exit: a run can be recreated from persisted inputs after catalog seeding advances, and backup/restore preserves it.
+
+### Slice 4: eligible-spend preview and API
+
+- Build the spend normalizer and typed exclusions.
+- Add catalog, mapping, custom product, preview, run, and history IPC methods.
+- Add backend integration tests for permissions, validation, transaction changes, and deleted/archived references.
+
+Exit: a headless backend test maps accounts, previews spend, runs an analysis, reloads it, and reruns with newer terms.
+
+### Slice 5: current-card vertical UI
+
+- Add the optional module, card mapping, custom legacy editor, goal builder, eligibility review, current-card results, explanations, and history.
+- Show exact rate/cap/cost/source details and data-quality warnings.
+
+Exit: a user can answer “which existing catch-all card should I use, including cap handoff?” entirely offline.
+
+### Slice 6: one-other-card comparison
+
+- Add candidate filters and current-plus-one evaluation.
+- Add fee/membership assumptions, break-even, source freshness, and no-eligible-candidate states.
+- Keep sign-up bonuses and category rewards visibly excluded from the estimate.
+
+Exit: the user can compare a single other catch-all card against their current optimized baseline without double-counting spend or hiding conditions.
+
+### Slice 7: release hardening
+
+- Complete E2E coverage, accessibility pass, performance measurements, copy/legal review, catalog re-review, and migration/backup recovery exercises.
+- Add docs and fixture-based screenshots.
+
+Exit: all acceptance criteria below pass and every catalog entry has been reverified for the release.
+
+## Testing strategy
+
+### Core unit and property tests
+
+- Exact unlimited rates, including a 12-month projection fixture: $24,000 yields $360 at 1.5%, $480 at 2%, and $720 at 3% before costs/conditions.
+- Observation-to-projection rebasing, month-of-year preservation, leap-day policy, and incomplete-history warning.
+- Cap boundary below, exactly at, and one minor unit over.
+- Monthly, quarter, calendar-year, and anniversary resets across year/leap-day boundaries.
+- High-rate cap plus lower fallback and zero fallback.
+- Shared cap pools and partial-transaction cap splits.
+- Refund before/after reset, negative reward balance, and unlinked refund policy.
+- Per-transaction versus aggregate rounding.
+- Missing/false prerequisites, multiple redemption values, and required costs.
+- Candidate-order independence and deterministic tie-breaking.
+- Portfolio allocation never exceeds spend or cap and never assigns the same spend twice.
+- Adding an unconstrained better tranche cannot reduce gross optimum.
+- Unknown matcher/schema versions fail closed with a typed warning.
+
+### Catalog tests
+
+- Stable unique IDs and canonical hashes.
+- Effective dates and supersession graph validity.
+- At least one primary source per verified version.
+- Review freshness policy.
+- Every rule is reachable and every capped rule has explicit overflow behavior.
+- Golden outputs for each shipped product/version.
+
+### Backend tests
+
+- Migration from v12 database state.
+- Built-in append-only seed behavior across two catalog releases.
+- Custom create/new-version/archive and referenced-version protection.
+- Account type/mapping validation.
+- Terms-as-of resolution and pinned-version replay.
+- Immutable run snapshot after transactions, categories, mappings, or catalog records later change.
+- Backup v9 validation/round trip and v1-v8 import defaults.
+
+### UI/E2E tests
+
+- Map a catalog card and add a custom legacy card.
+- Resolve a missing prerequisite.
+- Review ambiguous/excluded spend.
+- Run current-only and current-plus-one goals.
+- Inspect cap overflow and source evidence.
+- Reload a saved run and rerun it under newer terms as a separate analysis.
+- Keyboard and screen-reader labels for the complete primary path.
+
+## Acceptance criteria for Phase 1
+
+- A mapped set of existing cards produces a deterministic best single card and, when useful, a cap-aware handoff sequence.
+- “One other card” reports incremental net value against the already-optimized current portfolio, not against zero rewards.
+- Monthly, quarterly, annual, and anniversary caps reset correctly and show utilization.
+- Fees, mandatory memberships, prerequisites, redemption values, and unknowns are never hidden in a headline percentage.
+- A custom discontinued card participates in exactly the same evaluator as a built-in card.
+- A new 2027 terms version does not alter a saved 2026 analysis.
+- A corrected catalog record does not make an old saved run unopenable.
+- All results link to source/review metadata and display a stale-data warning when applicable.
+- No network access is required to run an analysis and no transaction data is transmitted.
+- Backup/restore preserves mappings, custom products, evidence needed for referenced versions, and saved runs.
+- Core, backend, catalog, UI, build, lint, and E2E checks pass.
+
+## Planned expansion after Phase 1
+
+### Phase 2: category and selectable-category optimizer
+
+- Introduce a stable reward-category taxonomy distinct from Shiso's budgeting categories.
+- Add confidence-scored mappings from Shiso category, merchant, and available description evidence to reward category/MCC behavior.
+- Allow user overrides and merchant-specific exceptions.
+- Enable rotating categories, quarterly enrollment, monthly elections, “choose N” rules, effective-dated selections, shared caps, and activation reminders.
+- Add PayPal Debit and U.S. Bank-style selectable rules only after their election/cap semantics pass fixtures.
+- Optimize routing per category while retaining the catch-all fallback engine.
+
+### Phase 3: points, portals, and redemption strategy
+
+- User valuation profiles for points/miles.
+- Cash, statement credit, travel portal, gift-card, and transfer-partner redemption options.
+- Transfer ratios, limited-time bonuses, minimum redemption increments, expiration/forfeiture, and user-preferred redemption constraints.
+- Separate conservative cash floor from subjective travel value in every result.
+
+### Phase 4: acquisition economics
+
+- Sign-up bonuses, minimum-spend windows, first-year fee waivers, downgrade paths, and issuer eligibility/application rules.
+- Goals such as maximize first-year value, maximize ongoing value, no annual fee, at most N new cards, or minimum number of cards.
+- Constraint-solver optimization for thresholds and multi-period decisions.
+- Explicit credit inquiry/account-opening warnings; no approval prediction without an independently justified data source and user consent.
+
+### Phase 5: relationship and account-specific programs
+
+- Effective-dated relationship balance tiers, qualifying account types, lookback/measurement windows, and user-entered tier status.
+- Bank of America-style relationship boosts and similar issuer ecosystems.
+- Cardmember-year anchors, targeted/grandfathered offers, retention offers, and per-account overrides.
+
+### Phase 6: broader economics and reconciliation
+
+- Foreign-transaction fees and multi-currency spend.
+- Imported issuer reward statements and estimated-versus-actual reconciliation.
+- Annual-fee renewal/downgrade analysis.
+- Category-election and cap-near reminders through Shiso alerts.
+- Prospective plans using budgets/recurring transactions rather than only historical spend.
+
+## Stretch goals
+
+- Signed opt-in catalog updates independent of app releases.
+- Community-submitted catalog patches with mandatory issuer-source review.
+- Merchant/MCC evidence packs without uploading personal transactions.
+- “Simplicity cost” preferences: require a minimum gain before another card or routing switch.
+- Household/authorized-user portfolios while keeping ownership and eligibility explicit.
+- Scenario comparison for expected future spend changes.
+- Explainable sensitivity ranges when transaction eligibility or point value is uncertain.
+- Export a non-sensitive analysis report with card numbers and raw descriptions omitted.
+
+## Risks and mitigations
+
+| Risk                                              | Mitigation                                                                                             |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Issuer terms change silently                      | Source fingerprints, scheduled review queue, append-only versions, visible staleness                   |
+| Marketing rate differs from realizable cash value | Separate earn currency, redemption, prerequisites, and costs                                           |
+| Legacy user terms differ from public offer        | Variant tracks, pinned version, custom clone/new version                                               |
+| Transactions include non-earning charges          | Eligibility preview, typed exclusions, manual run overrides, confidence warnings                       |
+| Category labels do not equal issuer MCCs          | Keep category optimization deferred until evidence/confidence model exists                             |
+| Cap results are wrong around resets/refunds       | Exact reset calendars, chronological fixtures, refund policy, cap ledger in explanations               |
+| Annual fees distort recommendations               | Gross/net side by side, existing-versus-renewal cost policy, break-even                                |
+| Saved results drift                               | Pin inputs, product versions, catalog hash, engine version, and normalized outputs                     |
+| Catalog automation introduces bad facts           | Automation only detects diffs; human review promotes verified versions                                 |
+| Future rules outgrow greedy allocation            | Keep evaluator/rule model general; limit greedy optimizer to catch-all tranches and add a solver later |
+| Feature conflicts with local-first promise        | No runtime scraping; bundled/signed catalog only; no transaction telemetry                             |
+
+## Recommended immediate implementation order
+
+Start with Slice 0 and Slice 1 together: finalize the schemas and golden examples, then prove the exact catch-all/cap evaluator in `packages/core`. Do not begin with a broad catalog or polished UI. Once the engine can explain unlimited, conditional, capped, fallback, fee, and redemption cases exactly, add a very small verified catalog and carry one current-card scenario through SQLite, IPC, and the optional module. That vertical path will validate the architecture before expanding product coverage.

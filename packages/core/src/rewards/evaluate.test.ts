@@ -1,0 +1,311 @@
+import { describe, expect, it } from 'vitest';
+import { evaluateRewardProduct, optimizeCatchAllPortfolio } from './evaluate.js';
+import type { RewardProductVersion, RewardSpendItem } from './types.js';
+
+const period = { from: '2026-01-01', to: '2026-12-31' } as const;
+
+function product(
+  id: string,
+  rateNumerator: number,
+  options: Partial<RewardProductVersion> = {},
+): RewardProductVersion {
+  return {
+    id: `${id}-v1`,
+    productId: id,
+    displayName: id,
+    productKind: 'credit_card',
+    status: 'active',
+    currency: 'USD',
+    effectiveFrom: '2026-01-01',
+    recordedAt: '2026-01-01T00:00:00Z',
+    baseRuleId: 'base',
+    rules: [
+      {
+        id: 'base',
+        kind: 'base',
+        scope: 'all_eligible_purchases',
+        earnRate: { numerator: rateNumerator, denominator: 100 },
+        rewardCurrencyId: 'cash-usd',
+        redemptionValue: { numerator: 1, denominator: 1 },
+      },
+    ],
+    ...options,
+  };
+}
+
+function spend(id: string, amountMinor: number, date = '2026-06-15'): RewardSpendItem {
+  return { id, date, amountMinor, currency: 'USD' };
+}
+
+describe('evaluateRewardProduct', () => {
+  it('evaluates an unlimited catch-all rate with integer minor-unit math', () => {
+    const result = evaluateRewardProduct(product('two-percent', 2), [spend('annual', 2_400_000)], {
+      period,
+    });
+    expect(result.status).toBe('eligible');
+    expect(result.eligibleSpendMinor).toBe(2_400_000);
+    expect(result.grossRewardMinor).toBe(48_000);
+    expect(result.netRewardMinor).toBe(48_000);
+    expect(result.effectiveRateBps).toBe(200);
+  });
+
+  it('uses a lower fallback after a monthly cap and resets the cap', () => {
+    const capped = product('capped', 3, {
+      rules: [
+        {
+          id: 'base',
+          kind: 'base',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'monthly-high',
+            metric: 'eligible_spend',
+            amountMinor: 100_000,
+            period: 'calendar_month',
+            splitTransactions: true,
+          },
+          fallbackRuleId: 'fallback',
+        },
+        {
+          id: 'fallback',
+          kind: 'fallback',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 1, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+    });
+    const result = evaluateRewardProduct(
+      capped,
+      [spend('june', 150_000, '2026-06-15'), spend('july', 100_000, '2026-07-01')],
+      { period },
+    );
+    // June: 3% of $1,000 + 1% of $500 = $35; July: 3% of $1,000 = $30.
+    expect(result.grossRewardMinor).toBe(6_500);
+    expect(result.capUsage).toEqual([
+      expect.objectContaining({ periodKey: '2026-06', usedMinor: 100_000, remainingMinor: 0 }),
+      expect.objectContaining({ periodKey: '2026-07', usedMinor: 100_000, remainingMinor: 0 }),
+    ]);
+    expect(result.segments.map((segment) => segment.ruleId)).toEqual(['base', 'fallback', 'base']);
+  });
+
+  it('supports cardmember-year caps anchored to the account date', () => {
+    const capped = product('anniversary', 3, {
+      rules: [
+        {
+          id: 'base',
+          kind: 'base',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'member-year',
+            metric: 'eligible_spend',
+            amountMinor: 100_000,
+            period: 'cardmember_year',
+            anchorDate: '2025-08-20',
+            splitTransactions: true,
+          },
+          fallbackRuleId: 'fallback',
+        },
+        {
+          id: 'fallback',
+          kind: 'fallback',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 1, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+    });
+    const result = evaluateRewardProduct(
+      capped,
+      [
+        spend('before-anniversary', 100_000, '2026-08-19'),
+        spend('after-anniversary', 100_000, '2026-08-20'),
+      ],
+      { period: { from: '2026-01-01', to: '2026-12-31' } },
+    );
+    expect(result.grossRewardMinor).toBe(6_000);
+    expect(result.capUsage.map((row) => row.periodKey)).toEqual(['2025-08-20', '2026-08-20']);
+  });
+
+  it('uses a fallback when a conditional base rate is unknown or unmet', () => {
+    const conditional = product('conditional', 3, {
+      rules: [
+        {
+          id: 'base',
+          kind: 'base',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          requirements: [{ key: 'membership', label: 'Membership active', expected: true }],
+          fallbackRuleId: 'fallback',
+        },
+        {
+          id: 'fallback',
+          kind: 'fallback',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 3, denominator: 200 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+    });
+    const unknown = evaluateRewardProduct(conditional, [spend('purchase', 100_000)], { period });
+    expect(unknown.grossRewardMinor).toBe(1_500);
+    expect(unknown.status).toBe('provisional');
+    expect(unknown.warnings.some((item) => item.code === 'MISSING_PREREQUISITE')).toBe(true);
+
+    const met = evaluateRewardProduct(conditional, [spend('purchase', 100_000)], {
+      period,
+      facts: { membership: true },
+    });
+    expect(met.grossRewardMinor).toBe(3_000);
+    expect(met.status).toBe('eligible');
+  });
+
+  it('subtracts required annual costs and supports prorated scenarios', () => {
+    const withFee = product('with-fee', 2, {
+      costs: [
+        {
+          id: 'annual-fee',
+          kind: 'annual_fee',
+          cadence: 'annual',
+          amountMinor: 5_000,
+          label: '$50 annual fee',
+          required: true,
+        },
+      ],
+    });
+    const result = evaluateRewardProduct(withFee, [spend('spend', 2_400_000)], {
+      period,
+      includeCosts: true,
+    });
+    expect(result.grossRewardMinor).toBe(48_000);
+    expect(result.costsMinor).toBe(5_000);
+    expect(result.netRewardMinor).toBe(43_000);
+
+    const halfYear = evaluateRewardProduct(withFee, [spend('spend', 1_200_000)], {
+      period: { from: '2026-01-01', to: '2026-06-30' },
+      includeCosts: true,
+      costTreatment: 'prorated',
+    });
+    expect(halfYear.costsMinor).toBe(2_479);
+  });
+
+  it('reverses a linked refund against the original cap tranche', () => {
+    const capped = product('refunds', 3, {
+      rules: [
+        {
+          id: 'base',
+          kind: 'base',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'month',
+            metric: 'eligible_spend',
+            amountMinor: 100_000,
+            period: 'calendar_month',
+            splitTransactions: true,
+          },
+          fallbackRuleId: 'fallback',
+        },
+        {
+          id: 'fallback',
+          kind: 'fallback',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 1, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+    });
+    const result = evaluateRewardProduct(
+      capped,
+      [
+        spend('purchase', 100_000),
+        { ...spend('refund', -50_000, '2026-06-20'), refundOfId: 'purchase' },
+        spend('later', 50_000, '2026-06-21'),
+      ],
+      { period },
+    );
+    expect(result.grossRewardMinor).toBe(3_000);
+    expect(result.capUsage[0]?.usedMinor).toBe(100_000);
+    expect(result.segments.map((segment) => segment.rewardValueMinor)).toEqual([
+      3_000, -1_500, 1_500,
+    ]);
+  });
+});
+
+describe('optimizeCatchAllPortfolio', () => {
+  it('splits a large purchase at the cap and routes overflow to the next card', () => {
+    const capped = product('three-percent-capped', 3, {
+      rules: [
+        {
+          id: 'base',
+          kind: 'base',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'month',
+            metric: 'eligible_spend',
+            amountMinor: 100_000,
+            period: 'calendar_month',
+            splitTransactions: true,
+          },
+        },
+      ],
+    });
+    const baseline = product('two-percent', 2);
+    const result = optimizeCatchAllPortfolio([capped, baseline], [spend('large', 150_000)], {
+      period: { from: '2026-06-01', to: '2026-06-30' },
+    });
+    expect(result.status).toBe('eligible');
+    expect(result.grossRewardMinor).toBe(4_000);
+    expect(result.allocations).toEqual([
+      expect.objectContaining({
+        productId: 'three-percent-capped',
+        amountMinor: 100_000,
+        rewardValueMinor: 3_000,
+      }),
+      expect.objectContaining({
+        productId: 'two-percent',
+        amountMinor: 50_000,
+        rewardValueMinor: 1_000,
+      }),
+    ]);
+  });
+
+  it('does not include fixed costs for cards that received no spend', () => {
+    const feeCard = product('fee-card', 3, {
+      costs: [
+        {
+          id: 'fee',
+          kind: 'annual_fee',
+          cadence: 'annual',
+          amountMinor: 10_000,
+          label: 'Fee',
+          required: true,
+        },
+      ],
+    });
+    const freeCard = product('free-card', 2);
+    const result = optimizeCatchAllPortfolio([feeCard, freeCard], [spend('purchase', 100_000)], {
+      period,
+      includeCosts: true,
+    });
+    expect(result.allocations[0]?.productId).toBe('fee-card');
+    expect(result.costsMinor).toBe(10_000);
+    expect(result.netRewardMinor).toBe(-7_000);
+  });
+});

@@ -1,4 +1,14 @@
-import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -18,11 +28,15 @@ async function temporaryDirectory(): Promise<string> {
 }
 
 afterEach(async () => {
-  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  await Promise.all(
+    temporaryDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { recursive: true, force: true })),
+  );
 });
 
 const emptyBundle = (exportedAt: string): ExportBundle => ({
-  version: 8,
+  version: 9,
   exportedAt,
   accounts: [],
   adapters: [],
@@ -42,6 +56,17 @@ const emptyBundle = (exportedAt: string): ExportBundle => ({
   tags: [],
   transactionTags: [],
   attachments: [],
+  paymentProducts: [],
+  paymentProductVersions: [],
+  rewardCurrencies: [],
+  rewardCaps: [],
+  rewardRules: [],
+  productCosts: [],
+  catalogSources: [],
+  productVersionSources: [],
+  accountProductLinks: [],
+  accountRewardProfiles: [],
+  optimizerRuns: [],
 });
 
 const realFileSystem: BackupFileSystem = { access, mkdir, readdir, rename, unlink, writeFile };
@@ -56,12 +81,18 @@ describe('automatic backups', () => {
     };
 
     const first = await createDailyBackup({ directory, exportData, now: new Date(2024, 4, 6, 8) });
-    const second = await createDailyBackup({ directory, exportData, now: new Date(2024, 4, 6, 20) });
+    const second = await createDailyBackup({
+      directory,
+      exportData,
+      now: new Date(2024, 4, 6, 20),
+    });
 
     expect(first.created).toBe(true);
     expect(second).toEqual({ created: false, path: first.path });
     expect(exports).toBe(1);
-    expect(JSON.parse(await readFile(first.path, 'utf8'))).toEqual(emptyBundle('2024-05-06T12:00:00.000Z'));
+    expect(JSON.parse(await readFile(first.path, 'utf8'))).toEqual(
+      emptyBundle('2024-05-06T12:00:00.000Z'),
+    );
   });
 
   it('retains only the seven newest successful daily backups', async () => {
@@ -69,7 +100,8 @@ describe('automatic backups', () => {
     for (let day = 1; day <= 9; day += 1) {
       await createDailyBackup({
         directory,
-        exportData: async () => emptyBundle(`2024-06-${String(day).padStart(2, '0')}T12:00:00.000Z`),
+        exportData: async () =>
+          emptyBundle(`2024-06-${String(day).padStart(2, '0')}T12:00:00.000Z`),
         now: new Date(2024, 5, day, 12),
       });
     }
@@ -110,7 +142,9 @@ describe('automatic backups', () => {
       },
     };
 
-    await expect(writeJsonAtomically(target, { valid: false }, interrupted)).rejects.toThrow(/interruption/);
+    await expect(writeJsonAtomically(target, { valid: false }, interrupted)).rejects.toThrow(
+      /interruption/,
+    );
     expect(await readFile(target, 'utf8')).toBe('{"valid":true}');
     expect(await readdir(directory)).toEqual(['backup.json']);
   });

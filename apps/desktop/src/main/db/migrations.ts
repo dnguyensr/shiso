@@ -311,6 +311,147 @@ FROM transactions
 WHERE source = 'import';
 `;
 
+/**
+ * Card optimizer foundation. Catalog identities and terms are deliberately
+ * append-only at the application layer; old versions remain available so an
+ * optimizer run can pin the exact facts it used. User mappings/profiles and
+ * saved request/result snapshots live beside the catalog, not in renderer
+ * storage, so they survive UI resets and portable backup.
+ */
+const CARD_OPTIMIZER = /* sql */ `
+CREATE TABLE payment_products (
+  id TEXT PRIMARY KEY,
+  issuer TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  product_kind TEXT NOT NULL,
+  origin TEXT NOT NULL DEFAULT 'builtin',
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE payment_product_versions (
+  id TEXT PRIMARY KEY,
+  product_id TEXT NOT NULL REFERENCES payment_products(id) ON DELETE RESTRICT,
+  variant_id TEXT,
+  display_name TEXT NOT NULL,
+  product_kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  recorded_at TEXT NOT NULL,
+  supersedes_version_id TEXT,
+  base_rule_id TEXT NOT NULL,
+  calculation TEXT NOT NULL DEFAULT '{}',
+  data_quality TEXT NOT NULL DEFAULT 'verified',
+  content_hash TEXT NOT NULL
+);
+CREATE INDEX idx_payment_product_versions_product_date
+  ON payment_product_versions(product_id, effective_from);
+CREATE UNIQUE INDEX uniq_payment_product_version_hash
+  ON payment_product_versions(product_id, content_hash);
+
+CREATE TABLE reward_currencies (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL
+);
+
+CREATE TABLE reward_caps (
+  id TEXT PRIMARY KEY,
+  product_version_id TEXT NOT NULL REFERENCES payment_product_versions(id) ON DELETE RESTRICT,
+  metric TEXT NOT NULL,
+  amount_minor INTEGER NOT NULL,
+  period TEXT NOT NULL,
+  anchor_date TEXT,
+  shared_pool_id TEXT,
+  split_transactions INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX idx_reward_caps_version ON reward_caps(product_version_id);
+
+CREATE TABLE reward_rules (
+  id TEXT PRIMARY KEY,
+  product_version_id TEXT NOT NULL REFERENCES payment_product_versions(id) ON DELETE RESTRICT,
+  kind TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  earn_rate_numerator INTEGER NOT NULL,
+  earn_rate_denominator INTEGER NOT NULL,
+  reward_currency_id TEXT NOT NULL REFERENCES reward_currencies(id) ON DELETE RESTRICT,
+  redemption_numerator INTEGER NOT NULL,
+  redemption_denominator INTEGER NOT NULL,
+  cap_id TEXT REFERENCES reward_caps(id) ON DELETE RESTRICT,
+  requirements TEXT NOT NULL DEFAULT '[]',
+  fallback_rule_id TEXT
+);
+CREATE INDEX idx_reward_rules_version ON reward_rules(product_version_id);
+
+CREATE TABLE product_costs (
+  id TEXT PRIMARY KEY,
+  product_version_id TEXT NOT NULL REFERENCES payment_product_versions(id) ON DELETE RESTRICT,
+  kind TEXT NOT NULL,
+  cadence TEXT NOT NULL,
+  amount_minor INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  required INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX idx_product_costs_version ON product_costs(product_version_id);
+
+CREATE TABLE catalog_sources (
+  id TEXT PRIMARY KEY,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  retrieved_at TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL,
+  notes TEXT
+);
+
+CREATE TABLE product_version_sources (
+  product_version_id TEXT NOT NULL REFERENCES payment_product_versions(id) ON DELETE CASCADE,
+  source_id TEXT NOT NULL REFERENCES catalog_sources(id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX uniq_product_version_source
+  ON product_version_sources(product_version_id, source_id);
+
+CREATE TABLE account_product_links (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  product_id TEXT NOT NULL REFERENCES payment_products(id) ON DELETE RESTRICT,
+  variant_id TEXT,
+  pinned_version_id TEXT REFERENCES payment_product_versions(id) ON DELETE RESTRICT,
+  opened_date TEXT,
+  label TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE account_reward_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  valid_from TEXT NOT NULL,
+  valid_to TEXT,
+  facts TEXT NOT NULL DEFAULT '{}',
+  valuations TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX idx_account_reward_profiles_account_date
+  ON account_reward_profiles(account_id, valid_from);
+
+CREATE TABLE optimizer_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  goal TEXT NOT NULL,
+  observation_from TEXT NOT NULL,
+  observation_to TEXT NOT NULL,
+  projection_from TEXT NOT NULL,
+  projection_to TEXT NOT NULL,
+  terms_as_of TEXT NOT NULL,
+  engine_version TEXT NOT NULL,
+  catalog_hash TEXT NOT NULL,
+  request TEXT NOT NULL,
+  result TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_optimizer_runs_created ON optimizer_runs(created_at);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -324,4 +465,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 10, name: 'price-cache', sql: PRICE_CACHE },
   { version: 11, name: 'holding-snapshots', sql: HOLDING_SNAPSHOTS },
   { version: 12, name: 'immutable-import-identity', sql: IMMUTABLE_IMPORT_IDENTITY },
+  { version: 13, name: 'card-optimizer', sql: CARD_OPTIMIZER },
 ];

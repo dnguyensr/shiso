@@ -41,16 +41,27 @@ import {
 import type { DB } from './db/client.js';
 import {
   accounts,
+  accountProductLinks,
+  accountRewardProfiles,
   adapters,
   attachments,
   bills,
   budgets,
+  catalogSources,
   categories,
   goals,
   holdingSnapshotItems,
   holdingSnapshots,
   importBatches,
   investmentTransactions,
+  optimizerRuns,
+  paymentProducts,
+  paymentProductVersions,
+  productCosts,
+  productVersionSources,
+  rewardCaps,
+  rewardCurrencies,
+  rewardRules,
   rules,
   securities,
   settings,
@@ -150,7 +161,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const toAnalyticsTxns = (rows: (typeof transactions.$inferSelect)[]): AnalyticsTxn[] => {
     const kinds = categoryKinds();
-    const kindOf = (categoryId: number | null) => (categoryId != null ? kinds.get(categoryId) ?? null : null);
+    const kindOf = (categoryId: number | null) =>
+      categoryId != null ? (kinds.get(categoryId) ?? null) : null;
     // Split lines override a transaction's own category for spending/cash-flow.
     // The splits table only holds rows for explicitly-split transactions, so it's
     // small — load it whole rather than risk SQLite's bound-variable limit.
@@ -217,7 +229,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   /** Map each category to all of its descendant ids (for group/parent budgets). */
   const buildDescendants = (): Map<number, number[]> => {
-    const cats = db.select({ id: categories.id, parentId: categories.parentId }).from(categories).all();
+    const cats = db
+      .select({ id: categories.id, parentId: categories.parentId })
+      .from(categories)
+      .all();
     const childrenOf = new Map<number, number[]>();
     for (const c of cats) {
       if (c.parentId != null) {
@@ -281,7 +296,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     return row!;
   };
 
-  const updateAccount = async (id: number, patch: Partial<CreateAccountInput>): Promise<AccountDTO> => {
+  const updateAccount = async (
+    id: number,
+    patch: Partial<CreateAccountInput>,
+  ): Promise<AccountDTO> => {
     const [row] = db
       .update(accounts)
       .set({
@@ -290,7 +308,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         ...(patch.type !== undefined ? { type: patch.type as AcctType } : {}),
         ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
         ...(patch.startingBalance !== undefined ? { startingBalance: patch.startingBalance } : {}),
-        ...(patch.startingBalanceDate !== undefined ? { startingBalanceDate: patch.startingBalanceDate } : {}),
+        ...(patch.startingBalanceDate !== undefined
+          ? { startingBalanceDate: patch.startingBalanceDate }
+          : {}),
         ...(patch.adapterId !== undefined ? { adapterId: patch.adapterId } : {}),
         ...(patch.costBasisMethod !== undefined ? { costBasisMethod: patch.costBasisMethod } : {}),
       })
@@ -339,8 +359,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   /** Validate that `parentId` (when set) refers to an existing category and that
    * pointing `id` at it would not create a cycle. `id` is undefined for creates. */
   const assertValidParent = (parentId: number, id?: number) => {
-    const nodes = db.select({ id: categories.id, parentId: categories.parentId }).from(categories).all();
-    if (!nodes.some((n) => n.id === parentId)) throw new Error(`Unknown parent category: ${parentId}`);
+    const nodes = db
+      .select({ id: categories.id, parentId: categories.parentId })
+      .from(categories)
+      .all();
+    if (!nodes.some((n) => n.id === parentId))
+      throw new Error(`Unknown parent category: ${parentId}`);
     if (id !== undefined && wouldCreateCycle(nodes, id, parentId))
       throw new Error('Re-parenting would create a cycle');
   };
@@ -348,9 +372,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   /** Enforce the hard rule: no two categories with the same name in the same
    * place. ("similar" is only a UI warning, so it's intentionally allowed here.) */
   const assertNoDuplicate = (name: string, parentId: number | null, id?: number) => {
-    const nodes = db.select({ id: categories.id, name: categories.name, parentId: categories.parentId }).from(categories).all();
+    const nodes = db
+      .select({ id: categories.id, name: categories.name, parentId: categories.parentId })
+      .from(categories)
+      .all();
     const conflict = findCategoryConflict(nodes, { name, parentId }, id);
-    if (conflict?.type === 'duplicate') throw new Error(`A category named "${name.trim()}" already exists here`);
+    if (conflict?.type === 'duplicate')
+      throw new Error(`A category named "${name.trim()}" already exists here`);
   };
 
   const createCategory = async (input: CreateCategoryInput): Promise<CategoryDTO> => {
@@ -400,7 +428,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       // parent (null = Uncategorized), so nothing is orphaned or dangling. Budgets
       // and rules referencing it cascade away via their FKs.
       const heir = cat.parentId;
-      db.update(transactions).set({ categoryId: heir }).where(eq(transactions.categoryId, id)).run();
+      db.update(transactions)
+        .set({ categoryId: heir })
+        .where(eq(transactions.categoryId, id))
+        .run();
       db.update(categories).set({ parentId: heir }).where(eq(categories.parentId, id)).run();
       db.delete(categories).where(eq(categories.id, id)).run();
     });
@@ -473,13 +504,24 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   /** Upsert a security by symbol, returning its id. Assumes an open transaction. */
   const getOrCreateSecurity = (symbol: string, name: string): number => {
     const sym = symbol.toUpperCase();
-    const existing = db.select({ id: securities.id, name: securities.name }).from(securities).where(eq(securities.symbol, sym)).get();
+    const existing = db
+      .select({ id: securities.id, name: securities.name })
+      .from(securities)
+      .where(eq(securities.symbol, sym))
+      .get();
     if (existing) {
       if (name.trim() && name.trim() !== existing.name)
-        db.update(securities).set({ name: name.trim() }).where(eq(securities.id, existing.id)).run();
+        db.update(securities)
+          .set({ name: name.trim() })
+          .where(eq(securities.id, existing.id))
+          .run();
       return existing.id;
     }
-    const [row] = db.insert(securities).values({ symbol: sym, name }).returning({ id: securities.id }).all();
+    const [row] = db
+      .insert(securities)
+      .values({ symbol: sym, name })
+      .returning({ id: securities.id })
+      .all();
     return row!.id;
   };
 
@@ -520,7 +562,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       for (const d of toInsert) {
         const t = d.transaction;
         const categoryId = categorize(
-          { normalizedDescription: t.normalizedDescription, amount: t.amount, accountId: req.accountId },
+          {
+            normalizedDescription: t.normalizedDescription,
+            amount: t.amount,
+            accountId: req.accountId,
+          },
           activeRules,
         );
         const needsReview = d.status === 'review';
@@ -623,17 +669,20 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     };
   };
 
-  const previewPositionsImport = async (req: PositionsImportRequest): Promise<PositionsImportPreview> =>
-    resolvePositionsImport(req);
+  const previewPositionsImport = async (
+    req: PositionsImportRequest,
+  ): Promise<PositionsImportPreview> => resolvePositionsImport(req);
 
   const commitPositionsImport = async (
     req: PositionsImportRequest,
   ): Promise<PositionsImportResult> => {
     const account = db.select().from(accounts).where(eq(accounts.id, req.accountId)).get();
     if (!account) throw new Error(`Unknown account: ${req.accountId}`);
-    if (account.type !== 'investment') throw new Error('Positions snapshots can only be imported to investment accounts');
+    if (account.type !== 'investment')
+      throw new Error('Positions snapshots can only be imported to investment accounts');
     const preview = resolvePositionsImport(req);
-    if (preview.errors.length) throw new Error(`Fix ${preview.errors.length} positions import error(s) before saving`);
+    if (preview.errors.length)
+      throw new Error(`Fix ${preview.errors.length} positions import error(s) before saving`);
     if (!preview.holdings.length) throw new Error('No security positions were found in this file');
     const symbols = new Set<string>();
     for (const holding of preview.holdings) {
@@ -732,19 +781,27 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       );
     if (query.needsReview) conds.push(eq(transactions.needsReview, true));
     if (query.merchant !== undefined) conds.push(eq(transactions.merchant, query.merchant));
-    if (query.search) conds.push(like(transactions.normalizedDescription, `%${query.search.toLowerCase()}%`));
+    if (query.search)
+      conds.push(like(transactions.normalizedDescription, `%${query.search.toLowerCase()}%`));
     if (query.tagId != null) {
       conds.push(
         inArray(
           transactions.id,
-          db.select({ id: transactionTags.transactionId }).from(transactionTags).where(eq(transactionTags.tagId, query.tagId)),
+          db
+            .select({ id: transactionTags.transactionId })
+            .from(transactionTags)
+            .where(eq(transactionTags.tagId, query.tagId)),
         ),
       );
     }
     const where = conds.length ? and(...conds) : undefined;
 
     const total =
-      db.select({ total: sql<number>`count(*)` }).from(transactions).where(where).get()?.total ?? 0;
+      db
+        .select({ total: sql<number>`count(*)` })
+        .from(transactions)
+        .where(where)
+        .get()?.total ?? 0;
 
     const rows = db
       .select()
@@ -795,7 +852,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     return {
       total,
       rows: rows.map((r) =>
-        toTransactionDTO(r, counts.get(r.id) ?? 0, tagsByTxn.get(r.id) ?? [], attachmentCounts.get(r.id) ?? 0),
+        toTransactionDTO(
+          r,
+          counts.get(r.id) ?? 0,
+          tagsByTxn.get(r.id) ?? [],
+          attachmentCounts.get(r.id) ?? 0,
+        ),
       ),
     };
   };
@@ -811,7 +873,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
     if (makeRule && categoryId !== null && row.normalizedDescription) {
       const maxPriority =
-        (db.select({ m: sql<number>`coalesce(max(priority), 0)` }).from(rules).all()[0]?.m ?? 0) + 10;
+        (db
+          .select({ m: sql<number>`coalesce(max(priority), 0)` })
+          .from(rules)
+          .all()[0]?.m ?? 0) + 10;
       db.insert(rules)
         .values({
           priority: maxPriority,
@@ -840,7 +905,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const categoryId =
       input.categoryId !== undefined
         ? input.categoryId
-        : categorize({ normalizedDescription: normalized, amount: input.amount, accountId: input.accountId }, loadRules());
+        : categorize(
+            { normalizedDescription: normalized, amount: input.amount, accountId: input.accountId },
+            loadRules(),
+          );
     const [row] = db
       .insert(transactions)
       .values({
@@ -884,7 +952,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     // Merchant: explicit value wins (empty re-derives); otherwise a changed
     // description re-derives it.
     if (patch.merchant !== undefined) {
-      set.merchant = patch.merchant.trim() || deriveMerchant(patch.description ?? current.description);
+      set.merchant =
+        patch.merchant.trim() || deriveMerchant(patch.description ?? current.description);
     } else if (patch.description !== undefined) {
       set.merchant = deriveMerchant(patch.description);
     }
@@ -892,7 +961,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     // Editing a hashable field re-salts the mutable content hash so the edit
     // cannot collide with another ledger row. The immutable import fingerprint
     // remains untouched and continues to block the original CSV row.
-    if (patch.postedDate !== undefined || patch.amount !== undefined || patch.description !== undefined) {
+    if (
+      patch.postedDate !== undefined ||
+      patch.amount !== undefined ||
+      patch.description !== undefined
+    ) {
       set.contentHash = saltedContentHash(
         patch.postedDate ?? current.postedDate,
         patch.amount ?? current.amount,
@@ -933,22 +1006,36 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   });
 
   const listTransactionSplits = async (txnId: number): Promise<SplitDTO[]> =>
-    db.select().from(transactionSplits).where(eq(transactionSplits.transactionId, txnId)).orderBy(asc(transactionSplits.id)).all().map(toSplitDTO);
+    db
+      .select()
+      .from(transactionSplits)
+      .where(eq(transactionSplits.transactionId, txnId))
+      .orderBy(asc(transactionSplits.id))
+      .all()
+      .map(toSplitDTO);
 
   const setTransactionSplits = async (txnId: number, splits: SplitInput[]): Promise<void> => {
     const txn = db.select().from(transactions).where(eq(transactions.id, txnId)).get();
     if (!txn) throw new Error(`Unknown transaction: ${txnId}`);
-    if (splits.length === 0) throw new Error('A split needs at least one line (use clearTransactionSplits to remove).');
+    if (splits.length === 0)
+      throw new Error('A split needs at least one line (use clearTransactionSplits to remove).');
     const sum = splits.reduce((acc, s) => acc + s.amount, 0);
     if (sum !== txn.amount) {
-      throw new Error(`Split amounts must sum to the transaction total (${txn.amount}); got ${sum}.`);
+      throw new Error(
+        `Split amounts must sum to the transaction total (${txn.amount}); got ${sum}.`,
+      );
     }
     // Replace wholesale so re-splitting is idempotent.
     db.transaction(() => {
       db.delete(transactionSplits).where(eq(transactionSplits.transactionId, txnId)).run();
       for (const s of splits) {
         db.insert(transactionSplits)
-          .values({ transactionId: txnId, categoryId: s.categoryId, amount: s.amount, notes: s.notes ?? '' })
+          .values({
+            transactionId: txnId,
+            categoryId: s.categoryId,
+            amount: s.amount,
+            notes: s.notes ?? '',
+          })
           .run();
       }
     });
@@ -982,7 +1069,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .all()
       .map(toAttachmentDTO);
 
-  const addAttachment = async (txnId: number, input: AddAttachmentInput): Promise<AttachmentDTO> => {
+  const addAttachment = async (
+    txnId: number,
+    input: AddAttachmentInput,
+  ): Promise<AttachmentDTO> => {
     if (!db.select().from(transactions).where(eq(transactions.id, txnId)).get())
       throw new Error(`Unknown transaction: ${txnId}`);
     const filename = input.filename?.trim();
@@ -991,7 +1081,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (!data) throw new Error('Attachment is empty');
     const size = Buffer.byteLength(data, 'base64');
     if (size > MAX_ATTACHMENT_BYTES) {
-      throw new Error(`Attachment is too large (${Math.round(size / 1048576)}MB); max is ${MAX_ATTACHMENT_BYTES / 1048576}MB`);
+      throw new Error(
+        `Attachment is too large (${Math.round(size / 1048576)}MB); max is ${MAX_ATTACHMENT_BYTES / 1048576}MB`,
+      );
     }
     const [row] = db
       .insert(attachments)
@@ -1014,7 +1106,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const listTags = async (): Promise<TagWithCount[]> =>
     db
-      .select({ id: tags.id, name: tags.name, count: sql<number>`count(${transactionTags.transactionId})` })
+      .select({
+        id: tags.id,
+        name: tags.name,
+        count: sql<number>`count(${transactionTags.transactionId})`,
+      })
       .from(tags)
       .leftJoin(transactionTags, eq(transactionTags.tagId, tags.id))
       .groupBy(tags.id)
@@ -1024,7 +1120,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const createTag = async (name: string): Promise<TagDTO> => {
     const n = name.trim();
     if (!n) throw new Error('Tag name is required');
-    if (db.select().from(tags).where(eq(tags.name, n)).get()) throw new Error(`A tag named "${n}" already exists`);
+    if (db.select().from(tags).where(eq(tags.name, n)).get())
+      throw new Error(`A tag named "${n}" already exists`);
     const [row] = db.insert(tags).values({ name: n }).returning().all();
     return { id: row!.id, name: row!.name };
   };
@@ -1032,7 +1129,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const renameTag = async (id: number, name: string): Promise<TagDTO> => {
     const n = name.trim();
     if (!n) throw new Error('Tag name is required');
-    if (db.select().from(tags).where(and(eq(tags.name, n), ne(tags.id, id))).get())
+    if (
+      db
+        .select()
+        .from(tags)
+        .where(and(eq(tags.name, n), ne(tags.id, id)))
+        .get()
+    )
       throw new Error(`A tag named "${n}" already exists`);
     const [row] = db.update(tags).set({ name: n }).where(eq(tags.id, id)).returning().all();
     if (!row) throw new Error(`Unknown tag: ${id}`);
@@ -1050,7 +1153,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     db.transaction(() => {
       db.delete(transactionTags).where(eq(transactionTags.transactionId, txnId)).run();
       for (const tagId of new Set(tagIds)) {
-        db.insert(transactionTags).values({ transactionId: txnId, tagId }).onConflictDoNothing().run();
+        db.insert(transactionTags)
+          .values({ transactionId: txnId, tagId })
+          .onConflictDoNothing()
+          .run();
       }
     });
   };
@@ -1064,7 +1170,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   };
 
   const reviewCount = async (): Promise<number> =>
-    db.select({ n: sql<number>`count(*)` }).from(transactions).where(eq(transactions.needsReview, true)).get()?.n ?? 0;
+    db
+      .select({ n: sql<number>`count(*)` })
+      .from(transactions)
+      .where(eq(transactions.needsReview, true))
+      .get()?.n ?? 0;
 
   const listReviewQueue = async (): Promise<ReviewItemDTO[]> => {
     const flagged = db
@@ -1099,7 +1209,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       if (!review || !target) return;
       // Keep the established row; carry over a category if it lacked one and note
       // the alternate description, then drop the flagged duplicate.
-      const notes = [target.notes, review.notes, review.description !== target.description ? `alt: ${review.description}` : '']
+      const notes = [
+        target.notes,
+        review.notes,
+        review.description !== target.description ? `alt: ${review.description}` : '',
+      ]
         .map((s) => s.trim())
         .filter(Boolean)
         .join(' | ');
@@ -1134,7 +1248,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const matcher = ruleMatcherSchema.parse(input.matcher); // reject empty/invalid matchers
     const priority =
       input.priority ??
-      (db.select({ m: sql<number>`coalesce(max(priority), 0)` }).from(rules).all()[0]?.m ?? 0) + 10;
+      (db
+        .select({ m: sql<number>`coalesce(max(priority), 0)` })
+        .from(rules)
+        .all()[0]?.m ?? 0) + 10;
     const [row] = db
       .insert(rules)
       .values({ priority, matcher, categoryId: input.categoryId, enabled: true })
@@ -1144,7 +1261,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   };
 
   const updateRule = async (id: number, patch: UpdateRuleInput): Promise<RuleDTO> => {
-    const matcher = patch.matcher !== undefined ? ruleMatcherSchema.parse(patch.matcher) : undefined;
+    const matcher =
+      patch.matcher !== undefined ? ruleMatcherSchema.parse(patch.matcher) : undefined;
     const [row] = db
       .update(rules)
       .set({
@@ -1167,7 +1285,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const reorderRules = async (orderedIds: number[]): Promise<void> => {
     db.transaction(() => {
       orderedIds.forEach((id, i) => {
-        db.update(rules).set({ priority: (i + 1) * 10 }).where(eq(rules.id, id)).run();
+        db.update(rules)
+          .set({ priority: (i + 1) * 10 })
+          .where(eq(rules.id, id))
+          .run();
       });
     });
   };
@@ -1177,7 +1298,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   };
 
   const testRule = async (matcher: RuleMatcher): Promise<number> => {
-    const probe: Rule = { id: -1, priority: 0, matcher: ruleMatcherSchema.parse(matcher), categoryId: -1, enabled: true };
+    const probe: Rule = {
+      id: -1,
+      priority: 0,
+      matcher: ruleMatcherSchema.parse(matcher),
+      categoryId: -1,
+      enabled: true,
+    };
     const rows = db
       .select({
         normalizedDescription: transactions.normalizedDescription,
@@ -1202,7 +1329,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     db.transaction(() => {
       for (const t of uncategorized) {
         const categoryId = categorize(
-          { normalizedDescription: t.normalizedDescription, amount: t.amount, accountId: t.accountId },
+          {
+            normalizedDescription: t.normalizedDescription,
+            amount: t.amount,
+            accountId: t.accountId,
+          },
           activeRules,
         );
         if (categoryId !== null) {
@@ -1216,10 +1347,18 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- budgets -------------------------------------------------------------
 
-  const setBudget = async (categoryId: number, month: string, amount: number, rollover = false): Promise<void> => {
+  const setBudget = async (
+    categoryId: number,
+    month: string,
+    amount: number,
+    rollover = false,
+  ): Promise<void> => {
     db.insert(budgets)
       .values({ categoryId, month, amount, rollover })
-      .onConflictDoUpdate({ target: [budgets.categoryId, budgets.month], set: { amount, rollover } })
+      .onConflictDoUpdate({
+        target: [budgets.categoryId, budgets.month],
+        set: { amount, rollover },
+      })
       .run();
   };
 
@@ -1251,15 +1390,26 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     db.transaction(() => {
       for (const b of source) {
         db.insert(budgets)
-          .values({ categoryId: b.categoryId, month: toMonth, amount: b.amount, rollover: b.rollover })
-          .onConflictDoUpdate({ target: [budgets.categoryId, budgets.month], set: { amount: b.amount, rollover: b.rollover } })
+          .values({
+            categoryId: b.categoryId,
+            month: toMonth,
+            amount: b.amount,
+            rollover: b.rollover,
+          })
+          .onConflictDoUpdate({
+            target: [budgets.categoryId, budgets.month],
+            set: { amount: b.amount, rollover: b.rollover },
+          })
           .run();
       }
     });
     return source.length;
   };
 
-  const budgetProgress = async (month: string, filter: AnalyticsFilter = {}): Promise<BudgetProgressDTO[]> => {
+  const budgetProgress = async (
+    month: string,
+    filter: AnalyticsFilter = {},
+  ): Promise<BudgetProgressDTO[]> => {
     const budgetRows = db.select().from(budgets).where(eq(budgets.month, month)).all();
     if (budgetRows.length === 0) return [];
     const names = categoryNames();
@@ -1273,7 +1423,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const spendMapFor = (m: string) => {
       let map = spendByMonth.get(m);
       if (!map) {
-        map = new Map(calcSpending(analytics, { range: monthBounds(m), accountIds: accountSet }).map((s) => [s.categoryId, s.total]));
+        map = new Map(
+          calcSpending(analytics, { range: monthBounds(m), accountIds: accountSet }).map((s) => [
+            s.categoryId,
+            s.total,
+          ]),
+        );
         spendByMonth.set(m, map);
       }
       return map;
@@ -1289,7 +1444,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       const priors = db
         .select()
         .from(budgets)
-        .where(and(eq(budgets.categoryId, categoryId), eq(budgets.rollover, true), lt(budgets.month, month)))
+        .where(
+          and(
+            eq(budgets.categoryId, categoryId),
+            eq(budgets.rollover, true),
+            lt(budgets.month, month),
+          ),
+        )
         .all();
       let carry = 0;
       for (const p of priors) carry += p.amount - subtreeSpend(categoryId, spendMapFor(p.month));
@@ -1302,7 +1463,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       carryIn: b.rollover ? carryInFor(b.categoryId) : 0,
     }));
 
-    const progress = calcBudgetProgress(analytics, targets, month, { accountIds: accountSet, descendants });
+    const progress = calcBudgetProgress(analytics, targets, month, {
+      accountIds: accountSet,
+      descendants,
+    });
     const rolloverById = new Map(budgetRows.map((b) => [b.categoryId, b.rollover]));
     return progress.map((p) => ({
       ...p,
@@ -1320,7 +1484,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const snapshot = db
       .select()
       .from(holdingSnapshots)
-      .where(and(eq(holdingSnapshots.accountId, accountId), lte(holdingSnapshots.effectiveDate, asOf)))
+      .where(
+        and(eq(holdingSnapshots.accountId, accountId), lte(holdingSnapshots.effectiveDate, asOf)),
+      )
       .orderBy(desc(holdingSnapshots.effectiveDate), desc(holdingSnapshots.id))
       .get();
     if (!snapshot) return null;
@@ -1394,7 +1560,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         if (account.startingBalanceDate && txn.postedDate <= account.startingBalanceDate) continue;
         balance += txn.amount;
       }
-      const snapshotValue = account.type === 'investment' ? snapshotAccountValue(account.id, asOf) : null;
+      const snapshotValue =
+        account.type === 'investment' ? snapshotAccountValue(account.id, asOf) : null;
       total += snapshotValue ?? balance;
     }
     return total;
@@ -1402,7 +1569,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const existingAccountIds = (ids: number[]): number[] => {
     if (ids.length === 0) return [];
-    const found = db.select({ id: accounts.id }).from(accounts).where(inArray(accounts.id, ids)).all();
+    const found = db
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(inArray(accounts.id, ids))
+      .all();
     const live = new Set(found.map((a) => a.id));
     return ids.filter((id) => live.has(id));
   };
@@ -1411,7 +1582,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     // Drop ids whose account has since been deleted (JSON column, no FK).
     const accountIds = existingAccountIds(g.accountIds);
     const progress = calcGoalProgress(
-      { baselineAmount: g.baselineAmount, baselineDate: g.baselineDate, targetAmount: g.targetAmount, targetDate: g.targetDate },
+      {
+        baselineAmount: g.baselineAmount,
+        baselineDate: g.baselineDate,
+        targetAmount: g.targetAmount,
+        targetDate: g.targetDate,
+      },
       combinedBalance(accountIds, today),
       today,
     );
@@ -1512,7 +1688,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     db
       .select({ postedDate: transactions.postedDate })
       .from(transactions)
-      .where(and(eq(transactions.merchant, merchant), lt(transactions.amount, 0), eq(transactions.isTransfer, false)))
+      .where(
+        and(
+          eq(transactions.merchant, merchant),
+          lt(transactions.amount, 0),
+          eq(transactions.isTransfer, false),
+        ),
+      )
       .all()
       .map((r) => r.postedDate);
 
@@ -1582,7 +1764,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const updateBill = async (id: number, patch: UpdateBillInput): Promise<BillDTO> => {
     if (patch.name !== undefined && !patch.name.trim()) throw new Error('Bill name is required');
-    if (patch.anchorDate !== undefined && !patch.anchorDate) throw new Error('A due date is required');
+    if (patch.anchorDate !== undefined && !patch.anchorDate)
+      throw new Error('A due date is required');
     const [row] = db
       .update(bills)
       .set({
@@ -1615,7 +1798,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       accountIds: filter.accountIds?.length ? new Set(filter.accountIds) : undefined,
     }).map((s) => ({
       categoryId: s.categoryId,
-      categoryName: s.categoryId === null ? 'Uncategorized' : names.get(s.categoryId) ?? 'Unknown',
+      categoryName:
+        s.categoryId === null ? 'Uncategorized' : (names.get(s.categoryId) ?? 'Unknown'),
       total: s.total,
     }));
   };
@@ -1627,7 +1811,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       accountIds: filter.accountIds?.length ? new Set(filter.accountIds) : undefined,
     }).map((s) => ({
       categoryId: s.categoryId,
-      categoryName: s.categoryId === null ? 'Uncategorized' : names.get(s.categoryId) ?? 'Unknown',
+      categoryName:
+        s.categoryId === null ? 'Uncategorized' : (names.get(s.categoryId) ?? 'Unknown'),
       total: s.total,
     }));
   };
@@ -1638,7 +1823,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const byMerchant = new Map<string, { total: number; count: number }>();
     for (const t of rows) {
       if (t.isTransfer) continue;
-      const kind = t.categoryId != null ? kinds.get(t.categoryId) ?? null : null;
+      const kind = t.categoryId != null ? (kinds.get(t.categoryId) ?? null) : null;
       // Expense side only, mirroring spendingByCategory: expense-kind rows always
       // count (a refund nets down), uncategorized rows only on their spending side.
       if (kind === 'transfer' || kind === 'income') continue;
@@ -1683,7 +1868,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .map((account) => account.id);
     if (selectedInvestmentIds.length) {
       const snapshotDates = db
-        .select({ accountId: holdingSnapshots.accountId, effectiveDate: holdingSnapshots.effectiveDate })
+        .select({
+          accountId: holdingSnapshots.accountId,
+          effectiveDate: holdingSnapshots.effectiveDate,
+        })
         .from(holdingSnapshots)
         .where(inArray(holdingSnapshots.accountId, selectedInvestmentIds))
         .all();
@@ -1719,7 +1907,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     // Recurring patterns span all history; only real spending/income counts, so
     // transfers and rows without a derived merchant are excluded.
     const rows = db
-      .select({ merchant: transactions.merchant, postedDate: transactions.postedDate, amount: transactions.amount })
+      .select({
+        merchant: transactions.merchant,
+        postedDate: transactions.postedDate,
+        amount: transactions.amount,
+      })
       .from(transactions)
       .where(and(ne(transactions.merchant, ''), eq(transactions.isTransfer, false)))
       .all();
@@ -1742,7 +1934,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const resolvedMethod: CostBasisMethod =
       method ??
       (accountId != null
-        ? db.select({ m: accounts.costBasisMethod }).from(accounts).where(eq(accounts.id, accountId)).get()?.m ?? 'fifo'
+        ? (db
+            .select({ m: accounts.costBasisMethod })
+            .from(accounts)
+            .where(eq(accounts.id, accountId))
+            .get()?.m ?? 'fifo')
         : 'fifo');
     const base = db
       .select({
@@ -1756,7 +1952,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .from(investmentTransactions)
       .innerJoin(transactions, eq(investmentTransactions.transactionId, transactions.id))
       .leftJoin(securities, eq(investmentTransactions.securityId, securities.id));
-    const rows = (accountId != null ? base.where(eq(transactions.accountId, accountId)) : base).all();
+    const rows = (
+      accountId != null ? base.where(eq(transactions.accountId, accountId)) : base
+    ).all();
 
     const txns: InvestmentTxn[] = rows.map((r) => ({
       date: r.date,
@@ -1790,7 +1988,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           : eq(accounts.type, 'investment'),
       )
       .all();
-    const ledgerByAccount = new Map<number, Map<string, { symbol: string; quantity: number; basis: number }>>();
+    const ledgerByAccount = new Map<
+      number,
+      Map<string, { symbol: string; quantity: number; basis: number }>
+    >();
     for (const account of selectedAccounts) {
       const accountTxns: InvestmentTxn[] = rows
         .filter((row) => row.accountId === account.id)
@@ -1802,7 +2003,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           amount: row.amount,
         }));
       const accountHoldings = computeCostBasis(accountTxns, resolvedMethod).holdings;
-      ledgerByAccount.set(account.id, new Map(accountHoldings.map((holding) => [holding.symbol, holding])));
+      ledgerByAccount.set(
+        account.id,
+        new Map(accountHoldings.map((holding) => [holding.symbol, holding])),
+      );
     }
 
     const latestSnapshotByAccount = new Map<number, typeof holdingSnapshots.$inferSelect>();
@@ -1810,11 +2014,17 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       const snapshotRows = db
         .select()
         .from(holdingSnapshots)
-        .where(inArray(holdingSnapshots.accountId, selectedAccounts.map((account) => account.id)))
+        .where(
+          inArray(
+            holdingSnapshots.accountId,
+            selectedAccounts.map((account) => account.id),
+          ),
+        )
         .orderBy(desc(holdingSnapshots.effectiveDate), desc(holdingSnapshots.id))
         .all();
       for (const snapshot of snapshotRows)
-        if (!latestSnapshotByAccount.has(snapshot.accountId)) latestSnapshotByAccount.set(snapshot.accountId, snapshot);
+        if (!latestSnapshotByAccount.has(snapshot.accountId))
+          latestSnapshotByAccount.set(snapshot.accountId, snapshot);
     }
     const snapshotIds = [...latestSnapshotByAccount.values()].map((snapshot) => snapshot.id);
     const snapshotItems = snapshotIds.length
@@ -1866,16 +2076,23 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     };
 
     const warnings = [...costBasisWarnings];
-    const accountValues: Array<{ value: number | null; source: InvestmentReportDTO['accountValueSource'] }> = [];
+    const accountValues: Array<{
+      value: number | null;
+      source: InvestmentReportDTO['accountValueSource'];
+    }> = [];
     for (const account of selectedAccounts) {
       const snapshot = latestSnapshotByAccount.get(account.id);
       const ledgerHoldings = ledgerByAccount.get(account.id) ?? new Map();
       if (!snapshot) {
-        warnings.push(`${account.name}: no positions snapshot; showing transaction-ledger quantities.`);
+        warnings.push(
+          `${account.name}: no positions snapshot; showing transaction-ledger quantities.`,
+        );
         for (const holding of ledgerHoldings.values()) {
           const sec = secBySymbol.get(holding.symbol);
           const marketValue =
-            sec?.lastPrice != null ? Math.round((sec.lastPrice * holding.quantity) / QUANTITY_SCALE) : null;
+            sec?.lastPrice != null
+              ? Math.round((sec.lastPrice * holding.quantity) / QUANTITY_SCALE)
+              : null;
           addHolding(
             holding.symbol,
             sec?.name ?? '',
@@ -1948,14 +2165,21 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       })
       .sort((a, b) => a.symbol.localeCompare(b.symbol));
     // Newest sale first; break ties by symbol for a stable order.
-    realized.sort((a, b) => (a.soldDate === b.soldDate ? a.symbol.localeCompare(b.symbol) : a.soldDate < b.soldDate ? 1 : -1));
+    realized.sort((a, b) =>
+      a.soldDate === b.soldDate
+        ? a.symbol.localeCompare(b.symbol)
+        : a.soldDate < b.soldDate
+          ? 1
+          : -1,
+    );
 
     const knownAccountValue = accountValues.every((entry) => entry.value != null);
     const accountValue = knownAccountValue
       ? accountValues.reduce((total, entry) => total + entry.value!, 0)
       : null;
     const sources = new Set(accountValues.map((entry) => entry.source));
-    const accountValueSource = sources.size === 1 ? accountValues[0]?.source ?? 'ledger' : 'mixed';
+    const accountValueSource =
+      sources.size === 1 ? (accountValues[0]?.source ?? 'ledger') : 'mixed';
     return {
       method: resolvedMethod,
       holdings: holdingDtos,
@@ -1970,7 +2194,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // ---- BYOK live prices ----------------------------------------------------
 
   const readPriceConfig = (): PriceConfigDTO => {
-    const row = db.select({ value: settings.value }).from(settings).where(eq(settings.key, PRICE_CONFIG_KEY)).get();
+    const row = db
+      .select({ value: settings.value })
+      .from(settings)
+      .where(eq(settings.key, PRICE_CONFIG_KEY))
+      .get();
     if (!row) return { ...DEFAULT_PRICE_CONFIG };
     try {
       return { ...DEFAULT_PRICE_CONFIG, ...(JSON.parse(row.value) as Partial<PriceConfigDTO>) };
@@ -1999,7 +2227,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (!config.enabled || !config.apiKey) {
       throw new Error('Live prices are off — enable them and add an API key in Settings.');
     }
-    if (!deps.priceProviderFactory) throw new Error('No price provider is available in this build.');
+    if (!deps.priceProviderFactory)
+      throw new Error('No price provider is available in this build.');
 
     // Symbols to price: securities referenced by investment transactions (optionally
     // scoped to one account). Over-fetching fully-sold names is harmless.
@@ -2008,7 +2237,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .from(securities)
       .innerJoin(investmentTransactions, eq(investmentTransactions.securityId, securities.id))
       .innerJoin(transactions, eq(investmentTransactions.transactionId, transactions.id));
-    const symRows = (accountId != null ? symBase.where(eq(transactions.accountId, accountId)) : symBase).all();
+    const symRows = (
+      accountId != null ? symBase.where(eq(transactions.accountId, accountId)) : symBase
+    ).all();
     const snapshotSymBase = db
       .selectDistinct({ symbol: securities.symbol })
       .from(securities)
@@ -2039,7 +2270,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           updated++;
           if (latest == null || quote.asOf > latest) latest = quote.asOf;
         } else {
-          db.update(securities).set({ unresolved: true }).where(eq(securities.symbol, symbol)).run();
+          db.update(securities)
+            .set({ unresolved: true })
+            .where(eq(securities.symbol, symbol))
+            .run();
           unresolved.push(symbol);
         }
       }
@@ -2066,7 +2300,14 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       {
         bills: billRows
           .filter((b) => !b.archived)
-          .map((b) => ({ id: b.id, name: b.name, amount: b.amount, dueDate: b.dueDate, overdue: b.overdue, paid: b.paid })),
+          .map((b) => ({
+            id: b.id,
+            name: b.name,
+            amount: b.amount,
+            dueDate: b.dueDate,
+            overdue: b.overdue,
+            paid: b.paid,
+          })),
         budgets: budgetRows.map((b) => ({
           categoryId: b.categoryId,
           categoryName: b.categoryName,
@@ -2096,12 +2337,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 8;
+  const EXPORT_VERSION = 9;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
   // `securities`/`investmentTransactions` (each defaults to empty); v6 predates
-  // positions snapshots; v7 predates immutable import fingerprints.
+  // positions snapshots; v7 predates immutable import fingerprints; v9 adds
+  // the card optimizer catalog, mappings, and saved runs.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -2123,6 +2365,17 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     tags: db.select().from(tags).all(),
     transactionTags: db.select().from(transactionTags).all(),
     attachments: db.select().from(attachments).all(),
+    paymentProducts: db.select().from(paymentProducts).all(),
+    paymentProductVersions: db.select().from(paymentProductVersions).all(),
+    rewardCurrencies: db.select().from(rewardCurrencies).all(),
+    rewardCaps: db.select().from(rewardCaps).all(),
+    rewardRules: db.select().from(rewardRules).all(),
+    productCosts: db.select().from(productCosts).all(),
+    catalogSources: db.select().from(catalogSources).all(),
+    productVersionSources: db.select().from(productVersionSources).all(),
+    accountProductLinks: db.select().from(accountProductLinks).all(),
+    accountRewardProfiles: db.select().from(accountRewardProfiles).all(),
+    optimizerRuns: db.select().from(optimizerRuns).all(),
   });
 
   const importData = async (bundle: ExportBundle): Promise<void> => {
@@ -2131,6 +2384,17 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const rows = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
     db.transaction(() => {
       db.delete(transactionTags).run();
+      db.delete(optimizerRuns).run();
+      db.delete(accountRewardProfiles).run();
+      db.delete(accountProductLinks).run();
+      db.delete(productVersionSources).run();
+      db.delete(productCosts).run();
+      db.delete(rewardRules).run();
+      db.delete(rewardCaps).run();
+      db.delete(paymentProductVersions).run();
+      db.delete(catalogSources).run();
+      db.delete(rewardCurrencies).run();
+      db.delete(paymentProducts).run();
       db.delete(tags).run();
       db.delete(bills).run();
       db.delete(goals).run();
@@ -2150,11 +2414,16 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       db.delete(accounts).run();
 
       // Row-at-a-time keeps us clear of SQLite's bound-variable limit on big sets.
-      for (const r of rows<typeof accounts.$inferInsert>(bundle.accounts)) db.insert(accounts).values(r).run();
-      for (const r of rows<typeof categories.$inferInsert>(bundle.categories)) db.insert(categories).values(r).run();
-      for (const r of rows<typeof adapters.$inferInsert>(bundle.adapters)) db.insert(adapters).values(r).run();
-      for (const r of rows<typeof importBatches.$inferInsert>(bundle.importBatches)) db.insert(importBatches).values(r).run();
-      for (const r of rows<typeof transactions.$inferInsert>(bundle.transactions)) db.insert(transactions).values(r).run();
+      for (const r of rows<typeof accounts.$inferInsert>(bundle.accounts))
+        db.insert(accounts).values(r).run();
+      for (const r of rows<typeof categories.$inferInsert>(bundle.categories))
+        db.insert(categories).values(r).run();
+      for (const r of rows<typeof adapters.$inferInsert>(bundle.adapters))
+        db.insert(adapters).values(r).run();
+      for (const r of rows<typeof importBatches.$inferInsert>(bundle.importBatches))
+        db.insert(importBatches).values(r).run();
+      for (const r of rows<typeof transactions.$inferInsert>(bundle.transactions))
+        db.insert(transactions).values(r).run();
       const importedIdentities = rows<typeof transactionImportIdentities.$inferInsert>(
         bundle.transactionImportIdentities,
       );
@@ -2185,32 +2454,71 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
             .run();
       }
       // Securities are standalone reference data; absent in pre-v6 bundles (default to []).
-      for (const r of rows<typeof securities.$inferInsert>(bundle.securities)) db.insert(securities).values(r).run();
+      for (const r of rows<typeof securities.$inferInsert>(bundle.securities))
+        db.insert(securities).values(r).run();
       // Snapshot headers reference accounts; absent in pre-v7 bundles.
       for (const r of rows<typeof holdingSnapshots.$inferInsert>(bundle.holdingSnapshots))
         db.insert(holdingSnapshots).values(r).run();
       // Investment legs reference transactions + securities; absent in pre-v6 bundles.
-      for (const r of rows<typeof investmentTransactions.$inferInsert>(bundle.investmentTransactions))
+      for (const r of rows<typeof investmentTransactions.$inferInsert>(
+        bundle.investmentTransactions,
+      ))
         db.insert(investmentTransactions).values(r).run();
       // Snapshot items reference both snapshot headers and securities; absent in pre-v7 bundles.
       for (const r of rows<typeof holdingSnapshotItems.$inferInsert>(bundle.holdingSnapshotItems))
         db.insert(holdingSnapshotItems).values(r).run();
       // Splits reference transactions; absent in v1 bundles (defaults to []).
-      for (const r of rows<typeof transactionSplits.$inferInsert>(bundle.transactionSplits)) db.insert(transactionSplits).values(r).run();
+      for (const r of rows<typeof transactionSplits.$inferInsert>(bundle.transactionSplits))
+        db.insert(transactionSplits).values(r).run();
       // Attachments reference transactions; absent in pre-v5 bundles (defaults to []).
-      for (const r of rows<typeof attachments.$inferInsert>(bundle.attachments)) db.insert(attachments).values(r).run();
-      for (const r of rows<typeof rules.$inferInsert>(bundle.rules)) db.insert(rules).values(r).run();
-      for (const r of rows<typeof budgets.$inferInsert>(bundle.budgets)) db.insert(budgets).values(r).run();
+      for (const r of rows<typeof attachments.$inferInsert>(bundle.attachments))
+        db.insert(attachments).values(r).run();
+      for (const r of rows<typeof rules.$inferInsert>(bundle.rules))
+        db.insert(rules).values(r).run();
+      for (const r of rows<typeof budgets.$inferInsert>(bundle.budgets))
+        db.insert(budgets).values(r).run();
       // Goals/bills are standalone; absent in older bundles (default to []).
-      for (const r of rows<typeof goals.$inferInsert>(bundle.goals)) db.insert(goals).values(r).run();
-      for (const r of rows<typeof bills.$inferInsert>(bundle.bills)) db.insert(bills).values(r).run();
+      for (const r of rows<typeof goals.$inferInsert>(bundle.goals))
+        db.insert(goals).values(r).run();
+      for (const r of rows<typeof bills.$inferInsert>(bundle.bills))
+        db.insert(bills).values(r).run();
       for (const r of rows<typeof tags.$inferInsert>(bundle.tags)) db.insert(tags).values(r).run();
-      for (const r of rows<typeof transactionTags.$inferInsert>(bundle.transactionTags)) db.insert(transactionTags).values(r).run();
+      for (const r of rows<typeof transactionTags.$inferInsert>(bundle.transactionTags))
+        db.insert(transactionTags).values(r).run();
+      // Card optimizer catalog/mappings/runs were introduced in v9; older
+      // bundles omit these arrays and restore them as empty.
+      for (const r of rows<typeof paymentProducts.$inferInsert>(bundle.paymentProducts))
+        db.insert(paymentProducts).values(r).run();
+      for (const r of rows<typeof rewardCurrencies.$inferInsert>(bundle.rewardCurrencies))
+        db.insert(rewardCurrencies).values(r).run();
+      for (const r of rows<typeof catalogSources.$inferInsert>(bundle.catalogSources))
+        db.insert(catalogSources).values(r).run();
+      for (const r of rows<typeof paymentProductVersions.$inferInsert>(
+        bundle.paymentProductVersions,
+      ))
+        db.insert(paymentProductVersions).values(r).run();
+      for (const r of rows<typeof rewardCaps.$inferInsert>(bundle.rewardCaps))
+        db.insert(rewardCaps).values(r).run();
+      for (const r of rows<typeof rewardRules.$inferInsert>(bundle.rewardRules))
+        db.insert(rewardRules).values(r).run();
+      for (const r of rows<typeof productCosts.$inferInsert>(bundle.productCosts))
+        db.insert(productCosts).values(r).run();
+      for (const r of rows<typeof productVersionSources.$inferInsert>(bundle.productVersionSources))
+        db.insert(productVersionSources).values(r).run();
+      for (const r of rows<typeof accountProductLinks.$inferInsert>(bundle.accountProductLinks))
+        db.insert(accountProductLinks).values(r).run();
+      for (const r of rows<typeof accountRewardProfiles.$inferInsert>(bundle.accountRewardProfiles))
+        db.insert(accountRewardProfiles).values(r).run();
+      for (const r of rows<typeof optimizerRuns.$inferInsert>(bundle.optimizerRuns))
+        db.insert(optimizerRuns).values(r).run();
 
       const foreignKeyFailures = db.all(sql`PRAGMA foreign_key_check`) as unknown[];
-      if (foreignKeyFailures.length > 0) throw new Error('Backup restore failed foreign-key validation');
-      const integrity = db.get(sql`PRAGMA integrity_check`) as { integrity_check?: string } | undefined;
-      if (integrity?.integrity_check !== 'ok') throw new Error('Backup restore failed database integrity validation');
+      if (foreignKeyFailures.length > 0)
+        throw new Error('Backup restore failed foreign-key validation');
+      const integrity = db.get(sql`PRAGMA integrity_check`) as
+        { integrity_check?: string } | undefined;
+      if (integrity?.integrity_check !== 'ok')
+        throw new Error('Backup restore failed database integrity validation');
     });
   };
 

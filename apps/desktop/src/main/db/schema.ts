@@ -77,7 +77,9 @@ export const transactions = sqliteTable(
     categoryId: integer('category_id').references(() => categories.id, { onDelete: 'set null' }),
     isTransfer: integer('is_transfer', { mode: 'boolean' }).notNull().default(false),
     needsReview: integer('needs_review', { mode: 'boolean' }).notNull().default(false),
-    importBatchId: integer('import_batch_id').references(() => importBatches.id, { onDelete: 'set null' }),
+    importBatchId: integer('import_batch_id').references(() => importBatches.id, {
+      onDelete: 'set null',
+    }),
     notes: text('notes').notNull().default(''),
     // 'manual' rows salt their content hash (duplicates allowed, opt out of dedup).
     source: text('source', { enum: ['import', 'manual'] })
@@ -180,7 +182,10 @@ export const goals = sqliteTable('goals', {
   kind: text('kind', { enum: ['savings', 'debt'] })
     .notNull()
     .default('savings'),
-  accountIds: text('account_ids', { mode: 'json' }).$type<number[]>().notNull().default(sql`'[]'`),
+  accountIds: text('account_ids', { mode: 'json' })
+    .$type<number[]>()
+    .notNull()
+    .default(sql`'[]'`),
   targetAmount: integer('target_amount').notNull(),
   targetDate: text('target_date'),
   baselineAmount: integer('baseline_amount').notNull().default(0),
@@ -203,7 +208,9 @@ export const bills = sqliteTable('bills', {
   name: text('name').notNull(),
   merchant: text('merchant').notNull().default(''),
   amount: integer('amount').notNull().default(0),
-  cadence: text('cadence', { enum: ['weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'once'] })
+  cadence: text('cadence', {
+    enum: ['weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'once'],
+  })
     .notNull()
     .default('monthly'),
   anchorDate: text('anchor_date').notNull(),
@@ -337,6 +344,205 @@ export const settings = sqliteTable('settings', {
   value: text('value').notNull(),
 });
 
+/** Stable identity for a credit/debit payment product. Economic terms live in
+ * immutable paymentProductVersions rows so a later issuer change cannot alter
+ * a saved optimizer run. */
+export const paymentProducts = sqliteTable('payment_products', {
+  id: text('id').primaryKey(),
+  issuer: text('issuer').notNull(),
+  slug: text('slug').notNull().unique(),
+  productKind: text('product_kind', { enum: ['credit_card', 'debit_card'] }).notNull(),
+  origin: text('origin', { enum: ['builtin', 'user_custom'] })
+    .notNull()
+    .default('builtin'),
+  archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+/** An append-only/effective-dated set of terms for one product variant. */
+export const paymentProductVersions = sqliteTable(
+  'payment_product_versions',
+  {
+    id: text('id').primaryKey(),
+    productId: text('product_id')
+      .notNull()
+      .references(() => paymentProducts.id, { onDelete: 'restrict' }),
+    variantId: text('variant_id'),
+    displayName: text('display_name').notNull(),
+    productKind: text('product_kind', { enum: ['credit_card', 'debit_card'] }).notNull(),
+    status: text('status', {
+      enum: ['active', 'discontinued', 'invite_only', 'unknown'],
+    }).notNull(),
+    currency: text('currency').notNull().default('USD'),
+    effectiveFrom: text('effective_from').notNull(),
+    effectiveTo: text('effective_to'),
+    recordedAt: text('recorded_at').notNull(),
+    supersedesVersionId: text('supersedes_version_id'),
+    baseRuleId: text('base_rule_id').notNull(),
+    calculation: text('calculation', { mode: 'json' }).notNull().default('{}'),
+    dataQuality: text('data_quality', { enum: ['verified', 'partial', 'user_supplied'] })
+      .notNull()
+      .default('verified'),
+    contentHash: text('content_hash').notNull(),
+  },
+  (t) => ({
+    byProductDate: index('idx_payment_product_versions_product_date').on(
+      t.productId,
+      t.effectiveFrom,
+    ),
+    uniqProductHash: uniqueIndex('uniq_payment_product_version_hash').on(
+      t.productId,
+      t.contentHash,
+    ),
+  }),
+);
+
+export const rewardCurrencies = sqliteTable('reward_currencies', {
+  id: text('id').primaryKey(),
+  kind: text('kind', { enum: ['cashback', 'points', 'miles'] }).notNull(),
+  name: text('name').notNull(),
+});
+
+export const rewardCaps = sqliteTable(
+  'reward_caps',
+  {
+    id: text('id').primaryKey(),
+    productVersionId: text('product_version_id')
+      .notNull()
+      .references(() => paymentProductVersions.id, { onDelete: 'restrict' }),
+    metric: text('metric', { enum: ['eligible_spend'] }).notNull(),
+    amountMinor: integer('amount_minor').notNull(),
+    period: text('period', {
+      enum: ['none', 'calendar_month', 'calendar_quarter', 'calendar_year', 'cardmember_year'],
+    }).notNull(),
+    anchorDate: text('anchor_date'),
+    sharedPoolId: text('shared_pool_id'),
+    splitTransactions: integer('split_transactions', { mode: 'boolean' }).notNull().default(true),
+  },
+  (t) => ({ byVersion: index('idx_reward_caps_version').on(t.productVersionId) }),
+);
+
+export const rewardRules = sqliteTable(
+  'reward_rules',
+  {
+    id: text('id').primaryKey(),
+    productVersionId: text('product_version_id')
+      .notNull()
+      .references(() => paymentProductVersions.id, { onDelete: 'restrict' }),
+    kind: text('kind', { enum: ['base', 'fallback', 'bonus', 'adjustment'] }).notNull(),
+    scope: text('scope').notNull(),
+    earnRateNumerator: integer('earn_rate_numerator').notNull(),
+    earnRateDenominator: integer('earn_rate_denominator').notNull(),
+    rewardCurrencyId: text('reward_currency_id')
+      .notNull()
+      .references(() => rewardCurrencies.id, { onDelete: 'restrict' }),
+    redemptionNumerator: integer('redemption_numerator').notNull(),
+    redemptionDenominator: integer('redemption_denominator').notNull(),
+    capId: text('cap_id').references(() => rewardCaps.id, { onDelete: 'restrict' }),
+    requirements: text('requirements', { mode: 'json' }).notNull().default('[]'),
+    fallbackRuleId: text('fallback_rule_id'),
+  },
+  (t) => ({ byVersion: index('idx_reward_rules_version').on(t.productVersionId) }),
+);
+
+export const productCosts = sqliteTable(
+  'product_costs',
+  {
+    id: text('id').primaryKey(),
+    productVersionId: text('product_version_id')
+      .notNull()
+      .references(() => paymentProductVersions.id, { onDelete: 'restrict' }),
+    kind: text('kind', { enum: ['annual_fee', 'membership', 'other'] }).notNull(),
+    cadence: text('cadence', { enum: ['annual', 'monthly', 'one_time'] }).notNull(),
+    amountMinor: integer('amount_minor').notNull(),
+    label: text('label').notNull(),
+    required: integer('required', { mode: 'boolean' }).notNull().default(true),
+  },
+  (t) => ({ byVersion: index('idx_product_costs_version').on(t.productVersionId) }),
+);
+
+export const catalogSources = sqliteTable('catalog_sources', {
+  id: text('id').primaryKey(),
+  url: text('url').notNull(),
+  title: text('title').notNull(),
+  retrievedAt: text('retrieved_at').notNull(),
+  reviewedAt: text('reviewed_at').notNull(),
+  notes: text('notes'),
+});
+
+export const productVersionSources = sqliteTable(
+  'product_version_sources',
+  {
+    productVersionId: text('product_version_id')
+      .notNull()
+      .references(() => paymentProductVersions.id, { onDelete: 'cascade' }),
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => catalogSources.id, { onDelete: 'restrict' }),
+  },
+  (t) => ({ pk: uniqueIndex('uniq_product_version_source').on(t.productVersionId, t.sourceId) }),
+);
+
+export const accountProductLinks = sqliteTable('account_product_links', {
+  accountId: integer('account_id')
+    .primaryKey()
+    .references(() => accounts.id, { onDelete: 'cascade' }),
+  productId: text('product_id')
+    .notNull()
+    .references(() => paymentProducts.id, { onDelete: 'restrict' }),
+  variantId: text('variant_id'),
+  pinnedVersionId: text('pinned_version_id').references(() => paymentProductVersions.id, {
+    onDelete: 'restrict',
+  }),
+  openedDate: text('opened_date'),
+  label: text('label').notNull().default(''),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const accountRewardProfiles = sqliteTable(
+  'account_reward_profiles',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    validFrom: text('valid_from').notNull(),
+    validTo: text('valid_to'),
+    facts: text('facts', { mode: 'json' }).notNull().default('{}'),
+    valuations: text('valuations', { mode: 'json' }).notNull().default('{}'),
+  },
+  (t) => ({
+    byAccountDate: index('idx_account_reward_profiles_account_date').on(t.accountId, t.validFrom),
+  }),
+);
+
+export const optimizerRuns = sqliteTable(
+  'optimizer_runs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    goal: text('goal', { enum: ['current_cards', 'one_other_card'] }).notNull(),
+    observationFrom: text('observation_from').notNull(),
+    observationTo: text('observation_to').notNull(),
+    projectionFrom: text('projection_from').notNull(),
+    projectionTo: text('projection_to').notNull(),
+    termsAsOf: text('terms_as_of').notNull(),
+    engineVersion: text('engine_version').notNull(),
+    catalogHash: text('catalog_hash').notNull(),
+    request: text('request', { mode: 'json' }).notNull(),
+    result: text('result', { mode: 'json' }).notNull(),
+    label: text('label').notNull().default(''),
+    archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({ byCreated: index('idx_optimizer_runs_created').on(t.createdAt) }),
+);
+
 /**
  * Investment leg of a brokerage transaction: hangs off the cash-leg `transactions`
  * row 1:1 (unique transactionId, cascades on delete). The cash impact lives on the
@@ -383,3 +589,15 @@ export type NewHoldingSnapshotItem = typeof holdingSnapshotItems.$inferInsert;
 export type InvestmentTransaction = typeof investmentTransactions.$inferSelect;
 export type NewInvestmentTransaction = typeof investmentTransactions.$inferInsert;
 export type SettingRow = typeof settings.$inferSelect;
+export type PaymentProduct = typeof paymentProducts.$inferSelect;
+export type NewPaymentProduct = typeof paymentProducts.$inferInsert;
+export type PaymentProductVersion = typeof paymentProductVersions.$inferSelect;
+export type NewPaymentProductVersion = typeof paymentProductVersions.$inferInsert;
+export type RewardCurrency = typeof rewardCurrencies.$inferSelect;
+export type RewardCap = typeof rewardCaps.$inferSelect;
+export type RewardRule = typeof rewardRules.$inferSelect;
+export type ProductCost = typeof productCosts.$inferSelect;
+export type CatalogSource = typeof catalogSources.$inferSelect;
+export type AccountProductLink = typeof accountProductLinks.$inferSelect;
+export type AccountRewardProfile = typeof accountRewardProfiles.$inferSelect;
+export type OptimizerRun = typeof optimizerRuns.$inferSelect;

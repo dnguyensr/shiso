@@ -13,7 +13,13 @@ import type {
   RowError,
 } from '@shiso/core';
 
-export type { RecurringSeries, BillCadence, AlertKind, AlertSeverity, CostBasisMethod } from '@shiso/core';
+export type {
+  RecurringSeries,
+  BillCadence,
+  AlertKind,
+  AlertSeverity,
+  CostBasisMethod,
+} from '@shiso/core';
 
 /** An actionable notice computed from bills/budgets/goals/balances. See core `buildAlerts`. */
 export type AlertDTO = Alert;
@@ -529,6 +535,17 @@ export interface ExportBundle {
   tags: unknown[];
   transactionTags: unknown[];
   attachments: unknown[];
+  paymentProducts?: unknown[];
+  paymentProductVersions?: unknown[];
+  rewardCurrencies?: unknown[];
+  rewardCaps?: unknown[];
+  rewardRules?: unknown[];
+  productCosts?: unknown[];
+  catalogSources?: unknown[];
+  productVersionSources?: unknown[];
+  accountProductLinks?: unknown[];
+  accountRewardProfiles?: unknown[];
+  optimizerRuns?: unknown[];
 }
 
 export interface ShisoApi {

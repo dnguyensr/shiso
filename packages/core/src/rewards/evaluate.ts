@@ -1,0 +1,810 @@
+import type {
+  ProductCost,
+  RewardCalculation,
+  RewardEvaluation,
+  RewardEvaluationContext,
+  RewardEvaluationPeriod,
+  RewardEvaluationStatus,
+  RewardProductVersion,
+  RewardRule,
+  RewardSegment,
+  RewardSpendItem,
+  RewardWarning,
+  RewardWarningCode,
+  RewardCapUsage,
+  PortfolioAllocation,
+  PortfolioEvaluation,
+} from './types.js';
+
+type BigFraction = { num: bigint; den: bigint };
+
+interface InternalSegment {
+  spendItemId: string;
+  date: string;
+  periodKey: string;
+  ruleId: string;
+  amountMinor: number;
+  rawReward: BigFraction;
+  capPoolId?: string;
+  reversibleAmount: number;
+}
+
+interface LedgerState {
+  capUsage: Map<string, number>;
+  appliedByItem: Map<string, InternalSegment[]>;
+}
+
+interface ProcessResult {
+  segments: InternalSegment[];
+  warnings: RewardWarning[];
+  status: RewardEvaluationStatus;
+}
+
+const DEFAULT_CALCULATION: RewardCalculation = {
+  granularity: 'per_transaction',
+  rounding: 'nearest',
+};
+const DAY_MS = 86_400_000;
+
+function warning(
+  code: RewardWarningCode,
+  message: string,
+  extra: Partial<RewardWarning> = {},
+): RewardWarning {
+  return { code, message, ...extra };
+}
+
+function isIsoDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`));
+}
+
+function compareDate(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function inPeriod(date: string, period: RewardEvaluationPeriod): boolean {
+  return compareDate(date, period.from) >= 0 && compareDate(date, period.to) <= 0;
+}
+
+function daysInclusive(period: RewardEvaluationPeriod): number {
+  const from = Date.parse(`${period.from}T00:00:00Z`);
+  const to = Date.parse(`${period.to}T00:00:00Z`);
+  return Math.max(0, Math.floor((to - from) / DAY_MS) + 1);
+}
+
+function assertSafeMinor(value: number, label: string): void {
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new Error(`${label} must be a non-negative safe integer`);
+}
+
+function gcd(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const next = x % y;
+    x = y;
+    y = next;
+  }
+  return x === 0n ? 1n : x;
+}
+
+function reduceFraction(num: bigint, den: bigint): BigFraction {
+  if (den === 0n) throw new Error('Reward fraction denominator cannot be zero');
+  if (den < 0n) {
+    num = -num;
+    den = -den;
+  }
+  const divisor = gcd(num, den);
+  return { num: num / divisor, den: den / divisor };
+}
+
+function addFraction(a: BigFraction, b: BigFraction): BigFraction {
+  return reduceFraction(a.num * b.den + b.num * a.den, a.den * b.den);
+}
+
+function multiplyFraction(a: BigFraction, b: BigFraction): BigFraction {
+  return reduceFraction(a.num * b.num, a.den * b.den);
+}
+
+function fractionFromInteger(value: number): BigFraction {
+  return { num: BigInt(value), den: 1n };
+}
+
+function fractionForRule(amountMinor: number, rule: RewardRule): BigFraction {
+  return reduceFraction(
+    BigInt(amountMinor) * BigInt(rule.earnRate.numerator) * BigInt(rule.redemptionValue.numerator),
+    BigInt(rule.earnRate.denominator) * BigInt(rule.redemptionValue.denominator),
+  );
+}
+
+function floorDiv(num: bigint, den: bigint): bigint {
+  const quotient = num / den;
+  const remainder = num % den;
+  return remainder !== 0n && num < 0n ? quotient - 1n : quotient;
+}
+
+function ceilDiv(num: bigint, den: bigint): bigint {
+  const quotient = num / den;
+  const remainder = num % den;
+  return remainder !== 0n && num > 0n ? quotient + 1n : quotient;
+}
+
+function roundFraction(value: BigFraction, mode: 'floor' | 'nearest' | 'ceil'): bigint {
+  if (mode === 'floor') return floorDiv(value.num, value.den);
+  if (mode === 'ceil') return ceilDiv(value.num, value.den);
+  const sign = value.num < 0n ? -1n : 1n;
+  const abs = value.num < 0n ? -value.num : value.num;
+  return sign * ((abs * 2n + value.den) / (2n * value.den));
+}
+
+function toSafeNumber(value: bigint, label: string): number {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number)) throw new Error(`${label} exceeded the safe integer range`);
+  return number;
+}
+
+function periodKey(date: string, cap: NonNullable<RewardRule['cap']>): string | null {
+  switch (cap.period) {
+    case 'none':
+      return 'all';
+    case 'calendar_month':
+      return date.slice(0, 7);
+    case 'calendar_quarter': {
+      const month = Number(date.slice(5, 7));
+      return `${date.slice(0, 4)}-Q${Math.floor((month - 1) / 3) + 1}`;
+    }
+    case 'calendar_year':
+      return date.slice(0, 4);
+    case 'cardmember_year': {
+      if (!cap.anchorDate || !isIsoDate(cap.anchorDate)) return null;
+      const [, monthText, dayText] = cap.anchorDate.split('-');
+      const month = Number(monthText);
+      const day = Number(dayText);
+      let year = Number(date.slice(0, 4));
+      const anniversary = (candidateYear: number): string => {
+        // February 29 cardmember anniversaries use February 28 in non-leap years.
+        const lastDay = new Date(Date.UTC(candidateYear, month, 0)).getUTCDate();
+        return `${candidateYear}-${String(month).padStart(2, '0')}-${String(Math.min(day, lastDay)).padStart(2, '0')}`;
+      };
+      if (anniversary(year) > date) year -= 1;
+      return anniversary(year);
+    }
+  }
+}
+
+function capPoolId(cap: NonNullable<RewardRule['cap']>): string {
+  return cap.sharedPoolId ?? cap.id;
+}
+
+function usageKey(poolId: string, capPeriodKey: string): string {
+  return `${poolId}::${capPeriodKey}`;
+}
+
+function requirementState(
+  requirements: RewardRule['requirements'],
+  facts: RewardEvaluationContext['facts'],
+): 'met' | 'unmet' | 'unknown' {
+  if (!requirements || requirements.length === 0) return 'met';
+  let unknown = false;
+  for (const requirement of requirements) {
+    const actual = facts?.[requirement.key];
+    if (actual === undefined) {
+      unknown = true;
+      continue;
+    }
+    if (requirement.expected === undefined ? !actual : actual !== requirement.expected)
+      return 'unmet';
+  }
+  return unknown ? 'unknown' : 'met';
+}
+
+function validateRules(product: RewardProductVersion): RewardWarning[] {
+  const warnings: RewardWarning[] = [];
+  const ids = new Set<string>();
+  for (const rule of product.rules) {
+    if (ids.has(rule.id))
+      warnings.push(
+        warning('UNKNOWN_RULE', `Duplicate reward rule id: ${rule.id}`, { ruleId: rule.id }),
+      );
+    ids.add(rule.id);
+    if (rule.scope !== 'all_eligible_purchases') {
+      warnings.push(
+        warning('UNSUPPORTED_SCOPE', `Reward rule ${rule.id} has an unsupported scope`, {
+          ruleId: rule.id,
+        }),
+      );
+    }
+    if (rule.cap && rule.cap.metric !== 'eligible_spend') {
+      warnings.push(
+        warning('UNSUPPORTED_CAP', `Reward cap ${rule.cap.id} has an unsupported metric`, {
+          ruleId: rule.id,
+        }),
+      );
+    }
+  }
+  if (!ids.has(product.baseRuleId))
+    warnings.push(warning('UNKNOWN_RULE', `Base reward rule is missing: ${product.baseRuleId}`));
+  for (const rule of product.rules) {
+    const visited = new Set<string>();
+    let next: string | undefined = rule.id;
+    while (next) {
+      if (visited.has(next)) {
+        warnings.push(
+          warning('RULE_CYCLE', `Reward rule fallback cycle includes ${next}`, { ruleId: rule.id }),
+        );
+        break;
+      }
+      visited.add(next);
+      next = product.rules.find((candidate) => candidate.id === next)?.fallbackRuleId;
+    }
+  }
+  return warnings;
+}
+
+function resolveCostAmount(
+  cost: ProductCost,
+  period: RewardEvaluationPeriod,
+  treatment: 'full' | 'prorated',
+): number {
+  assertSafeMinor(cost.amountMinor, `Cost ${cost.id}`);
+  if (cost.amountMinor === 0) return 0;
+  if (treatment === 'prorated') {
+    const days = daysInclusive(period);
+    const cadenceDays = cost.cadence === 'annual' ? 365 : cost.cadence === 'monthly' ? 30.44 : 1;
+    return toSafeNumber(
+      roundFraction(
+        reduceFraction(
+          BigInt(cost.amountMinor) * BigInt(Math.round(days * 100)),
+          BigInt(Math.round(cadenceDays * 100)),
+        ),
+        'nearest',
+      ),
+      `Cost ${cost.id}`,
+    );
+  }
+  if (cost.cadence === 'one_time') return cost.amountMinor;
+  if (cost.cadence === 'annual') return daysInclusive(period) > 0 ? cost.amountMinor : 0;
+  // Count each calendar month touched by the horizon. This makes a normal
+  // twelve-month run charge a monthly membership twelve times.
+  let year = Number(period.from.slice(0, 4));
+  let month = Number(period.from.slice(5, 7));
+  const endYear = Number(period.to.slice(0, 4));
+  const endMonth = Number(period.to.slice(5, 7));
+  let count = 0;
+  while (year < endYear || (year === endYear && month <= endMonth)) {
+    count++;
+    month++;
+    if (month === 13) {
+      month = 1;
+      year++;
+    }
+  }
+  return toSafeNumber(BigInt(cost.amountMinor) * BigInt(count), `Cost ${cost.id}`);
+}
+
+function costsFor(
+  product: RewardProductVersion,
+  context: RewardEvaluationContext,
+): { lines: { costId: string; label: string; amountMinor: number }[]; total: number } {
+  if (!context.includeCosts) return { lines: [], total: 0 };
+  const treatment = context.costTreatment ?? 'full';
+  const lines = (product.costs ?? [])
+    .filter((cost) => cost.required)
+    .map((cost) => ({
+      costId: cost.id,
+      label: cost.label,
+      amountMinor: resolveCostAmount(cost, context.period, treatment),
+    }));
+  return { lines, total: lines.reduce((sum, line) => sum + line.amountMinor, 0) };
+}
+
+function capUsageRows(state: LedgerState, product: RewardProductVersion): RewardCapUsage[] {
+  const caps = new Map<string, NonNullable<RewardRule['cap']>>();
+  for (const rule of product.rules)
+    if (rule.cap) caps.set(`${capPoolId(rule.cap)}::${rule.cap.id}`, rule.cap);
+  const rows: RewardCapUsage[] = [];
+  for (const [key, used] of state.capUsage) {
+    const [poolId, period] = key.split('::');
+    const cap = [...caps.values()].find((candidate) => capPoolId(candidate) === poolId);
+    if (!cap || !poolId || !period) continue;
+    rows.push({
+      capId: cap.id,
+      poolId,
+      periodKey: period,
+      limitMinor: cap.amountMinor,
+      usedMinor: used,
+      remainingMinor: Math.max(0, cap.amountMinor - used),
+    });
+  }
+  return rows.sort((a, b) =>
+    `${a.poolId}:${a.periodKey}`.localeCompare(`${b.poolId}:${b.periodKey}`),
+  );
+}
+
+function applyPositiveSpend(
+  product: RewardProductVersion,
+  item: RewardSpendItem,
+  context: RewardEvaluationContext,
+  state: LedgerState,
+): ProcessResult {
+  const ruleById = new Map(product.rules.map((rule) => [rule.id, rule]));
+  const segments: InternalSegment[] = [];
+  const warnings: RewardWarning[] = [];
+  let status: RewardEvaluationStatus = 'eligible';
+  let remaining = item.amountMinor;
+  let ruleId: string | undefined = product.baseRuleId;
+  let guard = 0;
+
+  while (remaining > 0 && ruleId && guard++ <= product.rules.length + 1) {
+    const rule = ruleById.get(ruleId);
+    if (!rule) {
+      warnings.push(
+        warning('UNKNOWN_RULE', `Reward rule ${ruleId} is missing`, {
+          ruleId,
+          spendItemId: item.id,
+        }),
+      );
+      status = 'provisional';
+      break;
+    }
+    if (rule.scope !== 'all_eligible_purchases') {
+      warnings.push(
+        warning('UNSUPPORTED_SCOPE', `Reward rule ${rule.id} cannot evaluate this purchase scope`, {
+          ruleId: rule.id,
+          spendItemId: item.id,
+        }),
+      );
+      status = 'provisional';
+      ruleId = rule.fallbackRuleId;
+      continue;
+    }
+    const requirements = requirementState(rule.requirements, context.facts);
+    if (requirements !== 'met') {
+      warnings.push(
+        warning(
+          requirements === 'unknown' ? 'MISSING_PREREQUISITE' : 'UNMET_PREREQUISITE',
+          requirements === 'unknown'
+            ? `Prerequisite facts are missing for ${rule.id}; using its fallback when available`
+            : `Prerequisites are not met for ${rule.id}; using its fallback when available`,
+          { ruleId: rule.id, spendItemId: item.id },
+        ),
+      );
+      status = requirements === 'unknown' ? 'provisional' : status;
+      ruleId = rule.fallbackRuleId;
+      continue;
+    }
+
+    let capPeriodKey: string | null = null;
+    let poolId: string | undefined;
+    let capacity = remaining;
+    if (rule.cap && rule.cap.period !== 'none') {
+      capPeriodKey = periodKey(item.date, rule.cap);
+      if (!capPeriodKey) {
+        warnings.push(
+          warning(
+            'MISSING_CAP_ANCHOR',
+            `Cardmember-year cap ${rule.cap.id} needs a valid anchor date`,
+            { ruleId: rule.id, spendItemId: item.id },
+          ),
+        );
+        status = 'provisional';
+        ruleId = rule.fallbackRuleId;
+        continue;
+      }
+      poolId = capPoolId(rule.cap);
+      const key = usageKey(poolId, capPeriodKey);
+      const used = state.capUsage.get(key) ?? 0;
+      capacity = Math.max(0, rule.cap.amountMinor - used);
+      if (capacity === 0 || (capacity < remaining && !rule.cap.splitTransactions)) {
+        ruleId = rule.fallbackRuleId;
+        continue;
+      }
+    }
+
+    const allocated = Math.min(remaining, capacity);
+    if (allocated <= 0) {
+      ruleId = rule.fallbackRuleId;
+      continue;
+    }
+    const rawReward = fractionForRule(allocated, rule);
+    const segment: InternalSegment = {
+      spendItemId: item.id,
+      date: item.date,
+      periodKey: capPeriodKey ?? 'all',
+      ruleId: rule.id,
+      amountMinor: allocated,
+      rawReward,
+      ...(poolId ? { capPoolId: poolId } : {}),
+      reversibleAmount: allocated,
+    };
+    segments.push(segment);
+    if (rule.cap && capPeriodKey && poolId)
+      state.capUsage.set(
+        usageKey(poolId, capPeriodKey),
+        (state.capUsage.get(usageKey(poolId, capPeriodKey)) ?? 0) + allocated,
+      );
+    remaining -= allocated;
+    if (remaining > 0) {
+      if (rule.fallbackRuleId) ruleId = rule.fallbackRuleId;
+      else {
+        warnings.push(
+          warning('CAP_OVERFLOW_UNMODELED', `Spend exceeded ${rule.id} without a fallback rule`, {
+            ruleId: rule.id,
+            spendItemId: item.id,
+          }),
+        );
+        status = 'provisional';
+        break;
+      }
+    }
+  }
+
+  if (guard > product.rules.length + 1) {
+    warnings.push(
+      warning('RULE_CYCLE', `Reward rule fallback cycle prevented evaluation`, {
+        spendItemId: item.id,
+      }),
+    );
+    status = 'provisional';
+  }
+  state.appliedByItem.set(item.id, segments);
+  return { segments, warnings, status };
+}
+
+function applyRefund(item: RewardSpendItem, state: LedgerState): ProcessResult {
+  const warnings: RewardWarning[] = [];
+  const segments: InternalSegment[] = [];
+  if (!item.refundOfId) {
+    warnings.push(
+      warning('UNMODELED_REFUND', `Refund ${item.id} is not linked to an original purchase`, {
+        spendItemId: item.id,
+      }),
+    );
+    return { segments, warnings, status: 'provisional' };
+  }
+  let remaining = Math.abs(item.amountMinor);
+  const original = state.appliedByItem.get(item.refundOfId);
+  if (!original) {
+    warnings.push(
+      warning('UNMODELED_REFUND', `Refund ${item.id} references an unknown purchase`, {
+        spendItemId: item.id,
+      }),
+    );
+    return { segments, warnings, status: 'provisional' };
+  }
+  for (const source of [...original].reverse()) {
+    if (remaining <= 0) break;
+    const amount = Math.min(remaining, source.reversibleAmount);
+    if (amount <= 0) continue;
+    source.reversibleAmount -= amount;
+    const ratio = reduceFraction(BigInt(amount), BigInt(source.amountMinor));
+    const rawReward = multiplyFraction(source.rawReward, ratio);
+    const refundSegment: InternalSegment = {
+      spendItemId: item.id,
+      date: item.date,
+      periodKey: source.periodKey,
+      ruleId: source.ruleId,
+      amountMinor: -amount,
+      rawReward: { num: -rawReward.num, den: rawReward.den },
+      ...(source.capPoolId ? { capPoolId: source.capPoolId } : {}),
+      reversibleAmount: 0,
+    };
+    segments.push(refundSegment);
+    if (source.capPoolId && source.periodKey !== 'all') {
+      const key = usageKey(source.capPoolId, source.periodKey);
+      state.capUsage.set(key, Math.max(0, (state.capUsage.get(key) ?? 0) - amount));
+    }
+    remaining -= amount;
+  }
+  if (remaining > 0)
+    warnings.push(
+      warning('UNMODELED_REFUND', `Refund ${item.id} exceeded its linked purchase`, {
+        spendItemId: item.id,
+      }),
+    );
+  state.appliedByItem.set(item.id, segments);
+  return { segments, warnings, status: warnings.length ? 'provisional' : 'eligible' };
+}
+
+function roundSegments(
+  segments: readonly InternalSegment[],
+  calculation: RewardCalculation,
+): { publicSegments: RewardSegment[]; total: number } {
+  if (segments.length === 0) return { publicSegments: [], total: 0 };
+  const groups = new Map<string, InternalSegment[]>();
+  for (const segment of segments) {
+    const key =
+      calculation.granularity === 'aggregate'
+        ? 'aggregate'
+        : calculation.granularity === 'per_period'
+          ? segment.periodKey
+          : segment.spendItemId;
+    const group = groups.get(key);
+    if (group) group.push(segment);
+    else groups.set(key, [segment]);
+  }
+  const publicSegments: RewardSegment[] = [];
+  let total = 0;
+  for (const group of groups.values()) {
+    const exact = group.reduce(
+      (sum, segment) => addFraction(sum, segment.rawReward),
+      fractionFromInteger(0),
+    );
+    const roundedGroup = toSafeNumber(roundFraction(exact, calculation.rounding), 'Reward value');
+    let assigned = 0;
+    group.forEach((segment, index) => {
+      const independent = toSafeNumber(
+        roundFraction(segment.rawReward, calculation.rounding),
+        'Reward segment value',
+      );
+      const value = index === group.length - 1 ? roundedGroup - assigned : independent;
+      assigned += value;
+      publicSegments.push({
+        spendItemId: segment.spendItemId,
+        date: segment.date,
+        periodKey: segment.periodKey,
+        ruleId: segment.ruleId,
+        amountMinor: segment.amountMinor,
+        rewardValueMinor: value,
+        ...(segment.capPoolId ? { capPoolId: segment.capPoolId } : {}),
+      });
+    });
+    total += roundedGroup;
+  }
+  return { publicSegments, total };
+}
+
+function evaluateWithState(
+  product: RewardProductVersion,
+  spend: readonly RewardSpendItem[],
+  context: RewardEvaluationContext,
+  state: LedgerState,
+): { evaluation: RewardEvaluation; state: LedgerState } {
+  const warnings = validateRules(product);
+  let status: RewardEvaluationStatus = warnings.length ? 'provisional' : 'eligible';
+  const internalSegments: InternalSegment[] = [];
+  let eligibleSpendMinor = 0;
+
+  for (const item of [...spend].sort(
+    (a, b) => compareDate(a.date, b.date) || a.id.localeCompare(b.id),
+  )) {
+    if (!isIsoDate(item.date) || !inPeriod(item.date, context.period)) {
+      warnings.push(
+        warning('OUTSIDE_PERIOD', `Spend item ${item.id} is outside the evaluation period`, {
+          spendItemId: item.id,
+        }),
+      );
+      continue;
+    }
+    if (item.eligibility && item.eligibility !== 'eligible') continue;
+    if (item.currency.toUpperCase() !== product.currency.toUpperCase()) {
+      warnings.push(
+        warning(
+          'CURRENCY_MISMATCH',
+          `Spend item ${item.id} is ${item.currency}, but the product is ${product.currency}`,
+          { spendItemId: item.id },
+        ),
+      );
+      status = 'provisional';
+      continue;
+    }
+    if (!Number.isSafeInteger(item.amountMinor) || item.amountMinor === 0) {
+      warnings.push(
+        warning('INVALID_SPEND', `Spend item ${item.id} has an invalid amount`, {
+          spendItemId: item.id,
+        }),
+      );
+      status = 'provisional';
+      continue;
+    }
+    if (item.amountMinor > 0) eligibleSpendMinor += item.amountMinor;
+    else eligibleSpendMinor += item.amountMinor;
+    const processed =
+      item.amountMinor > 0
+        ? applyPositiveSpend(product, item, context, state)
+        : applyRefund(item, state);
+    internalSegments.push(...processed.segments);
+    warnings.push(...processed.warnings);
+    if (processed.status === 'provisional') status = 'provisional';
+  }
+
+  eligibleSpendMinor = Math.max(0, eligibleSpendMinor);
+  const calculation = product.calculation ?? DEFAULT_CALCULATION;
+  const rounded = roundSegments(internalSegments, calculation);
+  const costs = costsFor(product, context);
+  const netRewardMinor = rounded.total - costs.total;
+  const effectiveRateBps =
+    eligibleSpendMinor > 0 ? Math.floor((rounded.total * 10_000) / eligibleSpendMinor) : null;
+  const evaluation: RewardEvaluation = {
+    productId: product.productId,
+    productVersionId: product.id,
+    status,
+    eligibleSpendMinor,
+    grossRewardMinor: rounded.total,
+    costsMinor: costs.total,
+    netRewardMinor,
+    effectiveRateBps,
+    segments: rounded.publicSegments,
+    capUsage: capUsageRows(state, product),
+    costs: costs.lines,
+    warnings,
+  };
+  return { evaluation, state };
+}
+
+/** Evaluate one product version over projected, normalized spend. */
+export function evaluateRewardProduct(
+  product: RewardProductVersion,
+  spend: readonly RewardSpendItem[],
+  context: RewardEvaluationContext,
+): RewardEvaluation {
+  return evaluateWithState(product, spend, context, {
+    capUsage: new Map(),
+    appliedByItem: new Map(),
+  }).evaluation;
+}
+
+function cloneState(state: LedgerState): LedgerState {
+  const appliedByItem = new Map<string, InternalSegment[]>();
+  for (const [id, segments] of state.appliedByItem)
+    appliedByItem.set(
+      id,
+      segments.map((segment) => ({ ...segment })),
+    );
+  return { capUsage: new Map(state.capUsage), appliedByItem };
+}
+
+function marginalReward(
+  product: RewardProductVersion,
+  item: RewardSpendItem,
+  context: RewardEvaluationContext,
+  state: LedgerState,
+): ProcessResult {
+  if (item.currency.toUpperCase() !== product.currency.toUpperCase()) {
+    return {
+      segments: [],
+      warnings: [
+        warning(
+          'CURRENCY_MISMATCH',
+          `Spend item ${item.id} is ${item.currency}, but the product is ${product.currency}`,
+          { spendItemId: item.id },
+        ),
+      ],
+      status: 'ineligible',
+    };
+  }
+  return item.amountMinor > 0
+    ? applyPositiveSpend(product, item, context, state)
+    : applyRefund(item, state);
+}
+
+/**
+ * Greedy catch-all portfolio routing. It is optimal for Phase 1's positive,
+ * cap-only tranches because there are no category interactions or minimum-
+ * spend thresholds. Fixed costs are applied after all spend is allocated.
+ */
+export function optimizeCatchAllPortfolio(
+  products: readonly RewardProductVersion[],
+  spend: readonly RewardSpendItem[],
+  context: RewardEvaluationContext,
+): PortfolioEvaluation {
+  if (products.length === 0) {
+    return {
+      status: 'ineligible',
+      eligibleSpendMinor: 0,
+      grossRewardMinor: 0,
+      costsMinor: 0,
+      netRewardMinor: 0,
+      allocations: [],
+      perProduct: [],
+      warnings: [warning('UNKNOWN_RULE', 'No reward products were provided')],
+    };
+  }
+  const states = products.map(() => ({
+    capUsage: new Map<string, number>(),
+    appliedByItem: new Map<string, InternalSegment[]>(),
+  }));
+  const spendByProduct = products.map(() => [] as RewardSpendItem[]);
+  const warnings: RewardWarning[] = [];
+  const allocations: PortfolioAllocation[] = [];
+  let eligibleSpendMinor = 0;
+  let status: RewardEvaluationStatus = 'eligible';
+
+  for (const item of [...spend].sort(
+    (a, b) => compareDate(a.date, b.date) || a.id.localeCompare(b.id),
+  )) {
+    if (
+      item.amountMinor <= 0 ||
+      item.eligibility === 'excluded' ||
+      item.eligibility === 'ambiguous'
+    )
+      continue;
+    let remaining = item.amountMinor;
+    let piece = 0;
+    while (remaining > 0) {
+      // A capped card may be able to model only the first part of a purchase.
+      // Probe the remaining amount and let the next iteration route overflow to
+      // the next marginal tranche/card.
+      const probe = { ...item, id: `${item.id}::${piece}`, amountMinor: remaining };
+      const candidates = products.map((product, index) => {
+        const trial = cloneState(states[index]!);
+        const processed = marginalReward(product, probe, context, trial);
+        const rounded = roundSegments(
+          processed.segments,
+          product.calculation ?? DEFAULT_CALCULATION,
+        );
+        const allocatedAmount = processed.segments.reduce(
+          (sum, segment) => sum + segment.amountMinor,
+          0,
+        );
+        return { index, trial, processed, rewardValueMinor: rounded.total, allocatedAmount };
+      });
+      const viable = candidates.filter((candidate) => candidate.allocatedAmount > 0);
+      if (viable.length === 0) {
+        warnings.push(
+          warning('CAP_OVERFLOW_UNMODELED', `No portfolio card could model spend item ${item.id}`, {
+            spendItemId: item.id,
+          }),
+        );
+        status = 'provisional';
+        break;
+      }
+      viable.sort((a, b) => {
+        // Compare the marginal rate, not the total value of a differently-sized
+        // tranche. This makes a 3% card's remaining $1000 beat an uncapped 2%
+        // card even when the original purchase is larger than the cap.
+        const left = BigInt(b.rewardValueMinor) * BigInt(a.allocatedAmount);
+        const right = BigInt(a.rewardValueMinor) * BigInt(b.allocatedAmount);
+        return (
+          Number(left - right) ||
+          products[a.index]!.productId.localeCompare(products[b.index]!.productId)
+        );
+      });
+      const chosen = viable[0]!;
+      states[chosen.index] = chosen.trial;
+      const allocatedItem = { ...probe, amountMinor: chosen.allocatedAmount };
+      spendByProduct[chosen.index]!.push(allocatedItem);
+      allocations.push({
+        spendItemId: item.id,
+        productId: products[chosen.index]!.productId,
+        amountMinor: chosen.allocatedAmount,
+        rewardValueMinor: chosen.rewardValueMinor,
+      });
+      const intentionallyRoutedOverflow = chosen.allocatedAmount < probe.amountMinor;
+      const chosenWarnings = chosen.processed.warnings.filter(
+        (itemWarning) =>
+          !(intentionallyRoutedOverflow && itemWarning.code === 'CAP_OVERFLOW_UNMODELED'),
+      );
+      warnings.push(...chosenWarnings);
+      if (chosen.processed.status === 'provisional' && chosenWarnings.length > 0)
+        status = 'provisional';
+      remaining -= chosen.allocatedAmount;
+      piece++;
+    }
+    eligibleSpendMinor += item.amountMinor - Math.max(0, remaining);
+  }
+
+  const perProduct = products.map((product, index) =>
+    evaluateRewardProduct(product, spendByProduct[index]!, context),
+  );
+  const grossRewardMinor = allocations.reduce(
+    (sum, allocation) => sum + allocation.rewardValueMinor,
+    0,
+  );
+  const usedProductIds = new Set(allocations.map((allocation) => allocation.productId));
+  const costs = products.flatMap((product) => {
+    if (!usedProductIds.has(product.productId)) return [];
+    return costsFor(product, context).lines;
+  });
+  const costsMinor = costs.reduce((sum, cost) => sum + cost.amountMinor, 0);
+  return {
+    status,
+    eligibleSpendMinor,
+    grossRewardMinor,
+    costsMinor,
+    netRewardMinor: grossRewardMinor - costsMinor,
+    allocations,
+    perProduct,
+    warnings,
+  };
+}

@@ -32,7 +32,13 @@ export {
 // Goals
 export { goalProgress, type GoalKind, type GoalSpec, type GoalProgress } from './goals.js';
 // Bills
-export { nextDueDate, billStatus, type BillCadence, type BillSchedule, type BillStatus } from './bills.js';
+export {
+  nextDueDate,
+  billStatus,
+  type BillCadence,
+  type BillSchedule,
+  type BillStatus,
+} from './bills.js';
 // Cost basis / investments
 export {
   computeCostBasis,
@@ -92,12 +98,7 @@ export {
   type NormalizedAction,
   type ActionMapRule,
 } from './adapters/actions.js';
-export {
-  sampleCsv,
-  inferAdapter,
-  type CsvSample,
-  type InferResult,
-} from './adapters/infer.js';
+export { sampleCsv, inferAdapter, type CsvSample, type InferResult } from './adapters/infer.js';
 // Importer
 export { parseCsv } from './importer/parseCsv.js';
 export { parsePositions } from './importer/parsePositions.js';
@@ -137,6 +138,46 @@ export {
   type BudgetTarget,
   type BudgetProgress,
 } from './analytics/analytics.js';
+// Card rewards / optimizer
+export {
+  evaluateRewardProduct,
+  optimizeCatchAllPortfolio,
+  parseRewardProductVersion,
+  rewardProductVersionSchema,
+  type PortfolioAllocation,
+  type PortfolioEvaluation,
+  type ProductCost,
+  type ProductCostCadence,
+  type ProductCostKind,
+  type ProductSource,
+  type RewardCalculation,
+  type RewardCalculationGranularity,
+  type RewardCap,
+  type RewardCapMetric,
+  type RewardCapPeriod,
+  type RewardCurrency,
+  type RewardCurrencyKind,
+  type RewardEvaluation,
+  type RewardEvaluationContext,
+  type RewardEvaluationPeriod,
+  type RewardEvaluationStatus,
+  type RewardFactValue,
+  type RewardProductKind,
+  type RewardProductStatus,
+  type RewardProductVersion,
+  type RewardRatio,
+  type RewardRequirement,
+  type RewardRule,
+  type RewardRuleKind,
+  type RewardRuleScope,
+  type RewardRoundingMode,
+  type RewardSegment,
+  type RewardSpendEligibility,
+  type RewardSpendItem,
+  type RewardWarning,
+  type RewardWarningCode,
+  type RewardCapUsage,
+} from './rewards/index.js';
 // Categories
 export { DEFAULT_CATEGORIES, type SeedCategory } from './categories.js';
 export {
