@@ -4,6 +4,7 @@ import { parseAmountToMinor } from '@shiso/core';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Empty, Field, PageHeader, inputClass, queryState } from '../components/ui';
 import type { AccountDTO, RewardProductDTO } from '../../../shared/api';
+import type { RewardSpendEligibility } from '@shiso/core';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
 const isoYearAgo = () =>
@@ -93,6 +94,9 @@ export default function Rewards() {
   const [goal, setGoal] = useState<'current_cards' | 'one_other_card'>('current_cards');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [candidateIds, setCandidateIds] = useState<string[]>([]);
+  const [eligibilityOverrides, setEligibilityOverrides] = useState<
+    Record<string, RewardSpendEligibility>
+  >({});
   const [accountsInitialized, setAccountsInitialized] = useState(false);
   const [candidatesInitialized, setCandidatesInitialized] = useState(false);
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewRewardSpend>> | null>(
@@ -104,6 +108,8 @@ export default function Rewards() {
   const [customForm, setCustomForm] = useState({
     issuer: '',
     displayName: '',
+    effectiveFrom: isoToday(),
+    effectiveTo: '',
     baselineRate: '2',
     annualFee: '0',
     capAmount: '',
@@ -111,6 +117,27 @@ export default function Rewards() {
       'calendar_month' | 'calendar_quarter' | 'calendar_year' | 'cardmember_year',
     capAnchorDate: '',
   });
+  const customProducts = useMemo(
+    () => (products.data ?? []).filter((product) => product.origin === 'user_custom'),
+    [products.data],
+  );
+  const [versionForm, setVersionForm] = useState({
+    productId: '',
+    displayName: '',
+    effectiveFrom: isoToday(),
+    effectiveTo: '',
+    baselineRate: '2',
+    annualFee: '0',
+  });
+  useEffect(() => {
+    if (!versionForm.productId && customProducts[0]) {
+      setVersionForm((current) => ({
+        ...current,
+        productId: customProducts[0]!.id,
+        displayName: `${customProducts[0]!.versions.at(-1)?.displayName ?? 'Custom card'} terms`,
+      }));
+    }
+  }, [customProducts, versionForm.productId]);
 
   useEffect(() => {
     if (!accountsInitialized && cardAccounts.length > 0) {
@@ -127,7 +154,12 @@ export default function Rewards() {
 
   const previewMutation = useMutation({
     mutationFn: () =>
-      api.previewRewardSpend({ from: observationFrom, to: observationTo, accountIds: selectedIds }),
+      api.previewRewardSpend({
+        from: observationFrom,
+        to: observationTo,
+        accountIds: selectedIds,
+        eligibilityOverrides,
+      }),
     onSuccess: setPreview,
   });
   const runMutation = useMutation({
@@ -141,6 +173,7 @@ export default function Rewards() {
         termsAsOf: isoToday(),
         accountIds: selectedIds,
         candidateProductIds: goal === 'one_other_card' ? candidateIds : undefined,
+        eligibilityOverrides,
         includeCosts: true,
         costTreatment: 'prorated',
       }),
@@ -157,7 +190,8 @@ export default function Rewards() {
       return api.createCustomRewardProduct({
         issuer: customForm.issuer.trim(),
         displayName: customForm.displayName.trim(),
-        effectiveFrom: isoToday(),
+        effectiveFrom: customForm.effectiveFrom,
+        effectiveTo: customForm.effectiveTo || undefined,
         baselineRateBps,
         annualFeeMinor: parseAmountToMinor(customForm.annualFee) ?? 0,
         capAmountMinor: capAmountMinor ?? undefined,
@@ -167,6 +201,25 @@ export default function Rewards() {
     },
     onSuccess: () => {
       setCustomForm((current) => ({ ...current, issuer: '', displayName: '' }));
+      products.refetch();
+    },
+  });
+  const versionMutation = useMutation({
+    mutationFn: () =>
+      api.createCustomRewardProductVersion(versionForm.productId, {
+        displayName: versionForm.displayName.trim(),
+        effectiveFrom: versionForm.effectiveFrom,
+        effectiveTo: versionForm.effectiveTo || undefined,
+        baselineRateBps: Math.round(Number(versionForm.baselineRate) * 100),
+        annualFeeMinor: parseAmountToMinor(versionForm.annualFee) ?? 0,
+      }),
+    onSuccess: () => {
+      setVersionForm((current) => ({
+        ...current,
+        displayName: '',
+        effectiveFrom: isoToday(),
+        effectiveTo: '',
+      }));
       products.refetch();
     },
   });
@@ -204,7 +257,7 @@ export default function Rewards() {
                     Enter the catch-all rate and any cap you remember. User-entered terms are marked
                     provisional and can be versioned later.
                   </p>
-                  <div className="mt-3 grid gap-3 md:grid-cols-6">
+                  <div className="mt-3 grid gap-3 md:grid-cols-8">
                     <Field label="Issuer">
                       <input
                         className={inputClass}
@@ -226,6 +279,32 @@ export default function Rewards() {
                           }))
                         }
                         placeholder="Legacy Cash Card"
+                      />
+                    </Field>
+                    <Field label="Effective from">
+                      <input
+                        className={inputClass}
+                        type="date"
+                        value={customForm.effectiveFrom}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({
+                            ...current,
+                            effectiveFrom: event.target.value,
+                          }))
+                        }
+                      />
+                    </Field>
+                    <Field label="Effective to (optional)">
+                      <input
+                        className={inputClass}
+                        type="date"
+                        value={customForm.effectiveTo}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({
+                            ...current,
+                            effectiveTo: event.target.value,
+                          }))
+                        }
                       />
                     </Field>
                     <Field label="Catch-all rate (%)">
@@ -321,6 +400,117 @@ export default function Rewards() {
                     <p className="mt-2 text-xs text-rose-600">{String(customMutation.error)}</p>
                   )}
                 </div>
+                {customProducts.length > 0 && (
+                  <div className="mb-5 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                    <p className="text-sm font-semibold">Add a future terms version</p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Versions cannot overlap. Leave the end date blank for open-ended terms.
+                    </p>
+                    <div className="mt-3 grid gap-3 md:grid-cols-6">
+                      <Field label="Custom card">
+                        <select
+                          className={inputClass}
+                          value={versionForm.productId}
+                          onChange={(event) =>
+                            setVersionForm((current) => ({
+                              ...current,
+                              productId: event.target.value,
+                            }))
+                          }
+                        >
+                          {customProducts.map((product) => (
+                            <option key={product.id} value={product.id}>
+                              {product.issuer} ·{' '}
+                              {product.versions.at(-1)?.displayName ?? product.slug}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                      <Field label="Version name">
+                        <input
+                          className={inputClass}
+                          value={versionForm.displayName}
+                          onChange={(event) =>
+                            setVersionForm((current) => ({
+                              ...current,
+                              displayName: event.target.value,
+                            }))
+                          }
+                          placeholder="2027 terms"
+                        />
+                      </Field>
+                      <Field label="Effective from">
+                        <input
+                          className={inputClass}
+                          type="date"
+                          value={versionForm.effectiveFrom}
+                          onChange={(event) =>
+                            setVersionForm((current) => ({
+                              ...current,
+                              effectiveFrom: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Effective to (optional)">
+                        <input
+                          className={inputClass}
+                          type="date"
+                          value={versionForm.effectiveTo}
+                          onChange={(event) =>
+                            setVersionForm((current) => ({
+                              ...current,
+                              effectiveTo: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Catch-all rate (%)">
+                        <input
+                          className={inputClass}
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={versionForm.baselineRate}
+                          onChange={(event) =>
+                            setVersionForm((current) => ({
+                              ...current,
+                              baselineRate: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                      <Field label="Annual fee ($)">
+                        <input
+                          className={inputClass}
+                          inputMode="decimal"
+                          value={versionForm.annualFee}
+                          onChange={(event) =>
+                            setVersionForm((current) => ({
+                              ...current,
+                              annualFee: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                    </div>
+                    <div className="mt-3">
+                      <Button
+                        disabled={
+                          versionMutation.isPending ||
+                          !versionForm.productId ||
+                          !versionForm.displayName.trim()
+                        }
+                        onClick={() => versionMutation.mutate()}
+                      >
+                        {versionMutation.isPending ? 'Adding…' : 'Add terms version'}
+                      </Button>
+                    </div>
+                    {versionMutation.isError && (
+                      <p className="mt-2 text-xs text-rose-600">{String(versionMutation.error)}</p>
+                    )}
+                  </div>
+                )}
                 <p className="mb-4 text-xs text-slate-500">
                   Starter catalog terms are intentionally limited to catch-all rates. Category,
                   rotating, and relationship rewards remain future catalog phases.
@@ -466,6 +656,70 @@ export default function Rewards() {
               <Metric label="Eligible spend" value={formatCurrency(preview.totalEligibleMinor)} />
               <Metric label="Excluded" value={formatCurrency(preview.excludedMinor)} />
               <Metric label="Needs review" value={formatCurrency(preview.ambiguousMinor)} />
+            </div>
+          )}
+          {preview && preview.items.length > 0 && (
+            <div className="mt-5">
+              <div className="mb-2 flex items-baseline justify-between gap-3">
+                <p className="text-sm font-semibold">Eligibility review</p>
+                <p className="text-xs text-slate-500">
+                  Adjust a row, then preview or run again to apply it.
+                </p>
+              </div>
+              <div className="max-h-80 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-sm">
+                  <thead className="sticky top-0 bg-slate-50 text-left text-xs uppercase text-slate-400 dark:bg-slate-800">
+                    <tr>
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2">Description</th>
+                      <th className="px-3 py-2 text-right">Amount</th>
+                      <th className="px-3 py-2">Treatment</th>
+                      <th className="px-3 py-2">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.items.map((item) => {
+                      const treatment = eligibilityOverrides[item.id] ?? item.eligibility;
+                      return (
+                        <tr
+                          key={item.id}
+                          className="border-t border-slate-100 dark:border-slate-800"
+                        >
+                          <td className="whitespace-nowrap px-3 py-2 text-slate-500">
+                            {item.date}
+                          </td>
+                          <td className="max-w-xs truncate px-3 py-2" title={item.description}>
+                            {item.description || '—'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
+                            {formatCurrency(item.amountMinor, item.currency)}
+                          </td>
+                          <td className="px-3 py-2">
+                            <select
+                              className={`${inputClass} min-w-32`}
+                              value={treatment}
+                              aria-label={`Eligibility treatment for ${item.description || item.id}`}
+                              onChange={(event) =>
+                                setEligibilityOverrides((current) => ({
+                                  ...current,
+                                  [item.id]: event.target.value as RewardSpendEligibility,
+                                }))
+                              }
+                            >
+                              <option value="eligible">Include</option>
+                              <option value="excluded">Exclude</option>
+                              <option value="ambiguous">Review</option>
+                            </select>
+                          </td>
+                          <td className="max-w-xs px-3 py-2 text-xs text-slate-500">
+                            {item.reason || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
           {runResult && (

@@ -43,7 +43,7 @@ describe('credit-card rewards backend', () => {
       amount: -10_000,
       description: 'Grocery store',
     });
-    await backend.createTransaction({
+    const payment = await backend.createTransaction({
       accountId: account.id,
       postedDate: '2026-08-11',
       amount: -2_000,
@@ -58,6 +58,16 @@ describe('credit-card rewards backend', () => {
     expect(preview.excludedMinor).toBe(2_000);
     expect(preview.items.find((item) => item.reason?.includes('payment'))?.eligibility).toBe(
       'excluded',
+    );
+    const overridden = await backend.previewRewardSpend({
+      from: '2026-08-01',
+      to: '2026-08-31',
+      accountIds: [account.id],
+      eligibilityOverrides: { [payment.id]: 'eligible' },
+    });
+    expect(overridden.totalEligibleMinor).toBe(12_000);
+    expect(overridden.items.find((item) => item.id === String(payment.id))?.reason).toBe(
+      'Manually marked eligible',
     );
 
     const run = await backend.runRewardOptimizer({
@@ -128,6 +138,16 @@ describe('credit-card rewards backend', () => {
       baselineRateBps: 300,
     });
     expect(updated.versions).toHaveLength(2);
+    expect(
+      updated.versions.find((version) => version.effectiveFrom === '2026-01-01')?.effectiveTo,
+    ).toBe('2026-12-31');
+    await expect(
+      backend.createCustomRewardProductVersion(custom.id, {
+        displayName: 'Overlapping terms',
+        effectiveFrom: '2026-12-01',
+        baselineRateBps: 300,
+      }),
+    ).rejects.toThrow('overlaps');
     const account = await backend.createAccount({ name: 'Legacy card', type: 'credit_card' });
     const pinned = updated.versions.find((version) => version.effectiveFrom === '2027-01-01');
     await backend.setAccountProductLink(account.id, {

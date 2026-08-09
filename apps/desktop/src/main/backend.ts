@@ -731,13 +731,49 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (!product) throw new Error(`Unknown reward product: ${productId}`);
     if (product.origin !== 'user_custom')
       throw new Error('Built-in catalog products are immutable');
+    validateCustomRewardVersion(input);
+    const candidateTo = input.effectiveTo ?? '9999-12-31';
+    const existingVersions = db
+      .select({
+        id: paymentProductVersions.id,
+        effectiveFrom: paymentProductVersions.effectiveFrom,
+        effectiveTo: paymentProductVersions.effectiveTo,
+      })
+      .from(paymentProductVersions)
+      .where(eq(paymentProductVersions.productId, productId))
+      .all();
+    const overlaps = existingVersions.some((version) => {
+      const existingTo = version.effectiveTo ?? '9999-12-31';
+      const openPrevious =
+        version.effectiveTo == null && version.effectiveFrom < input.effectiveFrom;
+      return (
+        !openPrevious && input.effectiveFrom <= existingTo && version.effectiveFrom <= candidateTo
+      );
+    });
+    if (overlaps) throw new Error('The new terms date range overlaps an existing product version');
     const previous = db
       .select({ id: paymentProductVersions.id })
       .from(paymentProductVersions)
       .where(eq(paymentProductVersions.productId, productId))
       .orderBy(desc(paymentProductVersions.effectiveFrom))
       .get();
-    db.transaction(() => insertCustomRewardVersion(productId, input, previous?.id ?? null));
+    const openPrevious = existingVersions
+      .filter(
+        (version) => version.effectiveTo == null && version.effectiveFrom < input.effectiveFrom,
+      )
+      .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0];
+    db.transaction(() => {
+      if (openPrevious) {
+        const priorDate = new Date(Date.parse(`${input.effectiveFrom}T00:00:00Z`) - 86_400_000)
+          .toISOString()
+          .slice(0, 10);
+        db.update(paymentProductVersions)
+          .set({ effectiveTo: priorDate })
+          .where(eq(paymentProductVersions.id, openPrevious.id))
+          .run();
+      }
+      insertCustomRewardVersion(productId, input, previous?.id ?? null);
+    });
     const updated = loadRewardProduct(productId);
     if (!updated) throw new Error('Failed to create custom reward product version');
     return rewardProductDTO(updated);
@@ -778,6 +814,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       id: String(transaction.id),
       accountId: transaction.accountId,
       date: transaction.postedDate,
+      description: transaction.description,
       amountMinor,
       currency: 'USD',
       eligibility,
@@ -831,6 +868,16 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         ...classifyRewardTransaction(transaction, kinds),
         currency: accountCurrency.get(transaction.accountId) ?? 'USD',
       }))
+      .map((item) => {
+        const override = request.eligibilityOverrides?.[item.id];
+        return override
+          ? {
+              ...item,
+              eligibility: override,
+              reason: `Manually marked ${override}`,
+            }
+          : item;
+      })
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     const totalEligibleMinor = items
       .filter((item) => item.eligibility === 'eligible' && item.amountMinor > 0)
@@ -898,6 +945,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       from: input.observationFrom,
       to: input.observationTo,
       accountIds: input.accountIds,
+      eligibilityOverrides: input.eligibilityOverrides,
     });
     let productIds: string[];
     const pinnedVersions = new Map<string, string>();

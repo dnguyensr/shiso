@@ -107,12 +107,14 @@ export interface RewardSpendPreviewRequest {
   from: string;
   to: string;
   accountIds?: number[];
+  eligibilityOverrides?: Record<string, RewardSpendEligibility>;
 }
 
 export interface RewardSpendPreviewItemDTO {
   id: string;
   accountId: number;
   date: string;
+  description: string;
   amountMinor: number;
   currency: string;
   eligibility: RewardSpendEligibility;
@@ -140,6 +142,7 @@ export interface RewardOptimizerRunInput {
   includeCosts?: boolean;
   costTreatment?: 'full' | 'prorated';
   factsByProduct?: Record<string, Record<string, boolean | string | number | undefined>>;
+  eligibilityOverrides?: Record<string, RewardSpendEligibility>;
   label?: string;
 }
 
