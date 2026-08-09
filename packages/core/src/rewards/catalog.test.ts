@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertValidRewardCatalog,
   BUILTIN_REWARD_CATALOG,
+  findRewardCatalogReviewDue,
   validateRewardCatalog,
   type RewardCatalogProduct,
 } from './catalog.js';
@@ -63,5 +64,33 @@ describe('reward catalog validation', () => {
         maxSourceAgeDays: 30,
       }),
     ).not.toThrow();
+  });
+
+  it('lists versions due for review and distinguishes missing sources', () => {
+    const product = BUILTIN_REWARD_CATALOG[0]!;
+    const version = product.versions[0]!;
+    const due = findRewardCatalogReviewDue(
+      [
+        {
+          ...product,
+          versions: [
+            {
+              ...version,
+              id: `${version.id}-stale`,
+              sources: [
+                {
+                  ...version.sources![0]!,
+                  reviewedAt: '2025-01-01T00:00:00Z',
+                },
+              ],
+            },
+            { ...version, id: `${version.id}-missing`, sources: [] },
+          ],
+        },
+      ],
+      { asOf: '2026-08-09', maxAgeDays: 30 },
+    );
+    expect(due.map((item) => item.reason)).toEqual(['missing_source', 'stale']);
+    expect(due.find((item) => item.reason === 'stale')?.ageDays).toBeGreaterThan(500);
   });
 });

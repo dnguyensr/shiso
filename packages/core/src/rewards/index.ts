@@ -6,11 +6,14 @@ export {
 export {
   assertValidRewardCatalog,
   BUILTIN_REWARD_CATALOG,
+  findRewardCatalogReviewDue,
   validateRewardCatalog,
   type RewardCatalogIssue,
   type RewardCatalogIssueCode,
   type RewardCatalogIssueSeverity,
   type RewardCatalogProduct,
+  type RewardCatalogReviewDue,
+  type RewardCatalogReviewDueOptions,
   type RewardCatalogValidationOptions,
 } from './catalog.js';
 export {

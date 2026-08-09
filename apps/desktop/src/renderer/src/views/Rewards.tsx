@@ -10,6 +10,13 @@ const isoToday = () => new Date().toISOString().slice(0, 10);
 const isoYearAgo = () =>
   new Date(Date.parse(`${isoToday()}T00:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10);
 
+function sourceAgeDays(reviewedAt: string, asOf: string): number | null {
+  const reviewed = Date.parse(reviewedAt);
+  const termsDate = Date.parse(`${asOf}T00:00:00Z`);
+  if (Number.isNaN(reviewed) || Number.isNaN(termsDate)) return null;
+  return Math.floor((termsDate - reviewed) / 86_400_000);
+}
+
 function AccountProductRow({
   account,
   products,
@@ -265,6 +272,20 @@ export default function Rewards() {
       else productFacts[key] = value;
       return { ...current, [productId]: productFacts };
     });
+  const catalogEvidence = useMemo(() => {
+    if (!runResult) return [];
+    const selectedVersionIds = new Set([
+      ...runResult.result.portfolio.perProduct.map((evaluation) => evaluation.productVersionId),
+      ...(runResult.result.baselinePortfolio?.perProduct ?? []).map(
+        (evaluation) => evaluation.productVersionId,
+      ),
+    ]);
+    return runResult.result.products.flatMap((product) =>
+      product.versions
+        .filter((version) => selectedVersionIds.has(version.id))
+        .map((version) => ({ product, version })),
+    );
+  }, [runResult]);
 
   return (
     <div className="p-6">
@@ -848,6 +869,81 @@ export default function Rewards() {
                   Some results are provisional: {runResult.result.portfolio.warnings[0]?.message}
                 </p>
               )}
+            </div>
+          )}
+          {runResult && catalogEvidence.length > 0 && (
+            <div className="mt-5 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="text-sm font-semibold">Catalog evidence</p>
+                <p className="text-xs text-slate-500">Terms as of {runResult.termsAsOf}</p>
+              </div>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-xs uppercase text-slate-400">
+                      <th className="py-2 pr-3">Product and terms</th>
+                      <th className="pr-3">Quality</th>
+                      <th className="pr-3">Reviewed</th>
+                      <th>Sources</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {catalogEvidence.map(({ product, version }) => {
+                      const reviewedAt =
+                        version.sources
+                          ?.map((source) => source.reviewedAt)
+                          .sort()
+                          .at(-1) ?? null;
+                      const ageDays = reviewedAt
+                        ? sourceAgeDays(reviewedAt, runResult.termsAsOf)
+                        : null;
+                      const stale = ageDays != null && ageDays > 365;
+                      return (
+                        <tr
+                          key={version.id}
+                          className="border-t border-slate-100 align-top dark:border-slate-800"
+                        >
+                          <td className="py-2 pr-3">
+                            <p className="font-medium">
+                              {product.issuer} Â· {version.displayName}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              Effective {version.effectiveFrom}
+                              {version.effectiveTo ? ` through ${version.effectiveTo}` : ''}
+                            </p>
+                          </td>
+                          <td className="py-2 pr-3 text-xs">
+                            {version.dataQuality ?? 'unspecified'}
+                          </td>
+                          <td className="whitespace-nowrap py-2 pr-3 text-xs">
+                            {reviewedAt ? reviewedAt.slice(0, 10) : 'No review date'}
+                            {stale && <span className="ml-1 text-amber-700">(stale)</span>}
+                          </td>
+                          <td className="py-2 text-xs">
+                            {version.sources?.length ? (
+                              <div className="space-y-1">
+                                {version.sources.map((source) => (
+                                  <a
+                                    key={source.id}
+                                    className="block text-sky-700 hover:underline dark:text-sky-400"
+                                    href={source.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    {source.title}
+                                  </a>
+                                ))}
+                              </div>
+                            ) : (
+                              'No source recorded'
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </Card>

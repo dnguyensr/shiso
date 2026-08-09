@@ -5,7 +5,7 @@ Status: Baseline vertical slice implemented; eligibility and prerequisite review
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
-Current vertical slice: the exact-rational evaluator, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, catalog invariant validation, and a local Card Optimizer module are implemented. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and research/release automation remain follow-on work.
+Current vertical slice: the exact-rational evaluator, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, catalog invariant validation, source evidence in results, developer review and review-due reports, and a local Card Optimizer module are implemented. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and research/release automation remain follow-on work.
 
 ## Decision summary
 
@@ -186,6 +186,7 @@ flowchart LR
 ### Repository boundaries
 
 - `packages/core/src/rewards/`: pure domain types, eligibility normalization, exact reward evaluation, cap calendar logic, portfolio optimizer, explanations, and tests.
+- `packages/core/scripts/validate-catalog.mjs`: developer review report for source freshness, data quality, effective dates, and catalog invariant errors. It is deterministic when `CATALOG_AS_OF` and `CATALOG_MAX_SOURCE_AGE_DAYS` are supplied.
 - `packages/card-catalog/`: schema-validated built-in product facts, source metadata, review tooling, fixtures, and catalog validation. It contains no user data and performs no runtime network access.
 - `apps/desktop/src/main/`: Drizzle tables, migration 13+, append-only catalog seeding, account mappings, analysis queries, and backup/restore.
 - `apps/desktop/src/shared/api.ts`: typed DTOs and IPC methods.

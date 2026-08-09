@@ -13,6 +13,8 @@
     "dev": "pnpm --filter @shiso/desktop dev",
     "build": "pnpm -r build",
     "build:desktop": "pnpm --filter @shiso/desktop build",
+    "catalog:review-due": "pnpm --filter @shiso/core catalog:review-due",
+    "catalog:validate": "pnpm --filter @shiso/core catalog:validate",
     "test": "pnpm -r test",
     "lint": "eslint .",
     "format": "prettier --write ."

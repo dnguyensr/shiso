@@ -50,6 +50,20 @@ export interface RewardCatalogValidationOptions {
   requireSources?: boolean;
 }
 
+export interface RewardCatalogReviewDue {
+  productId: string;
+  versionId: string;
+  displayName: string;
+  lastReviewedAt: string | null;
+  ageDays: number | null;
+  reason: 'missing_source' | 'invalid_review_date' | 'stale';
+}
+
+export interface RewardCatalogReviewDueOptions {
+  asOf: string;
+  maxAgeDays?: number;
+}
+
 const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 function validIsoDate(value: string): boolean {
@@ -325,6 +339,48 @@ export function assertValidRewardCatalog(
     throw new Error(
       `Reward catalog validation failed:\n${issues.map((item) => item.message).join('\n')}`,
     );
+}
+
+/** Return versions that should be re-reviewed before the next catalog release. */
+export function findRewardCatalogReviewDue(
+  catalog: readonly RewardCatalogProduct[],
+  options: RewardCatalogReviewDueOptions,
+): readonly RewardCatalogReviewDue[] {
+  const maxAgeDays = options.maxAgeDays ?? 365;
+  const due: RewardCatalogReviewDue[] = [];
+  for (const product of catalog) {
+    for (const version of product.versions) {
+      const reviewedDates = (version.sources ?? [])
+        .map((source) => source.reviewedAt)
+        .filter((date) => validIsoDate(date.slice(0, 10)))
+        .sort();
+      if (reviewedDates.length === 0) {
+        due.push({
+          productId: product.id,
+          versionId: version.id,
+          displayName: version.displayName,
+          lastReviewedAt: null,
+          ageDays: null,
+          reason: (version.sources ?? []).length === 0 ? 'missing_source' : 'invalid_review_date',
+        });
+        continue;
+      }
+      const lastReviewedAt = reviewedDates.at(-1)!;
+      const ageDays = daysBetween(lastReviewedAt.slice(0, 10), options.asOf);
+      if (ageDays > maxAgeDays)
+        due.push({
+          productId: product.id,
+          versionId: version.id,
+          displayName: version.displayName,
+          lastReviewedAt,
+          ageDays,
+          reason: 'stale',
+        });
+    }
+  }
+  return due.sort(
+    (a, b) => (b.ageDays ?? Number.POSITIVE_INFINITY) - (a.ageDays ?? Number.POSITIVE_INFINITY),
+  );
 }
 
 const reviewDate = '2026-08-09T00:00:00Z';
