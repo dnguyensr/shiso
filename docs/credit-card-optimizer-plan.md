@@ -1,11 +1,11 @@
 # On-demand card optimizer plan
 
-Status: Baseline vertical slice implemented; eligibility and prerequisite review slices implemented
+Status: Phase 1 implementation complete; final Electron E2E/reviewer gate pending
 
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
-Current vertical slice: the exact-rational evaluator, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, catalog invariant validation, source evidence in results, developer review, review-due, and semantic-diff reports, and a local Card Optimizer module are implemented. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
+Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
 
 ## Decision summary
 
@@ -356,6 +356,7 @@ Unlike the current built-in adapter upsert, catalog version seeding uses stable 
 Add scripts such as:
 
 - `pnpm catalog:validate`: schema, constraints, canonical hashes, rule reachability, cap/fallback integrity, and golden calculations;
+- `pnpm check:phase1`: release gate covering catalog review, core/backend tests, typechecks, and lint. Electron E2E remains a display/native-module check via `pnpm --filter @shiso/desktop test:e2e`.
 - `pnpm catalog:review-due`: list active products not reviewed within the configured interval;
 - `pnpm catalog:check-sources`: developer-only request that checks official source availability and fingerprints for likely changes;
 - `pnpm catalog:diff <product>`: semantic diff of two versions;
@@ -527,6 +528,12 @@ Exit: the user can compare a single other catch-all card against their current o
 
 - Complete E2E coverage, accessibility pass, performance measurements, copy/legal review, catalog re-review, and migration/backup recovery exercises.
 - Add docs and fixture-based screenshots.
+
+Implementation note: the Phase 1 release gate, catalog review reports, v9 E2E
+backup assertion, and baseline optimizer accessibility path are now documented
+in [credit-card-optimizer-release-checklist.md](credit-card-optimizer-release-checklist.md).
+The Electron E2E/build gate still requires the native/display environment
+described there.
 
 Exit: all acceptance criteria below pass and every catalog entry has been reverified for the release.
 

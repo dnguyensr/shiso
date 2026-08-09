@@ -13,9 +13,10 @@
     "dev": "pnpm --filter @shiso/desktop dev",
     "build": "pnpm -r build",
     "build:desktop": "pnpm --filter @shiso/desktop build",
+    "check:phase1": "pnpm catalog:validate && pnpm --filter @shiso/core test && pnpm --filter @shiso/core build && pnpm --filter @shiso/desktop build && pnpm --filter @shiso/desktop typecheck && pnpm --filter @shiso/desktop test && pnpm lint",
     "catalog:diff": "pnpm --filter @shiso/core catalog:diff",
     "catalog:review-due": "pnpm --filter @shiso/core catalog:review-due",
-    "catalog:validate": "pnpm --filter @shiso/core catalog:validate",
+    "catalog:validate": "pnpm --filter @shiso/card-catalog catalog:validate",
     "test": "pnpm -r test",
     "lint": "eslint .",
     "format": "prettier --write ."

@@ -2,7 +2,13 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
+import {
+  test,
+  expect,
+  _electron as electron,
+  type ElectronApplication,
+  type Page,
+} from '@playwright/test';
 
 /**
  * Critical-path E2E: launch the built Electron app against an isolated temp DB,
@@ -12,8 +18,12 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
  */
 
 const fixturePath = fileURLToPath(new URL('../fixtures/chase-sample.csv', import.meta.url));
-const brokerageFixture = fileURLToPath(new URL('../fixtures/schwab-brokerage-sample.csv', import.meta.url));
-const positionsFixture = fileURLToPath(new URL('../fixtures/schwab-positions-sample.csv', import.meta.url));
+const brokerageFixture = fileURLToPath(
+  new URL('../fixtures/schwab-brokerage-sample.csv', import.meta.url),
+);
+const positionsFixture = fileURLToPath(
+  new URL('../fixtures/schwab-positions-sample.csv', import.meta.url),
+);
 const validationFixture = fileURLToPath(
   new URL('../fixtures/schwab-brokerage-validation-sample.csv', import.meta.url),
 );
@@ -94,6 +104,26 @@ test('create account, import CSV, and see dashboards populate', async () => {
   await expect(win.getByText('Spending by category')).toBeVisible();
   // At least one chart SVG should be present.
   await expect(win.locator('svg.recharts-surface').first()).toBeVisible();
+});
+
+test('maps a credit card and exposes the accessible baseline optimizer workflow', async () => {
+  await win.getByTestId('nav-accounts').click();
+  await win.getByTestId('account-name').fill('E2E Cash Card');
+  await win.getByTestId('account-type').selectOption('credit_card');
+  await win.getByTestId('account-submit').click();
+  await expect(win.getByText('E2E Cash Card')).toBeVisible();
+
+  await win.getByTestId('nav-rewards').click();
+  await expect(win.getByRole('heading', { name: 'Card optimizer' })).toBeVisible();
+  await expect(win.getByText('Run a baseline optimizer')).toBeVisible();
+  await expect(win.getByText('Add a custom or legacy card')).toBeVisible();
+  await expect(win.getByRole('button', { name: 'Preview spending' })).toBeVisible();
+  await expect(win.getByRole('button', { name: 'Run optimizer' })).toBeVisible();
+
+  const product = win.getByLabel('Reward product for E2E Cash Card');
+  await product.selectOption('wells-fargo-active-cash');
+  await win.getByRole('button', { name: 'Save' }).click();
+  await expect(product).toHaveValue('wells-fargo-active-cash');
 });
 
 test('editing an imported row preserves its original CSV dedup identity', async () => {
@@ -218,7 +248,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(8);
+  expect(bundle.version).toBe(9);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

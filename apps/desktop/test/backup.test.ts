@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createDailyBackup,
+  validateExportBundle,
   writeJsonAtomically,
   type BackupFileSystem,
 } from '../src/main/backup.js';
@@ -72,6 +73,41 @@ const emptyBundle = (exportedAt: string): ExportBundle => ({
 const realFileSystem: BackupFileSystem = { access, mkdir, readdir, rename, unlink, writeFile };
 
 describe('automatic backups', () => {
+  it('accepts legacy bundle versions with only tables available at that version', () => {
+    const introducedIn: Record<string, number> = {
+      transactionSplits: 2,
+      goals: 3,
+      bills: 4,
+      attachments: 5,
+      securities: 6,
+      investmentTransactions: 6,
+      holdingSnapshots: 7,
+      holdingSnapshotItems: 7,
+      transactionImportIdentities: 8,
+      paymentProducts: 9,
+      paymentProductVersions: 9,
+      rewardCurrencies: 9,
+      rewardCaps: 9,
+      rewardRules: 9,
+      productCosts: 9,
+      catalogSources: 9,
+      productVersionSources: 9,
+      accountProductLinks: 9,
+      accountRewardProfiles: 9,
+      optimizerRuns: 9,
+    };
+    for (let version = 1; version <= 9; version++) {
+      const legacy = {
+        ...emptyBundle(`2026-08-${String(version).padStart(2, '0')}`),
+        version,
+      } as Record<string, unknown>;
+      for (const [table, introduced] of Object.entries(introducedIn)) {
+        if (version < introduced) delete legacy[table];
+      }
+      expect(() => validateExportBundle(legacy)).not.toThrow();
+    }
+  });
+
   it('creates at most one backup per local calendar day', async () => {
     const directory = await temporaryDirectory();
     let exports = 0;

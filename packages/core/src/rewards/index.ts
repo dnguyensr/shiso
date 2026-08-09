@@ -21,6 +21,7 @@ export {
   type RewardCatalogChange,
   type RewardCatalogChangeKind,
 } from './catalogDiff.js';
+export { GOLDEN_REWARD_FIXTURES, type RewardGoldenFixture } from './fixtures.js';
 export {
   parseRewardProductVersion,
   rewardProductVersionSchema,
