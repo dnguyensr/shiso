@@ -3,6 +3,7 @@ import Accounts from './views/Accounts';
 import ImportWizard from './views/ImportWizard';
 import Transactions from './views/Transactions';
 import Settings from './views/Settings';
+import Rewards from './views/Rewards';
 import Onboarding from './views/Onboarding';
 import { lazy, Suspense, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -42,6 +43,7 @@ const NAV: { id: View; label: string; icon: string }[] = [
   { id: 'rules', label: 'Rules', icon: '⚡' },
   { id: 'review', label: 'Review', icon: '🔍' },
   { id: 'accounts', label: 'Accounts', icon: '🏦' },
+  { id: 'rewards', label: 'Card optimizer', icon: '💳' },
   { id: 'adapters', label: 'Adapters', icon: '🧩' },
   { id: 'import', label: 'Import CSV', icon: '⬆️' },
   { id: 'settings', label: 'Settings', icon: '⚙️' },
@@ -73,7 +75,11 @@ export default function App() {
       seenAlerts.current = new Set(actionable.map((a) => a.id));
       return;
     }
-    if (!notifications || typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+    if (
+      !notifications ||
+      typeof Notification === 'undefined' ||
+      Notification.permission !== 'granted'
+    ) {
       // Still track ids so re-enabling later doesn't replay old alerts.
       for (const a of actionable) seenAlerts.current.add(a.id);
       return;
@@ -160,6 +166,7 @@ export default function App() {
         {view === 'dashboard' && <Dashboard />}
         {view === 'transactions' && <Transactions />}
         {view === 'accounts' && <Accounts />}
+        {view === 'rewards' && <Rewards />}
         {view === 'settings' && <Settings />}
         {view === 'import' && <ImportWizard />}
         <Suspense

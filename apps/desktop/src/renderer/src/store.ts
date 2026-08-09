@@ -20,6 +20,7 @@ export type View =
   | 'rules'
   | 'review'
   | 'accounts'
+  | 'rewards'
   | 'adapters'
   | 'import'
   | 'settings';
@@ -46,14 +47,7 @@ const DEFAULT_FILTER: DashboardFilter = { preset: 'all', accountIds: [] };
  * version show up and removed ones drop out (see `reconcileLayout`).
  */
 export type DashboardWidgetId =
-  | 'stats'
-  | 'spending'
-  | 'cashflow'
-  | 'networth'
-  | 'budgets'
-  | 'alerts'
-  | 'bills'
-  | 'goals';
+  'stats' | 'spending' | 'cashflow' | 'networth' | 'budgets' | 'alerts' | 'bills' | 'goals';
 
 export const WIDGET_IDS: DashboardWidgetId[] = [
   'stats',
@@ -136,7 +130,10 @@ export type ThemePref = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 
 function systemPrefersDark(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches === true;
+  return (
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-color-scheme: dark)').matches === true
+  );
 }
 
 function resolveTheme(pref: ThemePref): ResolvedTheme {
@@ -226,7 +223,9 @@ export const useAppStore = create<AppState>()(
 
       lastAdapterByAccount: {},
       rememberAdapter: (accountId, adapterId) =>
-        set((s) => ({ lastAdapterByAccount: { ...s.lastAdapterByAccount, [accountId]: adapterId } })),
+        set((s) => ({
+          lastAdapterByAccount: { ...s.lastAdapterByAccount, [accountId]: adapterId },
+        })),
 
       theme: 'system',
       resolvedTheme: resolveTheme('system'),

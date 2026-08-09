@@ -140,12 +140,14 @@ export {
 } from './analytics/analytics.js';
 // Card rewards / optimizer
 export {
+  BUILTIN_REWARD_CATALOG,
   evaluateRewardProduct,
   optimizeCatchAllPortfolio,
   parseRewardProductVersion,
   rewardProductVersionSchema,
   type PortfolioAllocation,
   type PortfolioEvaluation,
+  type RewardCatalogProduct,
   type ProductCost,
   type ProductCostCadence,
   type ProductCostKind,

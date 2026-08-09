@@ -29,6 +29,9 @@ import {
   computeCostBasis,
   investmentIncome,
   QUANTITY_SCALE,
+  BUILTIN_REWARD_CATALOG,
+  optimizeCatchAllPortfolio,
+  fnv1a64,
   type Rule,
   type RuleMatcher,
   type AnalyticsTxn,
@@ -37,6 +40,9 @@ import {
   type CostBasisMethod,
   type InvestmentTxn,
   type NormalizedAction,
+  type RewardCatalogProduct,
+  type RewardProductVersion,
+  type RewardSpendItem,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -123,6 +129,15 @@ import type {
   UpdateGoalInput,
   UpdateRuleInput,
   UpdateTxnInput,
+  AccountProductLinkDTO,
+  RewardOptimizerRunDTO,
+  RewardOptimizerRunInput,
+  RewardOptimizerRunResult,
+  RewardProductDTO,
+  RewardSpendPreviewDTO,
+  RewardSpendPreviewItemDTO,
+  RewardSpendPreviewRequest,
+  SetAccountProductLinkInput,
 } from '../shared/api.js';
 
 /**
@@ -322,6 +337,409 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const deleteAccount = async (id: number): Promise<void> => {
     db.delete(accounts).where(eq(accounts.id, id)).run();
+  };
+
+  // ---- credit-card rewards optimizer --------------------------------------
+
+  const rewardCatalog = new Map<string, RewardCatalogProduct>(
+    BUILTIN_REWARD_CATALOG.map((product) => [product.id, product]),
+  );
+
+  const rewardProductDTO = (product: RewardCatalogProduct): RewardProductDTO => {
+    const row = db
+      .select({ archived: paymentProducts.archived })
+      .from(paymentProducts)
+      .where(eq(paymentProducts.id, product.id))
+      .get();
+    return {
+      id: product.id,
+      issuer: product.issuer,
+      slug: product.slug,
+      productKind: product.productKind,
+      origin: 'builtin',
+      archived: row?.archived ?? false,
+      versions: product.versions.map((version) => ({
+        ...version,
+        rules: version.rules.map((rule) => ({
+          ...rule,
+          requirements: rule.requirements ? [...rule.requirements] : undefined,
+        })),
+        costs: version.costs ? [...version.costs] : undefined,
+        sources: version.sources ? [...version.sources] : undefined,
+      })),
+    };
+  };
+
+  const listRewardProducts = async (search = ''): Promise<RewardProductDTO[]> => {
+    const query = search.trim().toLowerCase();
+    return [...rewardCatalog.values()]
+      .filter(
+        (product) =>
+          !query ||
+          `${product.issuer} ${product.slug} ${product.versions.map((v) => v.displayName).join(' ')}`
+            .toLowerCase()
+            .includes(query),
+      )
+      .sort((a, b) => a.issuer.localeCompare(b.issuer) || a.slug.localeCompare(b.slug))
+      .map(rewardProductDTO);
+  };
+
+  const accountProductLinkDTO = (
+    row: typeof accountProductLinks.$inferSelect,
+  ): AccountProductLinkDTO => ({
+    accountId: row.accountId,
+    productId: row.productId,
+    pinnedVersionId: row.pinnedVersionId,
+    openedDate: row.openedDate,
+    label: row.label,
+    product: rewardCatalog.has(row.productId)
+      ? rewardProductDTO(rewardCatalog.get(row.productId)!)
+      : null,
+  });
+
+  const getAccountProductLink = async (
+    accountId: number,
+  ): Promise<AccountProductLinkDTO | null> => {
+    const row = db
+      .select()
+      .from(accountProductLinks)
+      .where(eq(accountProductLinks.accountId, accountId))
+      .get();
+    return row ? accountProductLinkDTO(row) : null;
+  };
+
+  const setAccountProductLink = async (
+    accountId: number,
+    input: SetAccountProductLinkInput,
+  ): Promise<AccountProductLinkDTO> => {
+    const account = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+    if (!account) throw new Error(`Unknown account: ${accountId}`);
+    if (account.type !== 'credit_card')
+      throw new Error('Reward products can only be mapped to credit-card accounts');
+    const product = rewardCatalog.get(input.productId);
+    if (!product) throw new Error(`Unknown reward product: ${input.productId}`);
+    const pinnedVersionId = input.pinnedVersionId ?? null;
+    if (pinnedVersionId && !product.versions.some((version) => version.id === pinnedVersionId))
+      throw new Error(`Version ${pinnedVersionId} does not belong to ${input.productId}`);
+    db.insert(accountProductLinks)
+      .values({
+        accountId,
+        productId: product.id,
+        variantId: null,
+        pinnedVersionId,
+        openedDate: input.openedDate ?? null,
+        label: input.label?.trim() ?? '',
+        updatedAt: new Date().toISOString(),
+      })
+      .onConflictDoUpdate({
+        target: accountProductLinks.accountId,
+        set: {
+          productId: product.id,
+          variantId: null,
+          pinnedVersionId,
+          openedDate: input.openedDate ?? null,
+          label: input.label?.trim() ?? '',
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      .run();
+    const row = db
+      .select()
+      .from(accountProductLinks)
+      .where(eq(accountProductLinks.accountId, accountId))
+      .get();
+    if (!row) throw new Error('Failed to save reward product mapping');
+    return accountProductLinkDTO(row);
+  };
+
+  const deleteAccountProductLink = async (accountId: number): Promise<void> => {
+    db.delete(accountProductLinks).where(eq(accountProductLinks.accountId, accountId)).run();
+  };
+
+  const assertDateRange = (from: string, to: string, label: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to))
+      throw new Error(`${label} dates must use YYYY-MM-DD`);
+    if (from > to) throw new Error(`${label} start date must not be after its end date`);
+  };
+
+  const classifyRewardTransaction = (
+    transaction: typeof transactions.$inferSelect,
+    kinds: Map<number, CategoryKind>,
+  ): RewardSpendPreviewItemDTO => {
+    const amountMinor = -transaction.amount;
+    const description = transaction.description.toLowerCase();
+    let eligibility: RewardSpendPreviewItemDTO['eligibility'] = 'eligible';
+    let reason: string | null = null;
+    if (transaction.isTransfer || kinds.get(transaction.categoryId ?? -1) === 'transfer') {
+      eligibility = 'excluded';
+      reason = 'Transfer transaction';
+    } else if (kinds.get(transaction.categoryId ?? -1) === 'income') {
+      eligibility = 'excluded';
+      reason = 'Income transaction';
+    } else if (
+      /\b(payment|paydown|autopay|interest|cash advance|balance transfer|annual fee)\b/.test(
+        description,
+      )
+    ) {
+      eligibility = 'excluded';
+      reason = 'Likely account payment, fee, or interest';
+    } else if (transaction.needsReview) {
+      eligibility = 'ambiguous';
+      reason = 'Transaction is awaiting review';
+    } else if (transaction.amount === 0) {
+      eligibility = 'ambiguous';
+      reason = 'Zero-value transaction';
+    } else if (transaction.amount > 0) {
+      eligibility = 'ambiguous';
+      reason = 'Positive ledger amount may be a refund or credit';
+    }
+    return {
+      id: String(transaction.id),
+      accountId: transaction.accountId,
+      date: transaction.postedDate,
+      amountMinor,
+      currency: 'USD',
+      eligibility,
+      reason,
+    };
+  };
+
+  const previewRewardSpend = async (
+    request: RewardSpendPreviewRequest,
+  ): Promise<RewardSpendPreviewDTO> => {
+    assertDateRange(request.from, request.to, 'Observation');
+    const selectedAccountIds =
+      request.accountIds ??
+      db
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(eq(accounts.type, 'credit_card'))
+        .all()
+        .map((row) => row.id);
+    if (selectedAccountIds.length === 0)
+      return {
+        from: request.from,
+        to: request.to,
+        items: [],
+        totalEligibleMinor: 0,
+        excludedMinor: 0,
+        ambiguousMinor: 0,
+      };
+    const accountRows = db
+      .select({ id: accounts.id, currency: accounts.currency, type: accounts.type })
+      .from(accounts)
+      .where(inArray(accounts.id, selectedAccountIds))
+      .all();
+    if (accountRows.length !== selectedAccountIds.length)
+      throw new Error('One or more selected accounts do not exist');
+    if (accountRows.some((row) => row.type !== 'credit_card'))
+      throw new Error('Baseline rewards preview currently supports credit-card accounts only');
+    const accountCurrency = new Map(accountRows.map((row) => [row.id, row.currency]));
+    const conditions = [
+      gte(transactions.postedDate, request.from),
+      lte(transactions.postedDate, request.to),
+      inArray(transactions.accountId, selectedAccountIds),
+    ];
+    const kinds = categoryKinds();
+    const items = db
+      .select()
+      .from(transactions)
+      .where(and(...conditions))
+      .all()
+      .map((transaction) => ({
+        ...classifyRewardTransaction(transaction, kinds),
+        currency: accountCurrency.get(transaction.accountId) ?? 'USD',
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    const totalEligibleMinor = items
+      .filter((item) => item.eligibility === 'eligible' && item.amountMinor > 0)
+      .reduce((sum, item) => sum + item.amountMinor, 0);
+    const excludedMinor = items
+      .filter((item) => item.eligibility === 'excluded')
+      .reduce((sum, item) => sum + Math.max(0, item.amountMinor), 0);
+    const ambiguousMinor = items
+      .filter((item) => item.eligibility === 'ambiguous')
+      .reduce((sum, item) => sum + Math.abs(item.amountMinor), 0);
+    return {
+      from: request.from,
+      to: request.to,
+      items,
+      totalEligibleMinor,
+      excludedMinor,
+      ambiguousMinor,
+    };
+  };
+
+  const versionForTerms = (
+    product: RewardCatalogProduct,
+    termsAsOf: string,
+  ): RewardProductVersion => {
+    const version = [...product.versions]
+      .filter(
+        (candidate) =>
+          candidate.effectiveFrom <= termsAsOf &&
+          (!candidate.effectiveTo || candidate.effectiveTo >= termsAsOf),
+      )
+      .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0];
+    if (!version) throw new Error(`No catalog version for ${product.id} as of ${termsAsOf}`);
+    return version;
+  };
+
+  const projectRewardDate = (date: string, observationFrom: string, projectionFrom: string) => {
+    const offset = Math.round(
+      (Date.parse(`${date}T00:00:00Z`) - Date.parse(`${observationFrom}T00:00:00Z`)) / 86_400_000,
+    );
+    const projected = new Date(Date.parse(`${projectionFrom}T00:00:00Z`) + offset * 86_400_000);
+    return projected.toISOString().slice(0, 10);
+  };
+
+  const toRewardRunDTO = (row: typeof optimizerRuns.$inferSelect): RewardOptimizerRunDTO => ({
+    id: row.id,
+    goal: row.goal,
+    observationFrom: row.observationFrom,
+    observationTo: row.observationTo,
+    projectionFrom: row.projectionFrom,
+    projectionTo: row.projectionTo,
+    termsAsOf: row.termsAsOf,
+    engineVersion: row.engineVersion,
+    catalogHash: row.catalogHash,
+    label: row.label,
+    archived: row.archived,
+    createdAt: row.createdAt,
+    result: row.result as RewardOptimizerRunResult,
+  });
+
+  const runRewardOptimizer = async (
+    input: RewardOptimizerRunInput,
+  ): Promise<RewardOptimizerRunDTO> => {
+    assertDateRange(input.observationFrom, input.observationTo, 'Observation');
+    assertDateRange(input.projectionFrom, input.projectionTo, 'Projection');
+    assertDateRange(input.termsAsOf, input.termsAsOf, 'Terms');
+    if (input.accountIds.length === 0) throw new Error('At least one account is required');
+    const preview = await previewRewardSpend({
+      from: input.observationFrom,
+      to: input.observationTo,
+      accountIds: input.accountIds,
+    });
+    let productIds: string[];
+    const pinnedVersions = new Map<string, string>();
+    const currentLinks = input.accountIds
+      .map((accountId) =>
+        db
+          .select()
+          .from(accountProductLinks)
+          .where(eq(accountProductLinks.accountId, accountId))
+          .get(),
+      )
+      .filter((link): link is typeof accountProductLinks.$inferSelect => Boolean(link));
+    if (input.goal === 'one_other_card') {
+      productIds = [...new Set(input.candidateProductIds ?? [])];
+      if (productIds.length === 0) throw new Error('Choose at least one candidate card');
+      if (currentLinks.length === 0)
+        throw new Error('Map at least one current card before comparing another card');
+    } else {
+      productIds = [...new Set(currentLinks.map((link) => link.productId))];
+      if (productIds.length === 0) throw new Error('Map at least one account to a reward product');
+      for (const link of currentLinks) {
+        if (link.pinnedVersionId && !pinnedVersions.has(link.productId))
+          pinnedVersions.set(link.productId, link.pinnedVersionId);
+      }
+    }
+    const products = productIds.map((productId) => {
+      const product = rewardCatalog.get(productId);
+      if (!product) throw new Error(`Unknown reward product: ${productId}`);
+      const pinnedVersionId = pinnedVersions.get(productId);
+      if (pinnedVersionId) {
+        const pinned = product.versions.find((version) => version.id === pinnedVersionId);
+        if (!pinned) throw new Error(`Pinned version ${pinnedVersionId} is not in the catalog`);
+        return pinned;
+      }
+      return versionForTerms(product, input.termsAsOf);
+    });
+    const currentPinnedVersions = new Map<string, string>();
+    for (const link of currentLinks) {
+      if (link.pinnedVersionId && !currentPinnedVersions.has(link.productId))
+        currentPinnedVersions.set(link.productId, link.pinnedVersionId);
+    }
+    const currentProducts =
+      input.goal === 'one_other_card'
+        ? [...new Set(currentLinks.map((link) => link.productId))].map((productId) => {
+            const product = rewardCatalog.get(productId);
+            if (!product) throw new Error(`Unknown reward product: ${productId}`);
+            const pinnedVersionId = currentPinnedVersions.get(productId);
+            if (pinnedVersionId) {
+              const pinned = product.versions.find((version) => version.id === pinnedVersionId);
+              if (!pinned)
+                throw new Error(`Pinned version ${pinnedVersionId} is not in the catalog`);
+              return pinned;
+            }
+            return versionForTerms(product, input.termsAsOf);
+          })
+        : [];
+    const facts: Record<string, boolean | string | number> = {};
+    for (const productId of productIds) {
+      for (const [key, value] of Object.entries(input.factsByProduct?.[productId] ?? {})) {
+        if (value !== undefined) facts[key] = value;
+      }
+    }
+    const spend: RewardSpendItem[] = preview.items
+      .filter((item) => item.eligibility === 'eligible' || item.eligibility === 'ambiguous')
+      .filter((item) => item.amountMinor !== 0)
+      .map((item) => ({
+        id: item.id,
+        date: projectRewardDate(item.date, input.observationFrom, input.projectionFrom),
+        originalDate: item.date,
+        amountMinor: item.amountMinor,
+        currency: item.currency,
+        eligibility: item.eligibility,
+      }));
+    const evaluationContext = {
+      period: { from: input.projectionFrom, to: input.projectionTo },
+      facts,
+      includeCosts: input.includeCosts ?? true,
+      costTreatment: input.costTreatment ?? 'full',
+    } as const;
+    const portfolio = optimizeCatchAllPortfolio(products, spend, evaluationContext);
+    const baselinePortfolio =
+      input.goal === 'one_other_card'
+        ? optimizeCatchAllPortfolio(currentProducts, spend, evaluationContext)
+        : undefined;
+    const result: RewardOptimizerRunResult = {
+      preview,
+      products: products.map((version) => rewardProductDTO(rewardCatalog.get(version.productId)!)),
+      portfolio,
+      baselinePortfolio,
+      incrementalNetRewardMinor: baselinePortfolio
+        ? portfolio.netRewardMinor - baselinePortfolio.netRewardMinor
+        : undefined,
+    };
+    const [row] = db
+      .insert(optimizerRuns)
+      .values({
+        goal: input.goal,
+        observationFrom: input.observationFrom,
+        observationTo: input.observationTo,
+        projectionFrom: input.projectionFrom,
+        projectionTo: input.projectionTo,
+        termsAsOf: input.termsAsOf,
+        engineVersion: 'rewards-baseline-v1',
+        catalogHash: fnv1a64(JSON.stringify(products)),
+        request: input,
+        result,
+        label: input.label?.trim() ?? '',
+      })
+      .returning()
+      .all();
+    if (!row) throw new Error('Failed to save optimizer run');
+    return toRewardRunDTO(row);
+  };
+
+  const listRewardOptimizerRuns = async (): Promise<RewardOptimizerRunDTO[]> =>
+    db.select().from(optimizerRuns).orderBy(desc(optimizerRuns.id)).all().map(toRewardRunDTO);
+
+  const getRewardOptimizerRun = async (id: number): Promise<RewardOptimizerRunDTO | null> => {
+    const row = db.select().from(optimizerRuns).where(eq(optimizerRuns.id, id)).get();
+    return row ? toRewardRunDTO(row) : null;
   };
 
   // ---- adapters ------------------------------------------------------------
@@ -2527,6 +2945,14 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     createAccount,
     updateAccount,
     deleteAccount,
+    listRewardProducts,
+    getAccountProductLink,
+    setAccountProductLink,
+    deleteAccountProductLink,
+    previewRewardSpend,
+    runRewardOptimizer,
+    listRewardOptimizerRuns,
+    getRewardOptimizerRun,
     listAdapters,
     saveAdapter,
     deleteAdapter,

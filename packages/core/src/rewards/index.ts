@@ -1,4 +1,5 @@
 export { evaluateRewardProduct, optimizeCatchAllPortfolio } from './evaluate.js';
+export { BUILTIN_REWARD_CATALOG, type RewardCatalogProduct } from './catalog.js';
 export {
   parseRewardProductVersion,
   rewardProductVersionSchema,

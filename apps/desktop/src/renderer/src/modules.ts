@@ -36,6 +36,7 @@ export const OPTIONAL_MODULE_IDS: ModuleId[] = [
   'rules',
   'review',
   'adapters',
+  'rewards',
 ];
 
 export type ModuleGroup = 'money' | 'insights' | 'organizing';
@@ -57,19 +58,104 @@ export const MODULE_GROUPS: { id: ModuleGroup; label: string }[] = [
 
 /** Label/icon/group/blurb for each optional module. Icons match the nav. */
 export const MODULE_CATALOG: ModuleMeta[] = [
-  { id: 'budgets', label: 'Budgets', icon: '🎯', group: 'money', blurb: 'Monthly per-category spending targets.' },
-  { id: 'bills', label: 'Bills', icon: '📅', group: 'money', blurb: 'Track recurring bills and their due dates.' },
-  { id: 'goals', label: 'Goals', icon: '🏆', group: 'money', blurb: 'Savings and debt-payoff targets.' },
-  { id: 'investments', label: 'Investments', icon: '💹', group: 'money', blurb: 'Holdings, cost basis, and realized gains.' },
-  { id: 'reports', label: 'Reports', icon: '📈', group: 'insights', blurb: 'Trends, comparisons, and cash-flow Sankey.' },
-  { id: 'merchants', label: 'Merchants', icon: '🏪', group: 'insights', blurb: 'Spending grouped by store or payee.' },
-  { id: 'recurring', label: 'Recurring', icon: '🔁', group: 'insights', blurb: 'Detected subscriptions and repeating charges.' },
-  { id: 'alerts', label: 'Alerts', icon: '🔔', group: 'insights', blurb: 'Overdue bills, over-budget, and low balances.' },
-  { id: 'categories', label: 'Categories', icon: '🏷️', group: 'organizing', blurb: 'Manage your category tree.' },
-  { id: 'tags', label: 'Tags', icon: '🔖', group: 'organizing', blurb: 'Free-form labels across transactions.' },
-  { id: 'rules', label: 'Rules', icon: '⚡', group: 'organizing', blurb: 'Auto-categorize imported transactions.' },
-  { id: 'review', label: 'Review', icon: '🔍', group: 'organizing', blurb: 'Resolve possible duplicate imports.' },
-  { id: 'adapters', label: 'Adapters', icon: '🧩', group: 'organizing', blurb: 'Custom CSV import formats.' },
+  {
+    id: 'rewards',
+    label: 'Card optimizer',
+    icon: '💳',
+    group: 'insights',
+    blurb: 'Compare baseline credit-card rewards and cap-aware routing.',
+  },
+  {
+    id: 'budgets',
+    label: 'Budgets',
+    icon: '🎯',
+    group: 'money',
+    blurb: 'Monthly per-category spending targets.',
+  },
+  {
+    id: 'bills',
+    label: 'Bills',
+    icon: '📅',
+    group: 'money',
+    blurb: 'Track recurring bills and their due dates.',
+  },
+  {
+    id: 'goals',
+    label: 'Goals',
+    icon: '🏆',
+    group: 'money',
+    blurb: 'Savings and debt-payoff targets.',
+  },
+  {
+    id: 'investments',
+    label: 'Investments',
+    icon: '💹',
+    group: 'money',
+    blurb: 'Holdings, cost basis, and realized gains.',
+  },
+  {
+    id: 'reports',
+    label: 'Reports',
+    icon: '📈',
+    group: 'insights',
+    blurb: 'Trends, comparisons, and cash-flow Sankey.',
+  },
+  {
+    id: 'merchants',
+    label: 'Merchants',
+    icon: '🏪',
+    group: 'insights',
+    blurb: 'Spending grouped by store or payee.',
+  },
+  {
+    id: 'recurring',
+    label: 'Recurring',
+    icon: '🔁',
+    group: 'insights',
+    blurb: 'Detected subscriptions and repeating charges.',
+  },
+  {
+    id: 'alerts',
+    label: 'Alerts',
+    icon: '🔔',
+    group: 'insights',
+    blurb: 'Overdue bills, over-budget, and low balances.',
+  },
+  {
+    id: 'categories',
+    label: 'Categories',
+    icon: '🏷️',
+    group: 'organizing',
+    blurb: 'Manage your category tree.',
+  },
+  {
+    id: 'tags',
+    label: 'Tags',
+    icon: '🔖',
+    group: 'organizing',
+    blurb: 'Free-form labels across transactions.',
+  },
+  {
+    id: 'rules',
+    label: 'Rules',
+    icon: '⚡',
+    group: 'organizing',
+    blurb: 'Auto-categorize imported transactions.',
+  },
+  {
+    id: 'review',
+    label: 'Review',
+    icon: '🔍',
+    group: 'organizing',
+    blurb: 'Resolve possible duplicate imports.',
+  },
+  {
+    id: 'adapters',
+    label: 'Adapters',
+    icon: '🧩',
+    group: 'organizing',
+    blurb: 'Custom CSV import formats.',
+  },
 ];
 
 const MODULE_META_BY_ID = new Map(MODULE_CATALOG.map((m) => [m.id, m]));
@@ -82,13 +168,7 @@ export function moduleMeta(id: ModuleId): ModuleMeta {
 
 /** The seven account types Shiso supports (mirrors the DB `accounts.type` enum). */
 export type AccountType =
-  | 'checking'
-  | 'savings'
-  | 'credit_card'
-  | 'cash'
-  | 'investment'
-  | 'loan'
-  | 'other';
+  'checking' | 'savings' | 'credit_card' | 'cash' | 'investment' | 'loan' | 'other';
 
 /** Account types for the wizard's "which accounts do you have?" step. */
 export const ACCOUNT_TYPE_META: { id: AccountType; label: string; icon: string }[] = [
@@ -111,7 +191,7 @@ const BASE_MODULES: ModuleId[] = ['reports', 'categories', 'alerts', 'review'];
 const SEED_BY_TYPE: Record<AccountType, ModuleId[]> = {
   checking: ['budgets', 'bills'],
   savings: ['budgets', 'goals'],
-  credit_card: ['budgets', 'bills'],
+  credit_card: ['budgets', 'bills', 'rewards'],
   cash: ['budgets'],
   investment: ['investments'],
   loan: ['goals', 'bills'],

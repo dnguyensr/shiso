@@ -11,6 +11,9 @@ import type {
   InvestmentIncome,
   ParsedHolding,
   RowError,
+  RewardProductVersion,
+  RewardSpendEligibility,
+  PortfolioEvaluation,
 } from '@shiso/core';
 
 export type {
@@ -53,6 +56,98 @@ export interface CreateAccountInput {
   startingBalanceDate?: string | null;
   adapterId?: string | null;
   costBasisMethod?: CostBasisMethod;
+}
+
+export interface RewardProductDTO {
+  id: string;
+  issuer: string;
+  slug: string;
+  productKind: 'credit_card' | 'debit_card';
+  origin: 'builtin' | 'user_custom';
+  archived: boolean;
+  versions: RewardProductVersion[];
+}
+
+export interface AccountProductLinkDTO {
+  accountId: number;
+  productId: string;
+  pinnedVersionId: string | null;
+  openedDate: string | null;
+  label: string;
+  product: RewardProductDTO | null;
+}
+
+export interface SetAccountProductLinkInput {
+  productId: string;
+  pinnedVersionId?: string | null;
+  openedDate?: string | null;
+  label?: string;
+}
+
+export interface RewardSpendPreviewRequest {
+  from: string;
+  to: string;
+  accountIds?: number[];
+}
+
+export interface RewardSpendPreviewItemDTO {
+  id: string;
+  accountId: number;
+  date: string;
+  amountMinor: number;
+  currency: string;
+  eligibility: RewardSpendEligibility;
+  reason: string | null;
+}
+
+export interface RewardSpendPreviewDTO {
+  from: string;
+  to: string;
+  items: RewardSpendPreviewItemDTO[];
+  totalEligibleMinor: number;
+  excludedMinor: number;
+  ambiguousMinor: number;
+}
+
+export interface RewardOptimizerRunInput {
+  goal: 'current_cards' | 'one_other_card';
+  observationFrom: string;
+  observationTo: string;
+  projectionFrom: string;
+  projectionTo: string;
+  termsAsOf: string;
+  accountIds: number[];
+  candidateProductIds?: string[];
+  includeCosts?: boolean;
+  costTreatment?: 'full' | 'prorated';
+  factsByProduct?: Record<string, Record<string, boolean | string | number | undefined>>;
+  label?: string;
+}
+
+export interface RewardOptimizerRunResult {
+  preview: RewardSpendPreviewDTO;
+  products: RewardProductDTO[];
+  portfolio: PortfolioEvaluation;
+  /** For one-other-card runs, the optimized current-card baseline used for comparison. */
+  baselinePortfolio?: PortfolioEvaluation;
+  /** Candidate net value minus the current-card baseline net value. */
+  incrementalNetRewardMinor?: number;
+}
+
+export interface RewardOptimizerRunDTO {
+  id: number;
+  goal: RewardOptimizerRunInput['goal'];
+  observationFrom: string;
+  observationTo: string;
+  projectionFrom: string;
+  projectionTo: string;
+  termsAsOf: string;
+  engineVersion: string;
+  catalogHash: string;
+  label: string;
+  archived: boolean;
+  createdAt: string;
+  result: RewardOptimizerRunResult;
 }
 
 export interface CategoryDTO {
@@ -555,6 +650,24 @@ export interface ShisoApi {
   updateAccount(id: number, patch: Partial<CreateAccountInput>): Promise<AccountDTO>;
   deleteAccount(id: number): Promise<void>;
 
+  // Credit-card rewards optimizer
+  /** List the versioned reward catalog, optionally filtered by issuer/name/slug. */
+  listRewardProducts(search?: string): Promise<RewardProductDTO[]>;
+  /** Read the product mapped to a ledger account, if any. */
+  getAccountProductLink(accountId: number): Promise<AccountProductLinkDTO | null>;
+  /** Map a credit-card account to a catalog product/version. */
+  setAccountProductLink(
+    accountId: number,
+    input: SetAccountProductLinkInput,
+  ): Promise<AccountProductLinkDTO>;
+  deleteAccountProductLink(accountId: number): Promise<void>;
+  /** Classify ledger purchases for a baseline rewards run without persisting a run. */
+  previewRewardSpend(request: RewardSpendPreviewRequest): Promise<RewardSpendPreviewDTO>;
+  /** Evaluate and persist a versioned baseline optimizer run. */
+  runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
+  listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
+  getRewardOptimizerRun(id: number): Promise<RewardOptimizerRunDTO | null>;
+
   // Adapters
   listAdapters(): Promise<AdapterDTO[]>;
   saveAdapter(adapter: AdapterDTO): Promise<AdapterDTO>;
@@ -707,6 +820,14 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'createAccount',
   'updateAccount',
   'deleteAccount',
+  'listRewardProducts',
+  'getAccountProductLink',
+  'setAccountProductLink',
+  'deleteAccountProductLink',
+  'previewRewardSpend',
+  'runRewardOptimizer',
+  'listRewardOptimizerRuns',
+  'getRewardOptimizerRun',
   'listAdapters',
   'saveAdapter',
   'deleteAdapter',
