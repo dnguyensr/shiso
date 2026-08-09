@@ -142,6 +142,7 @@ export {
 export {
   assertValidRewardCatalog,
   BUILTIN_REWARD_CATALOG,
+  diffRewardProductVersions,
   findRewardCatalogReviewDue,
   evaluateRewardProduct,
   optimizeCatchAllPortfolio,
@@ -158,6 +159,8 @@ export {
   type RewardCatalogReviewDue,
   type RewardCatalogReviewDueOptions,
   type RewardCatalogValidationOptions,
+  type RewardCatalogChange,
+  type RewardCatalogChangeKind,
   type ProductCost,
   type ProductCostCadence,
   type ProductCostKind,

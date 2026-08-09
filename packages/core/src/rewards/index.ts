@@ -17,6 +17,11 @@ export {
   type RewardCatalogValidationOptions,
 } from './catalog.js';
 export {
+  diffRewardProductVersions,
+  type RewardCatalogChange,
+  type RewardCatalogChangeKind,
+} from './catalogDiff.js';
+export {
   parseRewardProductVersion,
   rewardProductVersionSchema,
   type PortfolioAllocation,

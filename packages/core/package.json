@@ -13,6 +13,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "catalog:diff": "pnpm build && node scripts/diff-catalog.mjs",
     "catalog:review-due": "pnpm build && node scripts/review-due.mjs",
     "catalog:validate": "pnpm build && node scripts/validate-catalog.mjs",
     "test": "vitest run",

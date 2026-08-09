@@ -5,7 +5,7 @@ Status: Baseline vertical slice implemented; eligibility and prerequisite review
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
-Current vertical slice: the exact-rational evaluator, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, catalog invariant validation, source evidence in results, developer review and review-due reports, and a local Card Optimizer module are implemented. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and research/release automation remain follow-on work.
+Current vertical slice: the exact-rational evaluator, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, catalog invariant validation, source evidence in results, developer review, review-due, and semantic-diff reports, and a local Card Optimizer module are implemented. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
 
 ## Decision summary
 
