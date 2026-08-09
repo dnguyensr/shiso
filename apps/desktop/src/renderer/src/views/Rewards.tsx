@@ -479,6 +479,11 @@ export default function Rewards() {
                 Gross rewards {formatCurrency(runResult.result.portfolio.grossRewardMinor)} less
                 modeled costs {formatCurrency(runResult.result.portfolio.costsMinor)}.
               </p>
+              {runResult.result.evaluatedVersionIds && (
+                <p className="mt-1 text-xs text-slate-500">
+                  Terms versions applied: {runResult.result.evaluatedVersionIds.length}
+                </p>
+              )}
               {runResult.result.baselinePortfolio && (
                 <p className="mt-1 text-xs text-slate-500">
                   Candidate {formatCurrency(runResult.result.portfolio.netRewardMinor)} vs current

@@ -6,6 +6,7 @@ import type {
   RewardEvaluationPeriod,
   RewardEvaluationStatus,
   RewardProductVersion,
+  RewardProductTimeline,
   RewardRule,
   RewardSegment,
   RewardSpendItem,
@@ -797,6 +798,198 @@ export function optimizeCatchAllPortfolio(
     return costsFor(product, context).lines;
   });
   const costsMinor = costs.reduce((sum, cost) => sum + cost.amountMinor, 0);
+  return {
+    status,
+    eligibleSpendMinor,
+    grossRewardMinor,
+    costsMinor,
+    netRewardMinor: grossRewardMinor - costsMinor,
+    allocations,
+    perProduct,
+    warnings,
+  };
+}
+
+function activeTimelineVersion(
+  timeline: RewardProductTimeline,
+  date: string,
+): RewardProductVersion | undefined {
+  if (timeline.pinnedVersionId)
+    return timeline.versions.find((version) => version.id === timeline.pinnedVersionId);
+  return [...timeline.versions]
+    .filter(
+      (version) =>
+        version.effectiveFrom <= date && (!version.effectiveTo || version.effectiveTo >= date),
+    )
+    .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0];
+}
+
+function intersectPeriods(
+  left: RewardEvaluationPeriod,
+  right: RewardEvaluationPeriod,
+): RewardEvaluationPeriod | null {
+  const from = left.from > right.from ? left.from : right.from;
+  const to = left.to < right.to ? left.to : right.to;
+  return from <= to ? { from, to } : null;
+}
+
+/**
+ * Date-aware portfolio routing. Each spend line is evaluated against the
+ * version effective on its date; cap state is retained while a version remains
+ * active and starts a fresh ledger when a new version takes effect. Costs are
+ * prorated to the portion of the projection covered by each used version.
+ */
+export function optimizeCatchAllPortfolioTimeline(
+  products: readonly RewardProductTimeline[],
+  spend: readonly RewardSpendItem[],
+  context: RewardEvaluationContext,
+): PortfolioEvaluation {
+  if (products.length === 0) return optimizeCatchAllPortfolio([], spend, context);
+
+  const states = new Map<string, LedgerState>();
+  const spendByVersion = new Map<
+    string,
+    { product: RewardProductTimeline; version: RewardProductVersion; spend: RewardSpendItem[] }
+  >();
+  const warnings: RewardWarning[] = [];
+  const allocations: PortfolioAllocation[] = [];
+  let eligibleSpendMinor = 0;
+  let status: RewardEvaluationStatus = 'eligible';
+
+  const sortedSpend = [...spend].sort(
+    (a, b) => compareDate(a.date, b.date) || a.id.localeCompare(b.id),
+  );
+  for (const item of sortedSpend) {
+    if (
+      item.amountMinor <= 0 ||
+      item.eligibility === 'excluded' ||
+      item.eligibility === 'ambiguous'
+    )
+      continue;
+    const active = products
+      .map((product) => {
+        const version = activeTimelineVersion(product, item.date);
+        return version
+          ? { product, version, stateKey: `${product.productId}:${version.id}` }
+          : null;
+      })
+      .filter(
+        (
+          candidate,
+        ): candidate is {
+          product: RewardProductTimeline;
+          version: RewardProductVersion;
+          stateKey: string;
+        } => Boolean(candidate),
+      );
+    if (active.length === 0) {
+      warnings.push(
+        warning('MISSING_VERSION', `No product version was effective for spend item ${item.id}`, {
+          spendItemId: item.id,
+        }),
+      );
+      status = 'provisional';
+      continue;
+    }
+    let remaining = item.amountMinor;
+    let piece = 0;
+    while (remaining > 0) {
+      const probe = { ...item, id: `${item.id}::${piece}`, amountMinor: remaining };
+      const candidates = active.map((candidate) => {
+        const current = states.get(candidate.stateKey) ?? {
+          capUsage: new Map(),
+          appliedByItem: new Map(),
+        };
+        const trial = cloneState(current);
+        const processed = marginalReward(candidate.version, probe, context, trial);
+        const rounded = roundSegments(
+          processed.segments,
+          candidate.version.calculation ?? DEFAULT_CALCULATION,
+        );
+        const allocatedAmount = processed.segments.reduce(
+          (sum, segment) => sum + segment.amountMinor,
+          0,
+        );
+        return { ...candidate, trial, processed, rewardValueMinor: rounded.total, allocatedAmount };
+      });
+      const viable = candidates.filter((candidate) => candidate.allocatedAmount > 0);
+      if (viable.length === 0) {
+        warnings.push(
+          warning('CAP_OVERFLOW_UNMODELED', `No portfolio card could model spend item ${item.id}`, {
+            spendItemId: item.id,
+          }),
+        );
+        status = 'provisional';
+        break;
+      }
+      viable.sort((a, b) => {
+        const left = BigInt(b.rewardValueMinor) * BigInt(a.allocatedAmount);
+        const right = BigInt(a.rewardValueMinor) * BigInt(b.allocatedAmount);
+        return Number(left - right) || a.product.productId.localeCompare(b.product.productId);
+      });
+      const chosen = viable[0]!;
+      states.set(chosen.stateKey, chosen.trial);
+      const allocatedItem = { ...probe, amountMinor: chosen.allocatedAmount };
+      const versionSpend = spendByVersion.get(chosen.stateKey);
+      if (versionSpend) versionSpend.spend.push(allocatedItem);
+      else
+        spendByVersion.set(chosen.stateKey, {
+          product: chosen.product,
+          version: chosen.version,
+          spend: [allocatedItem],
+        });
+      allocations.push({
+        spendItemId: item.id,
+        productId: chosen.product.productId,
+        amountMinor: chosen.allocatedAmount,
+        rewardValueMinor: chosen.rewardValueMinor,
+      });
+      const intentionallyRoutedOverflow = chosen.allocatedAmount < probe.amountMinor;
+      const chosenWarnings = chosen.processed.warnings.filter(
+        (itemWarning) =>
+          !(intentionallyRoutedOverflow && itemWarning.code === 'CAP_OVERFLOW_UNMODELED'),
+      );
+      warnings.push(...chosenWarnings);
+      if (chosen.processed.status === 'provisional' && chosenWarnings.length > 0)
+        status = 'provisional';
+      remaining -= chosen.allocatedAmount;
+      piece++;
+    }
+    eligibleSpendMinor += item.amountMinor - Math.max(0, remaining);
+  }
+
+  const perProduct: RewardEvaluation[] = [];
+  for (const entry of spendByVersion.values()) {
+    const evaluation = evaluateRewardProduct(entry.version, entry.spend, {
+      ...context,
+      includeCosts: false,
+    });
+    perProduct.push(evaluation);
+    warnings.push(...evaluation.warnings);
+    if (evaluation.status === 'provisional') status = 'provisional';
+  }
+
+  let costsMinor = 0;
+  const usedVersionKeys = new Set(spendByVersion.keys());
+  for (const entry of spendByVersion.values()) {
+    if (!usedVersionKeys.has(`${entry.product.productId}:${entry.version.id}`)) continue;
+    const versionPeriod = intersectPeriods(context.period, {
+      from: entry.version.effectiveFrom,
+      to: entry.version.effectiveTo ?? context.period.to,
+    });
+    if (!versionPeriod) continue;
+    const partialVersionPeriod =
+      versionPeriod.from !== context.period.from || versionPeriod.to !== context.period.to;
+    costsMinor += costsFor(entry.version, {
+      ...context,
+      period: versionPeriod,
+      costTreatment: partialVersionPeriod ? 'prorated' : context.costTreatment,
+    }).total;
+  }
+  const grossRewardMinor = allocations.reduce(
+    (sum, allocation) => sum + allocation.rewardValueMinor,
+    0,
+  );
   return {
     status,
     eligibleSpendMinor,

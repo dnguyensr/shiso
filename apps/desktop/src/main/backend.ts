@@ -30,7 +30,7 @@ import {
   investmentIncome,
   QUANTITY_SCALE,
   BUILTIN_REWARD_CATALOG,
-  optimizeCatchAllPortfolio,
+  optimizeCatchAllPortfolioTimeline,
   fnv1a64,
   type Rule,
   type RuleMatcher,
@@ -42,6 +42,7 @@ import {
   type NormalizedAction,
   type RewardCatalogProduct,
   type RewardProductVersion,
+  type RewardProductTimeline,
   type RewardSpendItem,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
@@ -850,19 +851,16 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     };
   };
 
-  const versionForTerms = (
+  const versionsKnownAsOf = (
     product: RewardCatalogProduct,
     termsAsOf: string,
-  ): RewardProductVersion => {
-    const version = [...product.versions]
-      .filter(
-        (candidate) =>
-          candidate.effectiveFrom <= termsAsOf &&
-          (!candidate.effectiveTo || candidate.effectiveTo >= termsAsOf),
-      )
-      .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0];
-    if (!version) throw new Error(`No catalog version for ${product.id} as of ${termsAsOf}`);
-    return version;
+  ): RewardProductVersion[] => {
+    const known = product.versions.filter(
+      (version) => version.recordedAt.slice(0, 10) <= termsAsOf,
+    );
+    if (known.length === 0)
+      throw new Error(`No catalog version for ${product.id} as of ${termsAsOf}`);
+    return known.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
   };
 
   const projectRewardDate = (date: string, observationFrom: string, projectionFrom: string) => {
@@ -925,23 +923,26 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           pinnedVersions.set(link.productId, link.pinnedVersionId);
       }
     }
-    const products = productIds.map((productId) => {
+    const productRecords = productIds.map((productId) => {
       const product = loadRewardProduct(productId);
       if (!product) throw new Error(`Unknown reward product: ${productId}`);
-      const pinnedVersionId = pinnedVersions.get(productId);
+      return product;
+    });
+    const productTimelines: RewardProductTimeline[] = productRecords.map((product) => {
+      const pinnedVersionId = pinnedVersions.get(product.id);
       if (pinnedVersionId) {
         const pinned = product.versions.find((version) => version.id === pinnedVersionId);
         if (!pinned) throw new Error(`Pinned version ${pinnedVersionId} is not in the catalog`);
-        return pinned;
+        return { productId: product.id, versions: [pinned], pinnedVersionId: pinned.id };
       }
-      return versionForTerms(product, input.termsAsOf);
+      return { productId: product.id, versions: versionsKnownAsOf(product, input.termsAsOf) };
     });
     const currentPinnedVersions = new Map<string, string>();
     for (const link of currentLinks) {
       if (link.pinnedVersionId && !currentPinnedVersions.has(link.productId))
         currentPinnedVersions.set(link.productId, link.pinnedVersionId);
     }
-    const currentProducts =
+    const currentProductTimelines: RewardProductTimeline[] =
       input.goal === 'one_other_card'
         ? [...new Set(currentLinks.map((link) => link.productId))].map((productId) => {
             const product = loadRewardProduct(productId);
@@ -951,13 +952,16 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
               const pinned = product.versions.find((version) => version.id === pinnedVersionId);
               if (!pinned)
                 throw new Error(`Pinned version ${pinnedVersionId} is not in the catalog`);
-              return pinned;
+              return { productId: product.id, versions: [pinned], pinnedVersionId: pinned.id };
             }
-            return versionForTerms(product, input.termsAsOf);
+            return { productId: product.id, versions: versionsKnownAsOf(product, input.termsAsOf) };
           })
         : [];
     const facts: Record<string, boolean | string | number> = {};
-    for (const productId of productIds) {
+    for (const productId of [
+      ...productTimelines.map((timeline) => timeline.productId),
+      ...currentProductTimelines.map((timeline) => timeline.productId),
+    ]) {
       for (const [key, value] of Object.entries(input.factsByProduct?.[productId] ?? {})) {
         if (value !== undefined) facts[key] = value;
       }
@@ -979,14 +983,15 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       includeCosts: input.includeCosts ?? true,
       costTreatment: input.costTreatment ?? 'full',
     } as const;
-    const portfolio = optimizeCatchAllPortfolio(products, spend, evaluationContext);
+    const portfolio = optimizeCatchAllPortfolioTimeline(productTimelines, spend, evaluationContext);
     const baselinePortfolio =
       input.goal === 'one_other_card'
-        ? optimizeCatchAllPortfolio(currentProducts, spend, evaluationContext)
+        ? optimizeCatchAllPortfolioTimeline(currentProductTimelines, spend, evaluationContext)
         : undefined;
     const result: RewardOptimizerRunResult = {
       preview,
-      products: products.map((version) => rewardProductDTO(loadRewardProduct(version.productId)!)),
+      products: productRecords.map((product) => rewardProductDTO(product)),
+      evaluatedVersionIds: portfolio.perProduct.map((evaluation) => evaluation.productVersionId),
       portfolio,
       baselinePortfolio,
       incrementalNetRewardMinor: baselinePortfolio
@@ -1002,8 +1007,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         projectionFrom: input.projectionFrom,
         projectionTo: input.projectionTo,
         termsAsOf: input.termsAsOf,
-        engineVersion: 'rewards-baseline-v1',
-        catalogHash: fnv1a64(JSON.stringify(products)),
+        engineVersion: 'rewards-baseline-v2-timeline',
+        catalogHash: fnv1a64(JSON.stringify({ productTimelines, currentProductTimelines })),
         request: input,
         result,
         label: input.label?.trim() ?? '',

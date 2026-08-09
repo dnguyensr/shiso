@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateRewardProduct, optimizeCatchAllPortfolio } from './evaluate.js';
-import type { RewardProductVersion, RewardSpendItem } from './types.js';
+import {
+  evaluateRewardProduct,
+  optimizeCatchAllPortfolio,
+  optimizeCatchAllPortfolioTimeline,
+} from './evaluate.js';
+import type { RewardProductTimeline, RewardProductVersion, RewardSpendItem } from './types.js';
 
 const period = { from: '2026-01-01', to: '2026-12-31' } as const;
 
@@ -307,5 +311,55 @@ describe('optimizeCatchAllPortfolio', () => {
     expect(result.allocations[0]?.productId).toBe('fee-card');
     expect(result.costsMinor).toBe(10_000);
     expect(result.netRewardMinor).toBe(-7_000);
+  });
+});
+
+describe('optimizeCatchAllPortfolioTimeline', () => {
+  it('routes spend to the version effective on each transaction date', () => {
+    const older = product('versioned-card', 1, { effectiveTo: '2026-06-30' });
+    const newer = product('versioned-card', 3, {
+      id: 'versioned-card-v2',
+      effectiveFrom: '2026-07-01',
+      supersedesVersionId: older.id,
+    });
+    const timeline: RewardProductTimeline = {
+      productId: 'versioned-card',
+      versions: [older, newer],
+    };
+    const result = optimizeCatchAllPortfolioTimeline(
+      [timeline],
+      [spend('before-change', 10_000, '2026-06-30'), spend('after-change', 10_000, '2026-07-01')],
+      { period },
+    );
+    expect(result.status).toBe('eligible');
+    expect(result.grossRewardMinor).toBe(400);
+    expect(result.allocations).toEqual([
+      expect.objectContaining({
+        productId: 'versioned-card',
+        amountMinor: 10_000,
+        rewardValueMinor: 100,
+      }),
+      expect.objectContaining({
+        productId: 'versioned-card',
+        amountMinor: 10_000,
+        rewardValueMinor: 300,
+      }),
+    ]);
+    expect(result.perProduct.map((evaluation) => evaluation.productVersionId)).toEqual([
+      older.id,
+      newer.id,
+    ]);
+  });
+
+  it('marks a spend line provisional when no version covers its date', () => {
+    const future = product('future-card', 2, { effectiveFrom: '2027-01-01' });
+    const result = optimizeCatchAllPortfolioTimeline(
+      [{ productId: 'future-card', versions: [future] }],
+      [spend('too-early', 10_000, '2026-12-31')],
+      { period: { from: '2026-12-01', to: '2026-12-31' } },
+    );
+    expect(result.status).toBe('provisional');
+    expect(result.grossRewardMinor).toBe(0);
+    expect(result.warnings[0]?.code).toBe('MISSING_VERSION');
   });
 });

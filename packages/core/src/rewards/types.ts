@@ -118,6 +118,14 @@ export interface RewardProductVersion {
   dataQuality?: 'verified' | 'partial' | 'user_supplied';
 }
 
+/** Economic terms for one product across effective-dated versions. */
+export interface RewardProductTimeline {
+  productId: string;
+  versions: readonly RewardProductVersion[];
+  /** When set, replay this version for every date in the evaluation period. */
+  pinnedVersionId?: string;
+}
+
 export type RewardSpendEligibility = 'eligible' | 'excluded' | 'ambiguous';
 
 /** A normalized spend line supplied by the backend or a test fixture. */
@@ -165,6 +173,7 @@ export type RewardWarningCode =
   | 'UNKNOWN_RULE'
   | 'RULE_CYCLE'
   | 'UNSUPPORTED_PRODUCT'
+  | 'MISSING_VERSION'
   | 'UNMODELED_REFUND';
 
 export interface RewardWarning {

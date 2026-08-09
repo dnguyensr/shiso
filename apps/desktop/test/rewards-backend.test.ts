@@ -39,19 +39,19 @@ describe('credit-card rewards backend', () => {
     await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });
     await backend.createTransaction({
       accountId: account.id,
-      postedDate: '2026-01-05',
+      postedDate: '2026-08-10',
       amount: -10_000,
       description: 'Grocery store',
     });
     await backend.createTransaction({
       accountId: account.id,
-      postedDate: '2026-01-06',
+      postedDate: '2026-08-11',
       amount: -2_000,
       description: 'Card payment',
     });
     const preview = await backend.previewRewardSpend({
-      from: '2026-01-01',
-      to: '2026-01-31',
+      from: '2026-08-01',
+      to: '2026-08-31',
       accountIds: [account.id],
     });
     expect(preview.totalEligibleMinor).toBe(10_000);
@@ -62,15 +62,15 @@ describe('credit-card rewards backend', () => {
 
     const run = await backend.runRewardOptimizer({
       goal: 'current_cards',
-      observationFrom: '2026-01-01',
-      observationTo: '2026-01-31',
-      projectionFrom: '2026-01-01',
-      projectionTo: '2026-01-31',
+      observationFrom: '2026-08-01',
+      observationTo: '2026-08-31',
+      projectionFrom: '2026-08-01',
+      projectionTo: '2026-08-31',
       termsAsOf: '2026-08-09',
       accountIds: [account.id],
       label: 'January baseline',
     });
-    expect(run.engineVersion).toBe('rewards-baseline-v1');
+    expect(run.engineVersion).toBe('rewards-baseline-v2-timeline');
     expect(run.result.portfolio.netRewardMinor).toBe(200);
     expect((await backend.listRewardOptimizerRuns()).map((item) => item.id)).toContain(run.id);
     expect((await backend.getRewardOptimizerRun(run.id))?.result.portfolio.grossRewardMinor).toBe(
@@ -132,7 +132,12 @@ describe('credit-card rewards backend', () => {
     const pinned = updated.versions.find((version) => version.effectiveFrom === '2027-01-01');
     await backend.setAccountProductLink(account.id, {
       productId: custom.id,
-      pinnedVersionId: pinned?.id,
+    });
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-12-31',
+      amount: -4_000,
+      description: 'Legacy purchase before terms change',
     });
     await backend.createTransaction({
       accountId: account.id,
@@ -140,7 +145,26 @@ describe('credit-card rewards backend', () => {
       amount: -10_000,
       description: 'Legacy purchase',
     });
-    const run = await backend.runRewardOptimizer({
+    const timelineRun = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-12-01',
+      observationTo: '2027-01-31',
+      projectionFrom: '2026-12-01',
+      projectionTo: '2027-01-31',
+      termsAsOf: '2027-01-31',
+      accountIds: [account.id],
+      includeCosts: false,
+    });
+    expect(timelineRun.result.portfolio.netRewardMinor).toBe(400);
+    expect(timelineRun.result.evaluatedVersionIds).toEqual(
+      expect.arrayContaining(updated.versions.map((version) => version.id)),
+    );
+
+    await backend.setAccountProductLink(account.id, {
+      productId: custom.id,
+      pinnedVersionId: pinned?.id,
+    });
+    const pinnedRun = await backend.runRewardOptimizer({
       goal: 'current_cards',
       observationFrom: '2027-01-01',
       observationTo: '2027-01-31',
@@ -150,6 +174,6 @@ describe('credit-card rewards backend', () => {
       accountIds: [account.id],
       includeCosts: false,
     });
-    expect(run.result.portfolio.netRewardMinor).toBe(300);
+    expect(pinnedRun.result.portfolio.netRewardMinor).toBe(300);
   });
 });

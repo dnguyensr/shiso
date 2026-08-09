@@ -146,6 +146,8 @@ export interface RewardOptimizerRunInput {
 export interface RewardOptimizerRunResult {
   preview: RewardSpendPreviewDTO;
   products: RewardProductDTO[];
+  /** Product-version IDs that were active for at least one evaluated spend line. */
+  evaluatedVersionIds?: string[];
   portfolio: PortfolioEvaluation;
   /** For one-other-card runs, the optimized current-card baseline used for comparison. */
   baselinePortfolio?: PortfolioEvaluation;

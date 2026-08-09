@@ -1,4 +1,8 @@
-export { evaluateRewardProduct, optimizeCatchAllPortfolio } from './evaluate.js';
+export {
+  evaluateRewardProduct,
+  optimizeCatchAllPortfolio,
+  optimizeCatchAllPortfolioTimeline,
+} from './evaluate.js';
 export { BUILTIN_REWARD_CATALOG, type RewardCatalogProduct } from './catalog.js';
 export {
   parseRewardProductVersion,
@@ -22,6 +26,7 @@ export {
   type RewardEvaluationStatus,
   type RewardFactValue,
   type RewardProductKind,
+  type RewardProductTimeline,
   type RewardProductStatus,
   type RewardProductVersion,
   type RewardRatio,
