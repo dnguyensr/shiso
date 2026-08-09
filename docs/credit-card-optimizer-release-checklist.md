@@ -34,6 +34,20 @@ The E2E suite covers sandbox/navigation guards, account/import flows, backup
 restore, and the accessible baseline card-optimizer mapping path. The backup
 assertion is pinned to bundle version 9.
 
+For a direct manual launch with `electron .`, rebuild the native dependency
+for Electron first, then restore the Node build after closing the app:
+
+```text
+# Before launching Electron
+pnpm --filter @shiso/desktop run rebuild:electron
+
+# After closing Electron
+pnpm --filter @shiso/desktop run rebuild:node
+```
+
+The `test:e2e` script performs this swap automatically. Without the Electron
+rebuild, `better-sqlite3` may report a `NODE_MODULE_VERSION` mismatch at startup.
+
 ## Manual review before release
 
 - Re-review every active catalog source and resolve `catalog:review-due` output.

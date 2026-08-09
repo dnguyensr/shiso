@@ -59,7 +59,7 @@ relying on the built-in mapping.
 
 ## Getting started
 
-Requires Node.js >= 20 and pnpm.
+Requires Node.js >= 24 and pnpm.
 
 ```bash
 pnpm install
@@ -101,6 +101,26 @@ Electron again before launching the app.
 > Use `run rebuild:electron` — a bare `pnpm … rebuild` invokes pnpm's *built-in*
 > rebuild command (Node ABI) instead of the script, which is the opposite of what
 > you want when targeting Electron.
+
+For a production build and manual launch, run the Electron build from the
+repository root, then launch the generated app from `apps/desktop`:
+
+```powershell
+pnpm.cmd --filter @shiso/desktop run rebuild:electron
+pnpm.cmd --filter @shiso/desktop build
+Set-Location apps/desktop
+npx.cmd electron .
+```
+
+After closing the app, restore the Node ABI before running Node-based tests:
+
+```powershell
+Set-Location ../..
+pnpm.cmd --filter @shiso/desktop run rebuild:node
+```
+
+On Windows PowerShell, use `pnpm.cmd` if execution policy blocks the
+`pnpm.ps1` shim.
 
 ## License
 

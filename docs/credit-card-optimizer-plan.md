@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 1 implementation complete; final Electron E2E/reviewer gate pending
+Status: Phase 1 implementation complete; final reviewer gate pending
 
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
@@ -532,8 +532,8 @@ Exit: the user can compare a single other catch-all card against their current o
 Implementation note: the Phase 1 release gate, catalog review reports, v9 E2E
 backup assertion, and baseline optimizer accessibility path are now documented
 in [credit-card-optimizer-release-checklist.md](credit-card-optimizer-release-checklist.md).
-The Electron E2E/build gate still requires the native/display environment
-described there.
+The Electron E2E/build gate has been verified on the native/display environment
+described there; human catalog, accessibility, and screenshot review remain.
 
 Exit: all acceptance criteria below pass and every catalog entry has been reverified for the release.
 
