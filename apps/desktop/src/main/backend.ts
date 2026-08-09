@@ -1039,6 +1039,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const result: RewardOptimizerRunResult = {
       preview,
       products: productRecords.map((product) => rewardProductDTO(product)),
+      factsByProduct: input.factsByProduct,
       evaluatedVersionIds: portfolio.perProduct.map((evaluation) => evaluation.productVersionId),
       portfolio,
       baselinePortfolio,

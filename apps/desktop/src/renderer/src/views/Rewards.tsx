@@ -4,7 +4,7 @@ import { parseAmountToMinor } from '@shiso/core';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Empty, Field, PageHeader, inputClass, queryState } from '../components/ui';
 import type { AccountDTO, RewardProductDTO } from '../../../shared/api';
-import type { RewardSpendEligibility } from '@shiso/core';
+import type { RewardFactValue, RewardSpendEligibility } from '@shiso/core';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
 const isoYearAgo = () =>
@@ -97,6 +97,9 @@ export default function Rewards() {
   const [eligibilityOverrides, setEligibilityOverrides] = useState<
     Record<string, RewardSpendEligibility>
   >({});
+  const [factsByProduct, setFactsByProduct] = useState<
+    Record<string, Record<string, RewardFactValue | undefined>>
+  >({});
   const [accountsInitialized, setAccountsInitialized] = useState(false);
   const [candidatesInitialized, setCandidatesInitialized] = useState(false);
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewRewardSpend>> | null>(
@@ -120,6 +123,28 @@ export default function Rewards() {
   const customProducts = useMemo(
     () => (products.data ?? []).filter((product) => product.origin === 'user_custom'),
     [products.data],
+  );
+  const prerequisiteProducts = useMemo(
+    () =>
+      (products.data ?? [])
+        .filter((product) => goal === 'current_cards' || candidateIds.includes(product.id))
+        .map((product) => {
+          const requirements = new Map<
+            string,
+            { key: string; label: string; expected?: RewardFactValue }
+          >();
+          for (const version of product.versions) {
+            for (const rule of version.rules) {
+              for (const requirement of rule.requirements ?? []) {
+                if (!requirements.has(requirement.key))
+                  requirements.set(requirement.key, requirement);
+              }
+            }
+          }
+          return { product, requirements: [...requirements.values()] };
+        })
+        .filter(({ requirements }) => requirements.length > 0),
+    [candidateIds, goal, products.data],
   );
   const [versionForm, setVersionForm] = useState({
     productId: '',
@@ -173,6 +198,7 @@ export default function Rewards() {
         termsAsOf: isoToday(),
         accountIds: selectedIds,
         candidateProductIds: goal === 'one_other_card' ? candidateIds : undefined,
+        factsByProduct,
         eligibilityOverrides,
         includeCosts: true,
         costTreatment: 'prorated',
@@ -232,6 +258,13 @@ export default function Rewards() {
     setCandidateIds((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
     );
+  const setFact = (productId: string, key: string, value: RewardFactValue | undefined) =>
+    setFactsByProduct((current) => {
+      const productFacts = { ...(current[productId] ?? {}) };
+      if (value === undefined || value === '') delete productFacts[key];
+      else productFacts[key] = value;
+      return { ...current, [productId]: productFacts };
+    });
 
   return (
     <div className="p-6">
@@ -627,6 +660,72 @@ export default function Rewards() {
               </div>
             )}
           </div>
+          {prerequisiteProducts.length > 0 && (
+            <div className="mt-5 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="text-sm font-semibold">Prerequisites</p>
+                <p className="text-xs text-slate-500">
+                  Optional facts used for conditional rewards.
+                </p>
+              </div>
+              <div className="mt-3 space-y-4">
+                {prerequisiteProducts.map(({ product, requirements }) => (
+                  <div key={product.id}>
+                    <p className="text-xs font-medium text-slate-500">
+                      {product.issuer} Â· {product.versions.at(-1)?.displayName ?? product.slug}
+                    </p>
+                    <div className="mt-2 grid gap-3 md:grid-cols-2">
+                      {requirements.map((requirement) => {
+                        const value = factsByProduct[product.id]?.[requirement.key];
+                        const expected = requirement.expected;
+                        return (
+                          <label key={requirement.key} className="text-sm">
+                            {typeof expected === 'boolean' || expected === undefined ? (
+                              <span className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={value === true}
+                                  onChange={(event) =>
+                                    setFact(product.id, requirement.key, event.target.checked)
+                                  }
+                                />
+                                <span>{requirement.label}</span>
+                              </span>
+                            ) : (
+                              <span className="block">
+                                <span className="mb-1 block">{requirement.label}</span>
+                                <input
+                                  className={inputClass}
+                                  type={typeof expected === 'number' ? 'number' : 'text'}
+                                  value={value == null ? '' : String(value)}
+                                  onChange={(event) =>
+                                    setFact(
+                                      product.id,
+                                      requirement.key,
+                                      event.target.value === ''
+                                        ? undefined
+                                        : typeof expected === 'number'
+                                          ? Number(event.target.value)
+                                          : event.target.value,
+                                    )
+                                  }
+                                  placeholder={`Expected: ${String(expected)}`}
+                                />
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-3 text-xs text-slate-500">
+                Leave a fact blank when you do not know it; the optimizer will mark conditional
+                rewards as provisional instead of assuming eligibility.
+              </p>
+            </div>
+          )}
           <div className="mt-5 flex flex-wrap gap-2">
             <Button
               variant="ghost"

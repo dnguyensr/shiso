@@ -13,6 +13,7 @@ import type {
   RowError,
   RewardProductVersion,
   RewardCapPeriod,
+  RewardFactValue,
   RewardSpendEligibility,
   PortfolioEvaluation,
 } from '@shiso/core';
@@ -149,6 +150,8 @@ export interface RewardOptimizerRunInput {
 export interface RewardOptimizerRunResult {
   preview: RewardSpendPreviewDTO;
   products: RewardProductDTO[];
+  /** Product-scoped prerequisite answers captured with the immutable run snapshot. */
+  factsByProduct?: Record<string, Record<string, RewardFactValue | undefined>>;
   /** Product-version IDs that were active for at least one evaluated spend line. */
   evaluatedVersionIds?: string[];
   portfolio: PortfolioEvaluation;

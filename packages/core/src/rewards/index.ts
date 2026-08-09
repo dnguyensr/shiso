@@ -3,7 +3,16 @@ export {
   optimizeCatchAllPortfolio,
   optimizeCatchAllPortfolioTimeline,
 } from './evaluate.js';
-export { BUILTIN_REWARD_CATALOG, type RewardCatalogProduct } from './catalog.js';
+export {
+  assertValidRewardCatalog,
+  BUILTIN_REWARD_CATALOG,
+  validateRewardCatalog,
+  type RewardCatalogIssue,
+  type RewardCatalogIssueCode,
+  type RewardCatalogIssueSeverity,
+  type RewardCatalogProduct,
+  type RewardCatalogValidationOptions,
+} from './catalog.js';
 export {
   parseRewardProductVersion,
   rewardProductVersionSchema,

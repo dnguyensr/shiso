@@ -117,6 +117,13 @@ describe('credit-card rewards backend', () => {
     expect(run.result.baselinePortfolio?.netRewardMinor).toBe(200);
     expect(run.result.portfolio.netRewardMinor).toBeGreaterThan(200);
     expect(run.result.incrementalNetRewardMinor).toBeGreaterThan(0);
+    expect(run.result.factsByProduct?.['robinhood-gold-card']).toEqual({
+      robinhoodGoldActive: true,
+      redemptionMethod: 'brokerage_cashback',
+    });
+    expect((await backend.getRewardOptimizerRun(run.id))?.result.factsByProduct).toEqual(
+      run.result.factsByProduct,
+    );
   });
 
   it('creates a custom legacy product and preserves appended terms versions', async () => {

@@ -1,5 +1,11 @@
 import { sql } from 'drizzle-orm';
-import { BUILTIN_ADAPTERS, BUILTIN_REWARD_CATALOG, DEFAULT_CATEGORIES, fnv1a64 } from '@shiso/core';
+import {
+  assertValidRewardCatalog,
+  BUILTIN_ADAPTERS,
+  BUILTIN_REWARD_CATALOG,
+  DEFAULT_CATEGORIES,
+  fnv1a64,
+} from '@shiso/core';
 import type { DB } from './client.js';
 import {
   adapters,
@@ -67,6 +73,7 @@ function seedAdapters(db: DB): void {
  * mappings and saved runs therefore keep pointing at the same terms forever.
  */
 function seedRewardCatalog(db: DB): void {
+  assertValidRewardCatalog(BUILTIN_REWARD_CATALOG);
   db.insert(rewardCurrencies)
     .values({ id: 'cash-usd', kind: 'cashback', name: 'Cash back' })
     .onConflictDoNothing()

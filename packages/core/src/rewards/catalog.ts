@@ -8,6 +8,325 @@ export interface RewardCatalogProduct {
   versions: readonly RewardProductVersion[];
 }
 
+export type RewardCatalogIssueSeverity = 'error' | 'warning';
+
+export type RewardCatalogIssueCode =
+  | 'DUPLICATE_PRODUCT_ID'
+  | 'DUPLICATE_SLUG'
+  | 'DUPLICATE_VERSION_ID'
+  | 'PRODUCT_ID_MISMATCH'
+  | 'INVALID_EFFECTIVE_DATE'
+  | 'OVERLAPPING_VERSIONS'
+  | 'INVALID_VERSION_LINK'
+  | 'DUPLICATE_RULE_ID'
+  | 'UNKNOWN_BASE_RULE'
+  | 'INVALID_BASE_RULE_KIND'
+  | 'UNKNOWN_FALLBACK_RULE'
+  | 'RULE_CYCLE'
+  | 'INVALID_RATIO'
+  | 'INVALID_CAP'
+  | 'DUPLICATE_COST_ID'
+  | 'MISSING_SOURCE'
+  | 'DUPLICATE_SOURCE_ID'
+  | 'UNSAFE_SOURCE_URL'
+  | 'INVALID_SOURCE_DATE'
+  | 'STALE_SOURCE';
+
+export interface RewardCatalogIssue {
+  code: RewardCatalogIssueCode;
+  severity: RewardCatalogIssueSeverity;
+  message: string;
+  productId?: string;
+  versionId?: string;
+  ruleId?: string;
+}
+
+export interface RewardCatalogValidationOptions {
+  /** Date used for source freshness checks. Defaults to no freshness check. */
+  asOf?: string;
+  /** Maximum age for reviewed sources. Omit to skip the freshness warning. */
+  maxSourceAgeDays?: number;
+  /** Built-in catalog entries should have at least one official source. */
+  requireSources?: boolean;
+}
+
+const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+function validIsoDate(value: string): boolean {
+  if (!isoDatePattern.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+function issue(
+  code: RewardCatalogIssueCode,
+  message: string,
+  context: Pick<RewardCatalogIssue, 'productId' | 'versionId' | 'ruleId'> = {},
+  severity: RewardCatalogIssueSeverity = 'error',
+): RewardCatalogIssue {
+  return { code, severity, message, ...context };
+}
+
+/**
+ * Validate semantic catalog invariants before seeding or shipping a snapshot.
+ * The evaluator still validates individual rules at runtime; this check is
+ * intentionally catalog-wide so one malformed release cannot hide in a later
+ * product/version branch.
+ */
+export function validateRewardCatalog(
+  catalog: readonly RewardCatalogProduct[],
+  options: RewardCatalogValidationOptions = {},
+): readonly RewardCatalogIssue[] {
+  const issues: RewardCatalogIssue[] = [];
+  const productIds = new Set<string>();
+  const slugs = new Set<string>();
+  const versionIds = new Set<string>();
+  const sourceIds = new Set<string>();
+  const asOf = options.asOf;
+  const maxSourceAgeDays = options.maxSourceAgeDays;
+  const requireSources = options.requireSources ?? true;
+
+  if (asOf !== undefined && !validIsoDate(asOf))
+    issues.push(issue('INVALID_SOURCE_DATE', `Catalog validation date is not ISO: ${asOf}`));
+  if (
+    maxSourceAgeDays !== undefined &&
+    (!Number.isInteger(maxSourceAgeDays) || maxSourceAgeDays < 0)
+  )
+    issues.push(issue('STALE_SOURCE', 'maxSourceAgeDays must be a non-negative integer'));
+
+  for (const product of catalog) {
+    const productContext = { productId: product.id };
+    if (productIds.has(product.id))
+      issues.push(
+        issue('DUPLICATE_PRODUCT_ID', `Duplicate product id: ${product.id}`, productContext),
+      );
+    productIds.add(product.id);
+    if (slugs.has(product.slug))
+      issues.push(
+        issue('DUPLICATE_SLUG', `Duplicate product slug: ${product.slug}`, productContext),
+      );
+    slugs.add(product.slug);
+
+    const orderedVersions = [...product.versions].sort((a, b) =>
+      a.effectiveFrom.localeCompare(b.effectiveFrom),
+    );
+    for (let index = 0; index < orderedVersions.length; index++) {
+      const version = orderedVersions[index]!;
+      const versionContext = { productId: product.id, versionId: version.id };
+      if (versionIds.has(version.id))
+        issues.push(
+          issue('DUPLICATE_VERSION_ID', `Duplicate version id: ${version.id}`, versionContext),
+        );
+      versionIds.add(version.id);
+      if (version.productId !== product.id)
+        issues.push(
+          issue(
+            'PRODUCT_ID_MISMATCH',
+            `Version ${version.id} belongs to ${version.productId}, not ${product.id}`,
+            versionContext,
+          ),
+        );
+      if (!validIsoDate(version.effectiveFrom))
+        issues.push(
+          issue(
+            'INVALID_EFFECTIVE_DATE',
+            `Invalid effective-from date: ${version.effectiveFrom}`,
+            versionContext,
+          ),
+        );
+      if (version.effectiveTo !== undefined && !validIsoDate(version.effectiveTo))
+        issues.push(
+          issue(
+            'INVALID_EFFECTIVE_DATE',
+            `Invalid effective-to date: ${version.effectiveTo}`,
+            versionContext,
+          ),
+        );
+      if (
+        version.effectiveTo !== undefined &&
+        validIsoDate(version.effectiveFrom) &&
+        validIsoDate(version.effectiveTo) &&
+        version.effectiveTo < version.effectiveFrom
+      )
+        issues.push(
+          issue(
+            'INVALID_EFFECTIVE_DATE',
+            `Version ends before it starts: ${version.effectiveFrom}–${version.effectiveTo}`,
+            versionContext,
+          ),
+        );
+      const previous = orderedVersions[index - 1];
+      if (
+        previous &&
+        (previous.effectiveTo === undefined || version.effectiveFrom <= previous.effectiveTo)
+      )
+        issues.push(
+          issue(
+            'OVERLAPPING_VERSIONS',
+            `Versions ${previous.id} and ${version.id} overlap`,
+            versionContext,
+          ),
+        );
+      if (
+        version.supersedesVersionId &&
+        !product.versions.some((item) => item.id === version.supersedesVersionId)
+      )
+        issues.push(
+          issue(
+            'INVALID_VERSION_LINK',
+            `Superseded version is not in product: ${version.supersedesVersionId}`,
+            versionContext,
+          ),
+        );
+
+      const ruleIds = new Set<string>();
+      for (const rule of version.rules) {
+        const ruleContext = { ...versionContext, ruleId: rule.id };
+        if (ruleIds.has(rule.id))
+          issues.push(issue('DUPLICATE_RULE_ID', `Duplicate rule id: ${rule.id}`, ruleContext));
+        ruleIds.add(rule.id);
+        if (
+          !Number.isInteger(rule.earnRate.numerator) ||
+          rule.earnRate.numerator < 0 ||
+          !Number.isInteger(rule.earnRate.denominator) ||
+          rule.earnRate.denominator <= 0 ||
+          !Number.isInteger(rule.redemptionValue.numerator) ||
+          rule.redemptionValue.numerator < 0 ||
+          !Number.isInteger(rule.redemptionValue.denominator) ||
+          rule.redemptionValue.denominator <= 0
+        )
+          issues.push(
+            issue(
+              'INVALID_RATIO',
+              `Rule ${rule.id} has an invalid earn or redemption ratio`,
+              ruleContext,
+            ),
+          );
+        if (rule.cap) {
+          if (!Number.isInteger(rule.cap.amountMinor) || rule.cap.amountMinor <= 0)
+            issues.push(
+              issue('INVALID_CAP', `Rule ${rule.id} has an invalid cap amount`, ruleContext),
+            );
+          if (rule.cap.period === 'cardmember_year' && !rule.cap.anchorDate)
+            issues.push(
+              issue(
+                'INVALID_CAP',
+                `Cardmember-year cap ${rule.cap.id} is missing an anchor date`,
+                ruleContext,
+              ),
+            );
+          if (rule.cap.anchorDate && !validIsoDate(rule.cap.anchorDate))
+            issues.push(
+              issue('INVALID_CAP', `Cap ${rule.cap.id} has an invalid anchor date`, ruleContext),
+            );
+        }
+      }
+      const baseRule = version.rules.find((rule) => rule.id === version.baseRuleId);
+      if (!baseRule)
+        issues.push(
+          issue(
+            'UNKNOWN_BASE_RULE',
+            `Base reward rule is missing: ${version.baseRuleId}`,
+            versionContext,
+          ),
+        );
+      else if (baseRule.kind !== 'base')
+        issues.push(
+          issue(
+            'INVALID_BASE_RULE_KIND',
+            `Base rule ${baseRule.id} is ${baseRule.kind}`,
+            versionContext,
+          ),
+        );
+      for (const rule of version.rules) {
+        if (rule.fallbackRuleId && !ruleIds.has(rule.fallbackRuleId))
+          issues.push(
+            issue('UNKNOWN_FALLBACK_RULE', `Fallback rule is missing: ${rule.fallbackRuleId}`, {
+              ...versionContext,
+              ruleId: rule.id,
+            }),
+          );
+        const visited = new Set<string>();
+        let next: string | undefined = rule.id;
+        while (next) {
+          if (visited.has(next)) {
+            issues.push(
+              issue('RULE_CYCLE', `Fallback cycle includes ${next}`, {
+                ...versionContext,
+                ruleId: rule.id,
+              }),
+            );
+            break;
+          }
+          visited.add(next);
+          next = version.rules.find((candidate) => candidate.id === next)?.fallbackRuleId;
+        }
+      }
+      const costIds = new Set<string>();
+      for (const cost of version.costs ?? []) {
+        if (costIds.has(cost.id))
+          issues.push(issue('DUPLICATE_COST_ID', `Duplicate cost id: ${cost.id}`, versionContext));
+        costIds.add(cost.id);
+      }
+      const sources = version.sources ?? [];
+      if (requireSources && sources.length === 0)
+        issues.push(issue('MISSING_SOURCE', `Version ${version.id} has no source`, versionContext));
+      for (const source of sources) {
+        if (sourceIds.has(source.id))
+          issues.push(
+            issue('DUPLICATE_SOURCE_ID', `Duplicate source id: ${source.id}`, versionContext),
+          );
+        sourceIds.add(source.id);
+        if (!source.url.startsWith('https://'))
+          issues.push(
+            issue('UNSAFE_SOURCE_URL', `Source URL must use HTTPS: ${source.url}`, versionContext),
+          );
+        if (
+          !validIsoDate(source.retrievedAt.slice(0, 10)) ||
+          !validIsoDate(source.reviewedAt.slice(0, 10))
+        )
+          issues.push(
+            issue('INVALID_SOURCE_DATE', `Source ${source.id} has an invalid date`, versionContext),
+          );
+        if (
+          asOf &&
+          maxSourceAgeDays !== undefined &&
+          validIsoDate(source.reviewedAt.slice(0, 10))
+        ) {
+          const age = daysBetween(source.reviewedAt.slice(0, 10), asOf);
+          if (age > maxSourceAgeDays)
+            issues.push(
+              issue(
+                'STALE_SOURCE',
+                `Source ${source.id} was reviewed ${age} days before ${asOf}`,
+                versionContext,
+                'warning',
+              ),
+            );
+        }
+      }
+    }
+  }
+  return issues;
+}
+
+export function assertValidRewardCatalog(
+  catalog: readonly RewardCatalogProduct[],
+  options?: RewardCatalogValidationOptions,
+): void {
+  const issues = validateRewardCatalog(catalog, options).filter(
+    (item) => item.severity === 'error',
+  );
+  if (issues.length > 0)
+    throw new Error(
+      `Reward catalog validation failed:\n${issues.map((item) => item.message).join('\n')}`,
+    );
+}
+
 const reviewDate = '2026-08-09T00:00:00Z';
 const catalogDate = '2026-08-09';
 
