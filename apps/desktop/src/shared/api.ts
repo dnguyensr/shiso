@@ -12,6 +12,7 @@ import type {
   ParsedHolding,
   RowError,
   RewardProductVersion,
+  RewardCapPeriod,
   RewardSpendEligibility,
   PortfolioEvaluation,
 } from '@shiso/core';
@@ -66,6 +67,24 @@ export interface RewardProductDTO {
   origin: 'builtin' | 'user_custom';
   archived: boolean;
   versions: RewardProductVersion[];
+}
+
+/** Baseline catch-all fields used by the custom/legacy product editor. */
+export interface CustomRewardProductVersionInput {
+  displayName: string;
+  effectiveFrom: string;
+  effectiveTo?: string | null;
+  status?: 'active' | 'discontinued' | 'invite_only' | 'unknown';
+  baselineRateBps: number;
+  annualFeeMinor?: number;
+  capAmountMinor?: number;
+  capPeriod?: Exclude<RewardCapPeriod, 'none'>;
+  capAnchorDate?: string | null;
+}
+
+export interface CreateCustomRewardProductInput extends CustomRewardProductVersionInput {
+  issuer: string;
+  productKind?: 'credit_card' | 'debit_card';
 }
 
 export interface AccountProductLinkDTO {
@@ -653,6 +672,13 @@ export interface ShisoApi {
   // Credit-card rewards optimizer
   /** List the versioned reward catalog, optionally filtered by issuer/name/slug. */
   listRewardProducts(search?: string): Promise<RewardProductDTO[]>;
+  /** Create a user-owned baseline product for a discontinued or legacy card. */
+  createCustomRewardProduct(input: CreateCustomRewardProductInput): Promise<RewardProductDTO>;
+  /** Append immutable terms to a user-owned product. */
+  createCustomRewardProductVersion(
+    productId: string,
+    input: CustomRewardProductVersionInput,
+  ): Promise<RewardProductDTO>;
   /** Read the product mapped to a ledger account, if any. */
   getAccountProductLink(accountId: number): Promise<AccountProductLinkDTO | null>;
   /** Map a credit-card account to a catalog product/version. */
@@ -821,6 +847,8 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'updateAccount',
   'deleteAccount',
   'listRewardProducts',
+  'createCustomRewardProduct',
+  'createCustomRewardProductVersion',
   'getAccountProductLink',
   'setAccountProductLink',
   'deleteAccountProductLink',

@@ -108,4 +108,48 @@ describe('credit-card rewards backend', () => {
     expect(run.result.portfolio.netRewardMinor).toBeGreaterThan(200);
     expect(run.result.incrementalNetRewardMinor).toBeGreaterThan(0);
   });
+
+  it('creates a custom legacy product and preserves appended terms versions', async () => {
+    const custom = await backend.createCustomRewardProduct({
+      issuer: 'Legacy Bank',
+      displayName: 'Legacy Cash Card',
+      effectiveFrom: '2026-01-01',
+      baselineRateBps: 250,
+      annualFeeMinor: 1_000,
+      capAmountMinor: 5_000,
+      capPeriod: 'calendar_month',
+    });
+    expect(custom.origin).toBe('user_custom');
+    expect(custom.versions).toHaveLength(1);
+    expect(custom.versions[0]?.rules[0]?.cap?.period).toBe('calendar_month');
+    const updated = await backend.createCustomRewardProductVersion(custom.id, {
+      displayName: 'Legacy Cash Card (2027 terms)',
+      effectiveFrom: '2027-01-01',
+      baselineRateBps: 300,
+    });
+    expect(updated.versions).toHaveLength(2);
+    const account = await backend.createAccount({ name: 'Legacy card', type: 'credit_card' });
+    const pinned = updated.versions.find((version) => version.effectiveFrom === '2027-01-01');
+    await backend.setAccountProductLink(account.id, {
+      productId: custom.id,
+      pinnedVersionId: pinned?.id,
+    });
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2027-01-05',
+      amount: -10_000,
+      description: 'Legacy purchase',
+    });
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2027-01-01',
+      observationTo: '2027-01-31',
+      projectionFrom: '2027-01-01',
+      projectionTo: '2027-01-31',
+      termsAsOf: '2027-01-31',
+      accountIds: [account.id],
+      includeCosts: false,
+    });
+    expect(run.result.portfolio.netRewardMinor).toBe(300);
+  });
 });

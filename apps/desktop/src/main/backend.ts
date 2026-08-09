@@ -130,6 +130,8 @@ import type {
   UpdateRuleInput,
   UpdateTxnInput,
   AccountProductLinkDTO,
+  CreateCustomRewardProductInput,
+  CustomRewardProductVersionInput,
   RewardOptimizerRunDTO,
   RewardOptimizerRunInput,
   RewardOptimizerRunResult,
@@ -345,9 +347,105 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     BUILTIN_REWARD_CATALOG.map((product) => [product.id, product]),
   );
 
+  /** Hydrate user-created products from the normalized catalog tables. Built-ins
+   * stay in the source catalog so an app release can add immutable versions
+   * without rewriting user data. */
+  const hydratePersistedRewardProduct = (productId: string): RewardCatalogProduct | null => {
+    const row = db.select().from(paymentProducts).where(eq(paymentProducts.id, productId)).get();
+    if (!row) return null;
+    const versions = db
+      .select()
+      .from(paymentProductVersions)
+      .where(eq(paymentProductVersions.productId, productId))
+      .all()
+      .map((version) => {
+        const caps = db
+          .select()
+          .from(rewardCaps)
+          .where(eq(rewardCaps.productVersionId, version.id))
+          .all();
+        const capById = new Map(caps.map((cap) => [cap.id, cap]));
+        const rules = db
+          .select()
+          .from(rewardRules)
+          .where(eq(rewardRules.productVersionId, version.id))
+          .all()
+          .map((rule) => ({
+            id: rule.id,
+            kind: rule.kind,
+            scope: rule.scope as RewardProductVersion['rules'][number]['scope'],
+            earnRate: {
+              numerator: rule.earnRateNumerator,
+              denominator: rule.earnRateDenominator,
+            },
+            rewardCurrencyId: rule.rewardCurrencyId,
+            redemptionValue: {
+              numerator: rule.redemptionNumerator,
+              denominator: rule.redemptionDenominator,
+            },
+            cap: rule.capId
+              ? (() => {
+                  const cap = capById.get(rule.capId);
+                  return cap
+                    ? {
+                        id: cap.id,
+                        metric: cap.metric,
+                        amountMinor: cap.amountMinor,
+                        period: cap.period,
+                        anchorDate: cap.anchorDate ?? undefined,
+                        sharedPoolId: cap.sharedPoolId ?? undefined,
+                        splitTransactions: cap.splitTransactions,
+                      }
+                    : undefined;
+                })()
+              : undefined,
+            requirements: (rule.requirements ??
+              undefined) as RewardProductVersion['rules'][number]['requirements'],
+            fallbackRuleId: rule.fallbackRuleId ?? undefined,
+          }));
+        const costs = db
+          .select()
+          .from(productCosts)
+          .where(eq(productCosts.productVersionId, version.id))
+          .all();
+        return {
+          id: version.id,
+          productId: version.productId,
+          variantId: version.variantId ?? undefined,
+          displayName: version.displayName,
+          productKind: version.productKind,
+          status: version.status,
+          currency: version.currency,
+          effectiveFrom: version.effectiveFrom,
+          effectiveTo: version.effectiveTo ?? undefined,
+          recordedAt: version.recordedAt,
+          supersedesVersionId: version.supersedesVersionId ?? undefined,
+          baseRuleId: version.baseRuleId,
+          calculation: version.calculation as RewardProductVersion['calculation'],
+          dataQuality: version.dataQuality,
+          rules,
+          costs: costs.length > 0 ? costs : undefined,
+        } as RewardProductVersion;
+      });
+    return {
+      id: row.id,
+      issuer: row.issuer,
+      slug: row.slug,
+      productKind: row.productKind,
+      versions,
+    };
+  };
+
+  const loadRewardProduct = (productId: string): RewardCatalogProduct | null =>
+    rewardCatalog.get(productId) ?? hydratePersistedRewardProduct(productId);
+
   const rewardProductDTO = (product: RewardCatalogProduct): RewardProductDTO => {
     const row = db
-      .select({ archived: paymentProducts.archived })
+      .select({
+        archived: paymentProducts.archived,
+        origin: paymentProducts.origin,
+        productKind: paymentProducts.productKind,
+      })
       .from(paymentProducts)
       .where(eq(paymentProducts.id, product.id))
       .get();
@@ -355,8 +453,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       id: product.id,
       issuer: product.issuer,
       slug: product.slug,
-      productKind: product.productKind,
-      origin: 'builtin',
+      productKind: row?.productKind ?? product.productKind,
+      origin: row?.origin ?? 'builtin',
       archived: row?.archived ?? false,
       versions: product.versions.map((version) => ({
         ...version,
@@ -372,7 +470,18 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const listRewardProducts = async (search = ''): Promise<RewardProductDTO[]> => {
     const query = search.trim().toLowerCase();
-    return [...rewardCatalog.values()]
+    const customProducts = db
+      .select({ id: paymentProducts.id })
+      .from(paymentProducts)
+      .where(eq(paymentProducts.origin, 'user_custom'))
+      .all()
+      .map((row) => hydratePersistedRewardProduct(row.id))
+      .filter((product): product is RewardCatalogProduct => Boolean(product));
+    return [...rewardCatalog.values(), ...customProducts]
+      .filter(
+        (product, index, all) =>
+          all.findIndex((candidate) => candidate.id === product.id) === index,
+      )
       .filter(
         (product) =>
           !query ||
@@ -394,7 +503,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     label: row.label,
     product: rewardCatalog.has(row.productId)
       ? rewardProductDTO(rewardCatalog.get(row.productId)!)
-      : null,
+      : loadRewardProduct(row.productId)
+        ? rewardProductDTO(loadRewardProduct(row.productId)!)
+        : null,
   });
 
   const getAccountProductLink = async (
@@ -416,7 +527,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (!account) throw new Error(`Unknown account: ${accountId}`);
     if (account.type !== 'credit_card')
       throw new Error('Reward products can only be mapped to credit-card accounts');
-    const product = rewardCatalog.get(input.productId);
+    const product = loadRewardProduct(input.productId);
     if (!product) throw new Error(`Unknown reward product: ${input.productId}`);
     const pinnedVersionId = input.pinnedVersionId ?? null;
     if (pinnedVersionId && !product.versions.some((version) => version.id === pinnedVersionId))
@@ -460,6 +571,175 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to))
       throw new Error(`${label} dates must use YYYY-MM-DD`);
     if (from > to) throw new Error(`${label} start date must not be after its end date`);
+  };
+
+  const validateCustomRewardVersion = (input: CustomRewardProductVersionInput) => {
+    if (!input.displayName.trim()) throw new Error('Custom product name is required');
+    assertDateRange(input.effectiveFrom, input.effectiveTo ?? input.effectiveFrom, 'Effective');
+    if (
+      !Number.isInteger(input.baselineRateBps) ||
+      input.baselineRateBps < 0 ||
+      input.baselineRateBps > 10_000
+    )
+      throw new Error('Baseline rate must be an integer from 0 to 10,000 basis points');
+    if (
+      input.annualFeeMinor != null &&
+      (!Number.isInteger(input.annualFeeMinor) || input.annualFeeMinor < 0)
+    )
+      throw new Error('Annual fee must be a non-negative integer in minor currency units');
+    if (
+      input.capAmountMinor != null &&
+      (!Number.isInteger(input.capAmountMinor) || input.capAmountMinor <= 0)
+    )
+      throw new Error('A reward cap must be a positive integer in minor currency units');
+    if (input.capAmountMinor != null && !input.capPeriod)
+      throw new Error('A cap period is required when a cap amount is provided');
+    if (input.capPeriod === 'cardmember_year' && !input.capAnchorDate)
+      throw new Error('Cardmember-year caps require an anchor date');
+    if (input.capAnchorDate)
+      assertDateRange(input.capAnchorDate, input.capAnchorDate, 'Cap anchor');
+  };
+
+  const customVersionRows = (
+    productId: string,
+    input: CustomRewardProductVersionInput,
+  ): {
+    version: typeof paymentProductVersions.$inferInsert;
+    cap: typeof rewardCaps.$inferInsert | null;
+    rule: typeof rewardRules.$inferInsert;
+    cost: typeof productCosts.$inferInsert | null;
+  } => {
+    validateCustomRewardVersion(input);
+    const versionId = `${productId}-v${input.effectiveFrom}-${randomUUID().slice(0, 8)}`;
+    const baseRuleId = `${versionId}-base`;
+    const capId = input.capAmountMinor != null ? `${versionId}-cap` : null;
+    return {
+      version: {
+        id: versionId,
+        productId,
+        variantId: null,
+        displayName: input.displayName.trim(),
+        productKind: 'credit_card',
+        status: input.status ?? 'active',
+        currency: 'USD',
+        effectiveFrom: input.effectiveFrom,
+        effectiveTo: input.effectiveTo ?? null,
+        recordedAt: new Date().toISOString(),
+        supersedesVersionId: null,
+        baseRuleId,
+        calculation: { granularity: 'per_transaction', rounding: 'nearest' },
+        dataQuality: 'user_supplied',
+        contentHash: fnv1a64(JSON.stringify(input)),
+      },
+      cap: capId
+        ? {
+            id: capId,
+            productVersionId: versionId,
+            metric: 'eligible_spend',
+            amountMinor: input.capAmountMinor!,
+            period: input.capPeriod!,
+            anchorDate: input.capAnchorDate ?? null,
+            sharedPoolId: null,
+            splitTransactions: true,
+          }
+        : null,
+      rule: {
+        id: baseRuleId,
+        productVersionId: versionId,
+        kind: 'base',
+        scope: 'all_eligible_purchases',
+        earnRateNumerator: input.baselineRateBps,
+        earnRateDenominator: 10_000,
+        rewardCurrencyId: 'cash-usd',
+        redemptionNumerator: 1,
+        redemptionDenominator: 1,
+        capId,
+        requirements: [],
+        fallbackRuleId: null,
+      },
+      cost:
+        input.annualFeeMinor && input.annualFeeMinor > 0
+          ? {
+              id: `${versionId}-annual-fee`,
+              productVersionId: versionId,
+              kind: 'annual_fee',
+              cadence: 'annual',
+              amountMinor: input.annualFeeMinor,
+              label: 'User-entered annual fee',
+              required: true,
+            }
+          : null,
+    };
+  };
+
+  const insertCustomRewardVersion = (
+    productId: string,
+    input: CustomRewardProductVersionInput,
+    supersedesVersionId: string | null = null,
+  ) => {
+    const rows = customVersionRows(productId, input);
+    rows.version.supersedesVersionId = supersedesVersionId;
+    db.insert(paymentProductVersions).values(rows.version).run();
+    if (rows.cap) db.insert(rewardCaps).values(rows.cap).run();
+    db.insert(rewardRules).values(rows.rule).run();
+    if (rows.cost) db.insert(productCosts).values(rows.cost).run();
+  };
+
+  const createCustomRewardProduct = async (
+    input: CreateCustomRewardProductInput,
+  ): Promise<RewardProductDTO> => {
+    const issuer = input.issuer.trim();
+    if (!issuer) throw new Error('Issuer is required');
+    const productKind = input.productKind ?? 'credit_card';
+    if (productKind !== 'credit_card')
+      throw new Error('Custom baseline products currently support credit cards only');
+    const productId = `custom-${randomUUID()}`;
+    const slugBase = `${issuer}-${input.displayName}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 64);
+    const slug = `${slugBase || 'card'}-${productId.slice(-8)}`;
+    db.transaction(() => {
+      db.insert(paymentProducts)
+        .values({
+          id: productId,
+          issuer,
+          slug,
+          productKind,
+          origin: 'user_custom',
+          archived: false,
+        })
+        .run();
+      insertCustomRewardVersion(productId, input);
+    });
+    const product = loadRewardProduct(productId);
+    if (!product) throw new Error('Failed to create custom reward product');
+    return rewardProductDTO(product);
+  };
+
+  const createCustomRewardProductVersion = async (
+    productId: string,
+    input: CustomRewardProductVersionInput,
+  ): Promise<RewardProductDTO> => {
+    const product = db
+      .select()
+      .from(paymentProducts)
+      .where(eq(paymentProducts.id, productId))
+      .get();
+    if (!product) throw new Error(`Unknown reward product: ${productId}`);
+    if (product.origin !== 'user_custom')
+      throw new Error('Built-in catalog products are immutable');
+    const previous = db
+      .select({ id: paymentProductVersions.id })
+      .from(paymentProductVersions)
+      .where(eq(paymentProductVersions.productId, productId))
+      .orderBy(desc(paymentProductVersions.effectiveFrom))
+      .get();
+    db.transaction(() => insertCustomRewardVersion(productId, input, previous?.id ?? null));
+    const updated = loadRewardProduct(productId);
+    if (!updated) throw new Error('Failed to create custom reward product version');
+    return rewardProductDTO(updated);
   };
 
   const classifyRewardTransaction = (
@@ -646,7 +926,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       }
     }
     const products = productIds.map((productId) => {
-      const product = rewardCatalog.get(productId);
+      const product = loadRewardProduct(productId);
       if (!product) throw new Error(`Unknown reward product: ${productId}`);
       const pinnedVersionId = pinnedVersions.get(productId);
       if (pinnedVersionId) {
@@ -664,7 +944,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const currentProducts =
       input.goal === 'one_other_card'
         ? [...new Set(currentLinks.map((link) => link.productId))].map((productId) => {
-            const product = rewardCatalog.get(productId);
+            const product = loadRewardProduct(productId);
             if (!product) throw new Error(`Unknown reward product: ${productId}`);
             const pinnedVersionId = currentPinnedVersions.get(productId);
             if (pinnedVersionId) {
@@ -706,7 +986,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         : undefined;
     const result: RewardOptimizerRunResult = {
       preview,
-      products: products.map((version) => rewardProductDTO(rewardCatalog.get(version.productId)!)),
+      products: products.map((version) => rewardProductDTO(loadRewardProduct(version.productId)!)),
       portfolio,
       baselinePortfolio,
       incrementalNetRewardMinor: baselinePortfolio
@@ -2946,6 +3226,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     updateAccount,
     deleteAccount,
     listRewardProducts,
+    createCustomRewardProduct,
+    createCustomRewardProductVersion,
     getAccountProductLink,
     setAccountProductLink,
     deleteAccountProductLink,

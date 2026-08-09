@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { parseAmountToMinor } from '@shiso/core';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Empty, Field, PageHeader, inputClass, queryState } from '../components/ui';
 import type { AccountDTO, RewardProductDTO } from '../../../shared/api';
@@ -100,6 +101,16 @@ export default function Rewards() {
   const [runResult, setRunResult] = useState<Awaited<
     ReturnType<typeof api.runRewardOptimizer>
   > | null>(null);
+  const [customForm, setCustomForm] = useState({
+    issuer: '',
+    displayName: '',
+    baselineRate: '2',
+    annualFee: '0',
+    capAmount: '',
+    capPeriod: 'calendar_month' as
+      'calendar_month' | 'calendar_quarter' | 'calendar_year' | 'cardmember_year',
+    capAnchorDate: '',
+  });
 
   useEffect(() => {
     if (!accountsInitialized && cardAccounts.length > 0) {
@@ -139,6 +150,26 @@ export default function Rewards() {
       runs.refetch();
     },
   });
+  const customMutation = useMutation({
+    mutationFn: () => {
+      const baselineRateBps = Math.round(Number(customForm.baselineRate) * 100);
+      const capAmountMinor = customForm.capAmount ? parseAmountToMinor(customForm.capAmount) : null;
+      return api.createCustomRewardProduct({
+        issuer: customForm.issuer.trim(),
+        displayName: customForm.displayName.trim(),
+        effectiveFrom: isoToday(),
+        baselineRateBps,
+        annualFeeMinor: parseAmountToMinor(customForm.annualFee) ?? 0,
+        capAmountMinor: capAmountMinor ?? undefined,
+        capPeriod: capAmountMinor != null ? customForm.capPeriod : undefined,
+        capAnchorDate: customForm.capAnchorDate || undefined,
+      });
+    },
+    onSuccess: () => {
+      setCustomForm((current) => ({ ...current, issuer: '', displayName: '' }));
+      products.refetch();
+    },
+  });
 
   const toggle = (id: number) =>
     setSelectedIds((current) =>
@@ -167,9 +198,132 @@ export default function Rewards() {
               />
             ) : (
               <>
+                <div className="mb-5 rounded-lg border border-dashed border-slate-300 p-4 dark:border-slate-700">
+                  <p className="text-sm font-semibold">Add a custom or legacy card</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Enter the catch-all rate and any cap you remember. User-entered terms are marked
+                    provisional and can be versioned later.
+                  </p>
+                  <div className="mt-3 grid gap-3 md:grid-cols-6">
+                    <Field label="Issuer">
+                      <input
+                        className={inputClass}
+                        value={customForm.issuer}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({ ...current, issuer: event.target.value }))
+                        }
+                        placeholder="Legacy Bank"
+                      />
+                    </Field>
+                    <Field label="Card name">
+                      <input
+                        className={inputClass}
+                        value={customForm.displayName}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({
+                            ...current,
+                            displayName: event.target.value,
+                          }))
+                        }
+                        placeholder="Legacy Cash Card"
+                      />
+                    </Field>
+                    <Field label="Catch-all rate (%)">
+                      <input
+                        className={inputClass}
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={customForm.baselineRate}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({
+                            ...current,
+                            baselineRate: event.target.value,
+                          }))
+                        }
+                      />
+                    </Field>
+                    <Field label="Annual fee ($)">
+                      <input
+                        className={inputClass}
+                        inputMode="decimal"
+                        value={customForm.annualFee}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({
+                            ...current,
+                            annualFee: event.target.value,
+                          }))
+                        }
+                      />
+                    </Field>
+                    <Field label="Cap spend ($, optional)">
+                      <input
+                        className={inputClass}
+                        inputMode="decimal"
+                        value={customForm.capAmount}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({
+                            ...current,
+                            capAmount: event.target.value,
+                          }))
+                        }
+                        placeholder="e.g. 1500"
+                      />
+                    </Field>
+                    <Field label="Cap period">
+                      <select
+                        className={inputClass}
+                        value={customForm.capPeriod}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({
+                            ...current,
+                            capPeriod: event.target.value as typeof current.capPeriod,
+                          }))
+                        }
+                      >
+                        <option value="calendar_month">Monthly</option>
+                        <option value="calendar_quarter">Quarterly</option>
+                        <option value="calendar_year">Calendar year</option>
+                        <option value="cardmember_year">Cardmember year</option>
+                      </select>
+                    </Field>
+                  </div>
+                  {customForm.capPeriod === 'cardmember_year' && (
+                    <div className="mt-3 max-w-xs">
+                      <Field label="Cardmember-year anchor">
+                        <input
+                          className={inputClass}
+                          type="date"
+                          value={customForm.capAnchorDate}
+                          onChange={(event) =>
+                            setCustomForm((current) => ({
+                              ...current,
+                              capAnchorDate: event.target.value,
+                            }))
+                          }
+                        />
+                      </Field>
+                    </div>
+                  )}
+                  <div className="mt-3">
+                    <Button
+                      disabled={
+                        customMutation.isPending ||
+                        !customForm.issuer.trim() ||
+                        !customForm.displayName.trim()
+                      }
+                      onClick={() => customMutation.mutate()}
+                    >
+                      {customMutation.isPending ? 'Adding…' : 'Add custom card'}
+                    </Button>
+                  </div>
+                  {customMutation.isError && (
+                    <p className="mt-2 text-xs text-rose-600">{String(customMutation.error)}</p>
+                  )}
+                </div>
                 <p className="mb-4 text-xs text-slate-500">
-                  Starter catalog terms are intentionally limited to catch-all rates. Custom and
-                  legacy products can be added in a later catalog-management phase.
+                  Starter catalog terms are intentionally limited to catch-all rates. Category,
+                  rotating, and relationship rewards remain future catalog phases.
                 </p>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
