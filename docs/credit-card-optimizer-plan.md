@@ -654,6 +654,7 @@ Phase 3 is intentionally delivered as three reviewable manual commits:
 2. **Phase 3B â€” backend and UI integration**
    - Persist effective-dated valuation profiles and include selected assumptions in saved runs.
    - Show conservative cash-floor and selected-value explanations in optimizer results.
+   - **Core complete:** local profile CRUD, immutable run snapshots, cash-floor comparison, and Rewards controls are wired; profile values remain exact ratios and no transfer-partner semantics are implied yet.
 
 3. **Phase 3C â€” transfer-partner strategy**
    - Add transfer ratios, temporary bonuses, redemption constraints, and expiration/forfeiture semantics.

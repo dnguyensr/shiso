@@ -161,7 +161,7 @@ describe('credit-card rewards backend', () => {
       accountIds: [account.id],
       label: 'January baseline',
     });
-    expect(run.engineVersion).toBe('rewards-baseline-v2-timeline');
+    expect(run.engineVersion).toBe('rewards-valuation-v1');
     expect(run.result.portfolio.netRewardMinor).toBe(200);
     expect((await backend.listRewardOptimizerRuns()).map((item) => item.id)).toContain(run.id);
     expect((await backend.getRewardOptimizerRun(run.id))?.result.portfolio.grossRewardMinor).toBe(
@@ -205,6 +205,85 @@ describe('credit-card rewards backend', () => {
     expect((await backend.getRewardOptimizerRun(run.id))?.result.factsByProduct).toEqual(
       run.result.factsByProduct,
     );
+  });
+
+  it('persists effective-dated valuation profiles and snapshots selected versus cash-floor value', async () => {
+    const account = await backend.createAccount({
+      name: 'Travel valuation card',
+      type: 'credit_card',
+    });
+    await backend.setAccountProductLink(account.id, { productId: 'robinhood-gold-card' });
+    const optionId = 'robinhood-gold-card-v2026-08-09-brokerage-cashback';
+    const profile = await backend.saveRewardValuationProfile({
+      accountId: account.id,
+      validFrom: '2026-01-01',
+      validTo: '2026-12-31',
+      valuations: { [optionId]: { numerator: 2, denominator: 1 } },
+    });
+    expect(profile).toMatchObject({
+      accountId: account.id,
+      validFrom: '2026-01-01',
+      validTo: '2026-12-31',
+      valuations: { [optionId]: { numerator: 2, denominator: 1 } },
+    });
+    expect(await backend.listRewardValuationProfiles(account.id)).toHaveLength(1);
+    await expect(
+      backend.saveRewardValuationProfile({
+        accountId: account.id,
+        validFrom: '2026-06-01',
+        valuations: { [optionId]: { numerator: 1, denominator: 1 } },
+      }),
+    ).rejects.toThrow(/overlaps/i);
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-08-10',
+      amount: -10_000,
+      description: 'Travel purchase',
+    });
+
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-08-01',
+      observationTo: '2026-08-31',
+      projectionFrom: '2026-08-01',
+      projectionTo: '2026-08-31',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      valuationProfileIds: [profile.id],
+      factsByProduct: {
+        'robinhood-gold-card': {
+          robinhoodGoldActive: true,
+          redemptionMethod: 'brokerage_cashback',
+        },
+      },
+      includeCosts: false,
+    });
+    expect(run.result.portfolio.netRewardMinor).toBe(600);
+    expect(run.result.cashFloorPortfolio?.netRewardMinor).toBe(300);
+    expect(run.result.valuationProfiles).toEqual([
+      expect.objectContaining({
+        id: profile.id,
+        valuations: { [optionId]: { numerator: 2, denominator: 1 } },
+      }),
+    ]);
+    expect(run.result.valuationApplications).toEqual([
+      expect.objectContaining({
+        redemptionOptionId: optionId,
+        source: 'profile',
+        value: { numerator: 2, denominator: 1 },
+      }),
+    ]);
+    expect(
+      (await backend.getRewardOptimizerRun(run.id))?.result.cashFloorPortfolio?.netRewardMinor,
+    ).toBe(300);
+    const bundle = await backend.exportData();
+    expect(bundle.accountRewardProfiles).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: profile.id, accountId: account.id })]),
+    );
+    await backend.deleteRewardValuationProfile(profile.id);
+    expect(await backend.listRewardValuationProfiles(account.id)).toHaveLength(0);
+    await backend.importData(bundle);
+    expect(await backend.listRewardValuationProfiles(account.id)).toHaveLength(1);
   });
 
   it('persists category overrides, applies precedence, and round-trips them in backups', async () => {

@@ -34,6 +34,7 @@ import {
   REWARD_CATEGORIES,
   optimizeCatchAllPortfolioTimeline,
   parseRewardCategoryElection,
+  parseRewardValuationProfile,
   resolveRewardCategory,
   fnv1a64,
   type Rule,
@@ -52,6 +53,9 @@ import {
   type RewardCategoryElection,
   type RewardCategoryMappingInput,
   type RewardSelectionRequirement,
+  type RewardRatio,
+  type RewardValuationProfile,
+  type RewardValuationApplication,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -157,6 +161,8 @@ import type {
   RewardSpendPreviewItemDTO,
   RewardSpendPreviewRequest,
   SetAccountProductLinkInput,
+  RewardValuationProfileDTO,
+  SaveRewardValuationProfileInput,
 } from '../shared/api.js';
 
 /**
@@ -1056,6 +1062,110 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (result.changes === 0) throw new Error(`Reward category election not found: ${id}`);
   };
 
+  const toRewardValuationProfileDTO = (
+    row: typeof accountRewardProfiles.$inferSelect,
+  ): RewardValuationProfileDTO => {
+    const profile = parseRewardValuationProfile({
+      id: `account-profile-${row.id}`,
+      label: `Account ${row.accountId} valuation`,
+      valuations: row.valuations ?? {},
+    });
+    const facts = (row.facts ?? {}) as Record<string, boolean | string | number | undefined>;
+    return {
+      id: row.id,
+      accountId: row.accountId,
+      validFrom: row.validFrom,
+      validTo: row.validTo ?? null,
+      facts,
+      valuations: { ...profile.valuations },
+    };
+  };
+
+  const listRewardValuationProfiles = async (
+    accountId?: number,
+  ): Promise<RewardValuationProfileDTO[]> => {
+    const rows = accountId
+      ? db
+          .select()
+          .from(accountRewardProfiles)
+          .where(eq(accountRewardProfiles.accountId, accountId))
+          .orderBy(asc(accountRewardProfiles.validFrom), asc(accountRewardProfiles.id))
+          .all()
+      : db
+          .select()
+          .from(accountRewardProfiles)
+          .orderBy(asc(accountRewardProfiles.accountId), asc(accountRewardProfiles.validFrom))
+          .all();
+    return rows.map(toRewardValuationProfileDTO);
+  };
+
+  const saveRewardValuationProfile = async (
+    input: SaveRewardValuationProfileInput,
+  ): Promise<RewardValuationProfileDTO> => {
+    const account = db.select().from(accounts).where(eq(accounts.id, input.accountId)).get();
+    if (!account) throw new Error(`Account not found: ${input.accountId}`);
+    if (account.type !== 'credit_card' && account.type !== 'debit_card')
+      throw new Error('Reward valuation profiles require a credit-card or debit-card account');
+    assertDateRange(input.validFrom, input.validTo ?? input.validFrom, 'Valuation profile');
+    const parsed = parseRewardValuationProfile({
+      id: `input-${input.accountId}-${input.validFrom}`,
+      label: 'User valuation',
+      valuations: input.valuations,
+    });
+    const existing = input.id
+      ? db.select().from(accountRewardProfiles).where(eq(accountRewardProfiles.id, input.id)).get()
+      : db
+          .select()
+          .from(accountRewardProfiles)
+          .where(
+            and(
+              eq(accountRewardProfiles.accountId, input.accountId),
+              eq(accountRewardProfiles.validFrom, input.validFrom),
+            ),
+          )
+          .get();
+    if (existing && existing.accountId !== input.accountId)
+      throw new Error('Valuation profile does not belong to the selected account');
+    const sameAccount = db
+      .select()
+      .from(accountRewardProfiles)
+      .where(eq(accountRewardProfiles.accountId, input.accountId))
+      .all();
+    if (
+      sameAccount.some(
+        (candidate) =>
+          candidate.id !== existing?.id &&
+          electionRangesOverlap(
+            { effectiveFrom: candidate.validFrom, effectiveTo: candidate.validTo },
+            { effectiveFrom: input.validFrom, effectiveTo: input.validTo },
+          ),
+      )
+    )
+      throw new Error('Valuation profile overlaps an existing effective date for this account');
+    const values = {
+      accountId: input.accountId,
+      validFrom: input.validFrom,
+      validTo: input.validTo ?? null,
+      facts: input.facts ?? {},
+      valuations: { ...parsed.valuations },
+    };
+    const row = existing
+      ? db
+          .update(accountRewardProfiles)
+          .set(values)
+          .where(eq(accountRewardProfiles.id, existing.id))
+          .returning()
+          .get()
+      : db.insert(accountRewardProfiles).values(values).returning().get();
+    if (!row) throw new Error('Failed to save reward valuation profile');
+    return toRewardValuationProfileDTO(row);
+  };
+
+  const deleteRewardValuationProfile = async (id: number): Promise<void> => {
+    const result = db.delete(accountRewardProfiles).where(eq(accountRewardProfiles.id, id)).run();
+    if (result.changes === 0) throw new Error(`Reward valuation profile not found: ${id}`);
+  };
+
   const categoryElectionsForRun = (input: RewardOptimizerRunInput): RewardCategoryElection[] => {
     const source =
       input.categoryElections ??
@@ -1223,6 +1333,74 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       });
   };
 
+  const valuationProfilesForRun = (
+    input: RewardOptimizerRunInput,
+  ): { rows: (typeof accountRewardProfiles.$inferSelect)[]; profile?: RewardValuationProfile } => {
+    const ids = [...new Set(input.valuationProfileIds ?? [])];
+    if (ids.length === 0) return { rows: [] };
+    if (ids.some((id) => !Number.isInteger(id) || id <= 0))
+      throw new Error('Valuation profile IDs must be positive integers');
+    const rows = db
+      .select()
+      .from(accountRewardProfiles)
+      .where(inArray(accountRewardProfiles.id, ids))
+      .all()
+      .sort((left, right) => ids.indexOf(left.id) - ids.indexOf(right.id));
+    if (rows.length !== ids.length)
+      throw new Error('One or more selected valuation profiles no longer exist');
+    const selectedAccounts = new Set(input.accountIds);
+    for (const row of rows) {
+      if (!selectedAccounts.has(row.accountId))
+        throw new Error('Valuation profiles must belong to an account included in the run');
+      if (
+        row.validFrom > input.projectionFrom ||
+        (row.validTo !== null && row.validTo < input.projectionTo)
+      )
+        throw new Error(`Valuation profile ${row.id} does not cover the projection period`);
+    }
+    const valuations: Record<string, RewardRatio> = {};
+    for (const row of rows) {
+      const dto = toRewardValuationProfileDTO(row);
+      for (const [key, value] of Object.entries(dto.valuations)) valuations[key] = value;
+    }
+    return {
+      rows,
+      profile: {
+        id: `account-profiles:${ids.join(',')}`,
+        label: 'Selected account valuation profiles',
+        valuations,
+      },
+    };
+  };
+
+  const cashFloorProfileForTimelines = (
+    timelines: readonly RewardProductTimeline[],
+  ): RewardValuationProfile | undefined => {
+    const valuations: Record<string, RewardRatio> = {};
+    for (const timeline of timelines)
+      for (const version of timeline.versions)
+        for (const option of version.redemptionOptions ?? [])
+          if (option.cashFloor) valuations[option.id] = option.value;
+    if (Object.keys(valuations).length === 0) return undefined;
+    return {
+      id: 'catalog-cash-floor',
+      label: 'Conservative cash floor',
+      valuations,
+    };
+  };
+
+  const valuationApplicationsForPortfolio = (
+    portfolio: RewardOptimizerRunResult['portfolio'],
+  ): RewardValuationApplication[] => {
+    const applications = new Map<string, RewardValuationApplication>();
+    for (const evaluation of portfolio.perProduct)
+      for (const application of evaluation.valuations) {
+        const key = `${application.rewardCurrencyId}:${application.redemptionOptionId ?? ''}:${application.value.numerator}/${application.value.denominator}`;
+        if (!applications.has(key)) applications.set(key, application);
+      }
+    return [...applications.values()];
+  };
+
   const projectRewardDate = (date: string, observationFrom: string, projectionFrom: string) => {
     const offset = Math.round(
       (Date.parse(`${date}T00:00:00Z`) - Date.parse(`${observationFrom}T00:00:00Z`)) / 86_400_000,
@@ -1341,17 +1519,36 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         rewardCategoryId: item.rewardCategory?.categoryId,
         rewardCategoryConfidenceBps: item.rewardCategory?.confidenceBps,
       }));
+    const selectedValuationProfiles = valuationProfilesForRun(input);
+    const allTimelines = [...productTimelines, ...currentProductTimelines];
+    const cashFloorProfile = cashFloorProfileForTimelines(allTimelines);
     const evaluationContext = {
       period: { from: input.projectionFrom, to: input.projectionTo },
       facts,
       categoryElections,
       includeCosts: input.includeCosts ?? true,
       costTreatment: input.costTreatment ?? 'full',
-    } as const;
+      ...(selectedValuationProfiles.profile
+        ? { valuationProfile: selectedValuationProfiles.profile }
+        : {}),
+    };
+    const cashFloorContext = {
+      ...evaluationContext,
+      valuationProfile: cashFloorProfile,
+    };
     const portfolio = optimizeCatchAllPortfolioTimeline(productTimelines, spend, evaluationContext);
     const baselinePortfolio =
       input.goal === 'one_other_card'
         ? optimizeCatchAllPortfolioTimeline(currentProductTimelines, spend, evaluationContext)
+        : undefined;
+    const cashFloorPortfolio = optimizeCatchAllPortfolioTimeline(
+      productTimelines,
+      spend,
+      cashFloorContext,
+    );
+    const cashFloorBaselinePortfolio =
+      input.goal === 'one_other_card'
+        ? optimizeCatchAllPortfolioTimeline(currentProductTimelines, spend, cashFloorContext)
         : undefined;
     const result: RewardOptimizerRunResult = {
       preview,
@@ -1360,8 +1557,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       evaluatedVersionIds: portfolio.perProduct.map((evaluation) => evaluation.productVersionId),
       portfolio,
       baselinePortfolio,
+      cashFloorPortfolio,
+      cashFloorBaselinePortfolio,
+      valuationApplications: valuationApplicationsForPortfolio(portfolio),
+      valuationProfiles: selectedValuationProfiles.rows.map(toRewardValuationProfileDTO),
       selectionRequirements: selectionRequirementsForTimelines(
-        [...productTimelines, ...currentProductTimelines],
+        allTimelines,
         categoryElections,
         { from: input.projectionFrom, to: input.projectionTo },
         todayISO(),
@@ -1379,7 +1580,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         projectionFrom: input.projectionFrom,
         projectionTo: input.projectionTo,
         termsAsOf: input.termsAsOf,
-        engineVersion: 'rewards-baseline-v2-timeline',
+        engineVersion: 'rewards-valuation-v1',
         catalogHash: fnv1a64(JSON.stringify({ productTimelines, currentProductTimelines })),
         // Persist the exact election context used by this immutable analysis.
         request: { ...input, categoryElections },
@@ -3720,6 +3921,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     listRewardCategoryElections,
     saveRewardCategoryElection,
     deleteRewardCategoryElection,
+    listRewardValuationProfiles,
+    saveRewardValuationProfile,
+    deleteRewardValuationProfile,
     runRewardOptimizer,
     listRewardOptimizerRuns,
     getRewardOptimizerRun,

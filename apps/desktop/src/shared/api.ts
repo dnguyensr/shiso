@@ -21,6 +21,8 @@ import type {
   RewardCategoryMappingInput,
   RewardCategoryElection,
   RewardSelectionRequirement,
+  RewardRatio,
+  RewardValuationApplication,
 } from '@shiso/core';
 
 export type {
@@ -146,6 +148,25 @@ export interface RewardCategoryElectionDTO extends RewardCategoryElection {
 
 export type SaveRewardCategoryElectionInput = RewardCategoryElection;
 
+/** Effective-dated user assumptions for valuing reward currencies/options. */
+export interface RewardValuationProfileDTO {
+  id: number;
+  accountId: number;
+  validFrom: string;
+  validTo: string | null;
+  facts: Record<string, RewardFactValue | undefined>;
+  valuations: Record<string, RewardRatio>;
+}
+
+export interface SaveRewardValuationProfileInput {
+  id?: number;
+  accountId: number;
+  validFrom: string;
+  validTo?: string | null;
+  facts?: Record<string, RewardFactValue | undefined>;
+  valuations: Record<string, RewardRatio>;
+}
+
 export interface RewardSpendPreviewItemDTO {
   id: string;
   accountId: number;
@@ -181,6 +202,8 @@ export interface RewardOptimizerRunInput {
   factsByProduct?: Record<string, Record<string, boolean | string | number | undefined>>;
   eligibilityOverrides?: Record<string, RewardSpendEligibility>;
   categoryElections?: RewardCategoryElection[];
+  /** Optional persisted effective-dated valuation profile IDs to apply. */
+  valuationProfileIds?: number[];
   label?: string;
 }
 
@@ -198,6 +221,14 @@ export interface RewardOptimizerRunResult {
   incrementalNetRewardMinor?: number;
   /** Activation state for selectable-category rules in the immutable run snapshot. */
   selectionRequirements?: RewardSelectionRequirement[];
+  /** Persisted valuation profiles copied into this immutable run snapshot. */
+  valuationProfiles?: RewardValuationProfileDTO[];
+  /** Selected-value evaluations under the conservative cash-floor assumptions. */
+  cashFloorPortfolio?: PortfolioEvaluation;
+  /** Current-card baseline evaluated under the conservative cash-floor assumptions. */
+  cashFloorBaselinePortfolio?: PortfolioEvaluation;
+  /** Valuation records used by each selected product evaluation. */
+  valuationApplications?: RewardValuationApplication[];
 }
 
 export interface RewardOptimizerRunDTO {
@@ -754,6 +785,11 @@ export interface ShisoApi {
     input: SaveRewardCategoryElectionInput,
   ): Promise<RewardCategoryElectionDTO>;
   deleteRewardCategoryElection(id: number): Promise<void>;
+  listRewardValuationProfiles(accountId?: number): Promise<RewardValuationProfileDTO[]>;
+  saveRewardValuationProfile(
+    input: SaveRewardValuationProfileInput,
+  ): Promise<RewardValuationProfileDTO>;
+  deleteRewardValuationProfile(id: number): Promise<void>;
   /** Evaluate and persist a versioned baseline optimizer run. */
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
@@ -932,6 +968,9 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'listRewardCategoryElections',
   'saveRewardCategoryElection',
   'deleteRewardCategoryElection',
+  'listRewardValuationProfiles',
+  'saveRewardValuationProfile',
+  'deleteRewardValuationProfile',
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',

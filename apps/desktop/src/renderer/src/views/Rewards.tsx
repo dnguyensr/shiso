@@ -8,7 +8,12 @@ import type {
   RewardCategoryOverrideScope,
   RewardProductDTO,
 } from '../../../shared/api';
-import type { RewardFactValue, RewardSelectionStatus, RewardSpendEligibility } from '@shiso/core';
+import type {
+  RewardFactValue,
+  RewardRatio,
+  RewardSelectionStatus,
+  RewardSpendEligibility,
+} from '@shiso/core';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
 const isoYearAgo = () =>
@@ -33,6 +38,12 @@ const REWARD_CATEGORY_OVERRIDE_SCOPES: readonly {
 
 function rewardCategoryLabel(categoryId: RewardCategoryId): string {
   return REWARD_CATEGORIES.find((category) => category.id === categoryId)?.label ?? categoryId;
+}
+
+function formatRewardRatio(value: RewardRatio): string {
+  return value.denominator === 1
+    ? `${value.numerator} minor units / reward unit`
+    : `${value.numerator}/${value.denominator} minor units / reward unit`;
 }
 
 const REWARD_SELECTION_STATUS: Record<RewardSelectionStatus, string> = {
@@ -125,6 +136,10 @@ export default function Rewards() {
     queryKey: ['rewardCategoryElections'],
     queryFn: () => api.listRewardCategoryElections(),
   });
+  const valuationProfiles = useQuery({
+    queryKey: ['rewardValuationProfiles'],
+    queryFn: () => api.listRewardValuationProfiles(),
+  });
   const cardAccounts = useMemo(
     () =>
       (accounts.data ?? []).filter(
@@ -149,6 +164,13 @@ export default function Rewards() {
   >({});
   const [accountsInitialized, setAccountsInitialized] = useState(false);
   const [candidatesInitialized, setCandidatesInitialized] = useState(false);
+  const [selectedValuationProfileId, setSelectedValuationProfileId] = useState('');
+  const [valuationProfileForm, setValuationProfileForm] = useState({
+    accountId: 0,
+    validFrom: isoToday(),
+    validTo: '',
+    valuationsJson: '{}',
+  });
   const [categoryOverrideForm, setCategoryOverrideForm] = useState<{
     scope: RewardCategoryOverrideScope;
     matchValue: string;
@@ -241,6 +263,10 @@ export default function Rewards() {
     }
   }, [accountsInitialized, cardAccounts]);
   useEffect(() => {
+    if (valuationProfileForm.accountId === 0 && cardAccounts[0])
+      setValuationProfileForm((current) => ({ ...current, accountId: cardAccounts[0]!.id }));
+  }, [cardAccounts, valuationProfileForm.accountId]);
+  useEffect(() => {
     if (!candidatesInitialized && products.data?.length) {
       setCandidateIds(products.data.map((product) => product.id));
       setCandidatesInitialized(true);
@@ -268,6 +294,9 @@ export default function Rewards() {
         termsAsOf: isoToday(),
         accountIds: selectedIds,
         candidateProductIds: goal === 'one_other_card' ? candidateIds : undefined,
+        valuationProfileIds: selectedValuationProfileId
+          ? [Number(selectedValuationProfileId)]
+          : undefined,
         factsByProduct,
         eligibilityOverrides,
         includeCosts: true,
@@ -321,6 +350,40 @@ export default function Rewards() {
   const deleteCategoryElectionMutation = useMutation({
     mutationFn: (id: number) => api.deleteRewardCategoryElection(id),
     onSuccess: () => categoryElections.refetch(),
+  });
+  const saveValuationProfileMutation = useMutation({
+    mutationFn: () => {
+      let valuations: Record<string, RewardRatio>;
+      try {
+        const parsed: unknown = JSON.parse(valuationProfileForm.valuationsJson);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          throw new Error('Valuations must be a JSON object');
+        valuations = parsed as Record<string, RewardRatio>;
+      } catch (error) {
+        throw new Error(
+          `Valuations JSON is invalid: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      return api.saveRewardValuationProfile({
+        accountId: valuationProfileForm.accountId,
+        validFrom: valuationProfileForm.validFrom,
+        validTo: valuationProfileForm.validTo || undefined,
+        valuations,
+      });
+    },
+    onSuccess: (profile) => {
+      setSelectedValuationProfileId(String(profile.id));
+      setValuationProfileForm((current) => ({ ...current, valuationsJson: '{}' }));
+      valuationProfiles.refetch();
+    },
+  });
+  const deleteValuationProfileMutation = useMutation({
+    mutationFn: (id: number) => api.deleteRewardValuationProfile(id),
+    onSuccess: () => {
+      setSelectedValuationProfileId('');
+      valuationProfiles.refetch();
+    },
   });
   const customMutation = useMutation({
     mutationFn: () => {
@@ -397,6 +460,29 @@ export default function Rewards() {
     () => new Map((preview?.items ?? []).map((item) => [item.id, item])),
     [preview],
   );
+  const redemptionOptions = useMemo(() => {
+    const options = new Map<
+      string,
+      { id: string; label: string; kind: string; value: RewardRatio; cashFloor?: boolean }
+    >();
+    for (const product of products.data ?? [])
+      for (const version of product.versions)
+        for (const option of version.redemptionOptions ?? [])
+          if (!options.has(option.id)) options.set(option.id, option);
+    return [...options.values()].sort((left, right) => left.id.localeCompare(right.id));
+  }, [products.data]);
+  const selectableValuationProfiles = (valuationProfiles.data ?? []).filter((profile) =>
+    selectedIds.includes(profile.accountId) &&
+    profile.validFrom <= projectionFrom &&
+    (!profile.validTo || profile.validTo >= projectionTo),
+  );
+  useEffect(() => {
+    if (
+      selectedValuationProfileId &&
+      !selectableValuationProfiles.some((profile) => String(profile.id) === selectedValuationProfileId)
+    )
+      setSelectedValuationProfileId('');
+  }, [selectableValuationProfiles, selectedValuationProfileId]);
 
   return (
     <div className="p-6">
@@ -1011,6 +1097,164 @@ export default function Rewards() {
           )}
         </Card>
 
+        <Card title="Reward valuation profiles">
+          <p className="mb-4 max-w-3xl text-xs text-slate-500">
+            Save effective-dated assumptions for points or miles. Values are local minor currency
+            units per reward unit; for example, one cent per point is
+            <code className="mx-1 rounded bg-slate-100 px-1 dark:bg-slate-800">
+              {'{"option-id":{"numerator":1,"denominator":1}}'}
+            </code>
+            . A selected profile is copied into each saved run.
+          </p>
+          {queryState(valuationProfiles) ?? (
+            <>
+              <div className="grid gap-3 md:grid-cols-4">
+                <Field label="Account">
+                  <select
+                    className={inputClass}
+                    value={valuationProfileForm.accountId || ''}
+                    onChange={(event) =>
+                      setValuationProfileForm((current) => ({
+                        ...current,
+                        accountId: Number(event.target.value),
+                      }))
+                    }
+                    aria-label="Valuation profile account"
+                  >
+                    <option value="">Choose an account</option>
+                    {cardAccounts.map((account) => (
+                      <option key={account.id} value={account.id}>
+                        {account.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Effective from">
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={valuationProfileForm.validFrom}
+                    onChange={(event) =>
+                      setValuationProfileForm((current) => ({
+                        ...current,
+                        validFrom: event.target.value,
+                      }))
+                    }
+                    aria-label="Valuation profile effective from"
+                  />
+                </Field>
+                <Field label="Effective to (optional)">
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={valuationProfileForm.validTo}
+                    onChange={(event) =>
+                      setValuationProfileForm((current) => ({
+                        ...current,
+                        validTo: event.target.value,
+                      }))
+                    }
+                    aria-label="Valuation profile effective to"
+                  />
+                </Field>
+                <div className="flex items-end">
+                  <Button
+                    disabled={
+                      saveValuationProfileMutation.isPending ||
+                      valuationProfileForm.accountId === 0 ||
+                      !valuationProfileForm.validFrom
+                    }
+                    onClick={() => saveValuationProfileMutation.mutate()}
+                  >
+                    {saveValuationProfileMutation.isPending ? 'Savingâ€¦' : 'Save profile'}
+                  </Button>
+                </div>
+              </div>
+              <Field label="Valuations JSON">
+                <textarea
+                  className={`${inputClass} mt-1 min-h-24 font-mono text-xs`}
+                  value={valuationProfileForm.valuationsJson}
+                  onChange={(event) =>
+                    setValuationProfileForm((current) => ({
+                      ...current,
+                      valuationsJson: event.target.value,
+                    }))
+                  }
+                  aria-label="Reward valuation profile values"
+                  spellCheck={false}
+                />
+              </Field>
+              {redemptionOptions.length > 0 && (
+                <div className="mt-3 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
+                  <p className="font-medium">Known redemption option IDs</p>
+                  <ul className="mt-2 space-y-1 text-slate-500">
+                    {redemptionOptions.map((option) => (
+                      <li key={option.id}>
+                        <code>{option.id}</code> â€” {option.label} ({option.kind}), default{' '}
+                        {formatRewardRatio(option.value)}
+                        {option.cashFloor ? '; cash floor' : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {saveValuationProfileMutation.isError && (
+                <p className="mt-2 text-xs text-rose-600">
+                  {String(saveValuationProfileMutation.error)}
+                </p>
+              )}
+              {valuationProfiles.data?.length ? (
+                <div className="mt-5 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-xs uppercase text-slate-400">
+                        <th className="px-3 py-2">Account</th>
+                        <th>Dates</th>
+                        <th>Values</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {valuationProfiles.data.map((profile) => (
+                        <tr
+                          key={profile.id}
+                          className="border-t border-slate-100 dark:border-slate-800"
+                        >
+                          <td className="px-3 py-2 font-medium">
+                            {cardAccounts.find((account) => account.id === profile.accountId)
+                              ?.name ?? `Account ${profile.accountId}`}
+                          </td>
+                          <td className="py-2 text-slate-500">
+                            {profile.validFrom} â†’ {profile.validTo ?? 'open'}
+                          </td>
+                          <td className="max-w-sm truncate py-2 text-xs text-slate-500">
+                            {Object.entries(profile.valuations)
+                              .map(([key, value]) => `${key}: ${formatRewardRatio(value)}`)
+                              .join('; ') || 'Catalog defaults'}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <Button
+                              variant="danger"
+                              disabled={deleteValuationProfileMutation.isPending}
+                              onClick={() => deleteValuationProfileMutation.mutate(profile.id)}
+                            >
+                              Delete
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="mt-4 text-xs text-slate-500">
+                  No valuation profiles saved. Runs will use catalog redemption values.
+                </p>
+              )}
+            </>
+          )}
+        </Card>
+
         <Card title="Run a baseline optimizer">
           <div className="grid gap-4 md:grid-cols-4">
             <Field label="Observed from">
@@ -1044,6 +1288,28 @@ export default function Rewards() {
                 value={projectionTo}
                 onChange={(event) => setProjectionTo(event.target.value)}
               />
+            </Field>
+          </div>
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            <Field label="Valuation profile (optional)">
+              <select
+                className={inputClass}
+                value={selectedValuationProfileId}
+                onChange={(event) => setSelectedValuationProfileId(event.target.value)}
+                aria-label="Optimizer valuation profile"
+              >
+                <option value="">Use catalog defaults</option>
+                {selectableValuationProfiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {cardAccounts.find((account) => account.id === profile.accountId)?.name ??
+                      `Account ${profile.accountId}`}{' '}
+                    · {profile.validFrom}–{profile.validTo ?? 'open'}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-slate-500">
+                The profile must cover the full projection period.
+              </p>
             </Field>
           </div>
           <div className="mt-4 flex flex-wrap gap-4 text-sm">
@@ -1296,6 +1562,57 @@ export default function Rewards() {
                   Candidate {formatCurrency(runResult.result.portfolio.netRewardMinor)} vs current
                   baseline {formatCurrency(runResult.result.baselinePortfolio.netRewardMinor)}.
                 </p>
+              )}
+              {runResult.result.cashFloorPortfolio && (
+                <div
+                  className="mt-4 rounded-lg border border-slate-200 bg-white/70 p-3 dark:border-slate-700 dark:bg-slate-900/50"
+                  data-testid="reward-valuation-summary"
+                >
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Valuation basis
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Selected value {formatCurrency(runResult.result.portfolio.netRewardMinor)};
+                    conservative cash floor{' '}
+                    {formatCurrency(runResult.result.cashFloorPortfolio.netRewardMinor)}.
+                    {runResult.result.portfolio.netRewardMinor !==
+                      runResult.result.cashFloorPortfolio.netRewardMinor &&
+                      ` Difference reflects your redemption assumptions, not extra earned rewards.`}
+                  </p>
+                  {runResult.result.cashFloorBaselinePortfolio &&
+                    runResult.result.baselinePortfolio && (
+                      <p className="mt-1 text-xs text-slate-500">
+                        Candidate floor{' '}
+                        {formatCurrency(runResult.result.cashFloorPortfolio.netRewardMinor)} vs
+                        current floor{' '}
+                        {formatCurrency(runResult.result.cashFloorBaselinePortfolio.netRewardMinor)}
+                        .
+                      </p>
+                    )}
+                  {runResult.result.valuationApplications &&
+                    runResult.result.valuationApplications.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-xs text-slate-500">
+                        {runResult.result.valuationApplications.map((application) => (
+                          <li
+                            key={`${application.rewardCurrencyId}-${application.redemptionOptionId ?? 'default'}`}
+                          >
+                            {application.label ?? application.rewardCurrencyId}:{' '}
+                            {formatRewardRatio(application.value)} (
+                            {application.source === 'profile'
+                              ? 'profile override'
+                              : application.source}
+                            )
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  {(runResult.result.valuationProfiles?.length ?? 0) > 0 && (
+                    <p className="mt-2 text-xs text-slate-500">
+                      Saved valuation profiles captured:{' '}
+                      {runResult.result.valuationProfiles!.length}.
+                    </p>
+                  )}
+                </div>
               )}
               {(runResult.result.selectionRequirements?.length ?? 0) > 0 && (
                 <div
