@@ -605,14 +605,36 @@ Exit: all acceptance criteria below pass and every catalog entry has been reveri
 
 ### Phase 2: category and selectable-category optimizer
 
-The foundation slice is implemented: stable category IDs are separate from editable budgeting labels; MCC, merchant, description, and budget evidence produce deterministic confidence/candidate explanations; user overrides are normalized, upserted, validated, and backed up; category-scoped rules support shared caps and effective-dated elections; PayPal Debit and U.S. Bank Cash+ templates exercise monthly/quarterly enrollment and shared caps; debit-card mappings are supported; portfolio allocations expose category evidence; and the Alerts feed surfaces upcoming or expiring saved selections. The remaining Phase 2 work adds more issuer templates, richer MCC/category coverage, and reminders for missing selections or issuer-specific activation workflows.
+The foundation slice is implemented: stable category IDs are separate from editable budgeting labels; MCC, merchant, description, and budget evidence produce deterministic confidence/candidate explanations; user overrides are normalized, upserted, validated, and backed up; category-scoped rules support shared caps and effective-dated elections; PayPal Debit and U.S. Bank Cash+ templates exercise monthly/quarterly enrollment and shared caps; debit-card mappings are supported; portfolio allocations expose category evidence; and the Alerts feed surfaces upcoming or expiring saved selections. The first Phase 2A expansion now also includes a sourced, independently capped American Express Blue Cash Everyday template plus broader MCC and merchant evidence. Remaining Phase 2 work adds more issuer templates, richer issuer-specific activation semantics, and reminders for missing selections or activation workflows.
+
+#### Remaining Phase 2 manual commit split
+
+The remaining work is intentionally divided into two independently reviewable commits. The second commit depends on the catalog and evidence contracts delivered by the first.
+
+1. **Phase 2A — selectable catalog breadth and category evidence**
+
+   - Add the next set of issuer/card templates, including source and review metadata, effective-dated terms, election keys, and period-cap fixtures.
+   - Expand the stable reward taxonomy and MCC/merchant/description mappings, including ambiguous-category and fallback cases with deterministic confidence explanations.
+   - Add catalog invariant, evaluator, and backend fixture coverage for the new products and category rules.
+   - Keep the existing catch-all fallback behavior unchanged; this commit should not add new alert or routing UI states.
+
+   **Exit criteria:** every new term has reviewed source evidence, catalog validation passes, category/election/cap fixtures pass, and the built-in/custom product paths use the same evaluator contracts.
+
+2. **Phase 2B — activation state, missing selections, and routing UX**
+
+   - Detect when an active or upcoming selectable rule has no saved election for the applicable period and expose that state as an actionable optimizer explanation.
+   - Add issuer activation-workflow metadata (cadence, activation window, and optional help link) and surface deduplicated Alerts with a direct path to the Rewards setup screen.
+   - Extend category routing explanations to distinguish active, missing, upcoming, and expired selections while retaining the catch-all fallback and cap-aware handoff behavior.
+   - Add backend/UI regression coverage, an end-to-end path for selection setup and reminders, and the corresponding manual release-checklist steps.
+
+   **Exit criteria:** users can see and resolve a missing or expiring selection, issuer activation guidance is source-linked, alert generation is deterministic and deduplicated, and the existing baseline optimizer/electron checks remain green.
 
 - Introduce a stable reward-category taxonomy distinct from Shiso's budgeting categories. **Foundation complete.**
 - Add confidence-scored mappings from Shiso category, merchant, and available description evidence to reward category/MCC behavior. **Foundation complete.**
 - Allow user overrides and merchant-specific exceptions. **Foundation complete.**
 - Add category-scoped rules, shared-cap behavior, and effective-dated election context. **Foundation complete.**
 - Enable rotating categories, quarterly enrollment, monthly elections, “choose N” rules, effective-dated selections, shared caps, and activation reminders. **Core election/cap semantics and saved-selection reminders complete; missing-selection and issuer activation workflows remain.**
-- Add PayPal Debit and U.S. Bank-style selectable rules only after their election/cap semantics pass fixtures. **Initial partial templates complete; broader issuer/category coverage remains.**
+- Add PayPal Debit and U.S. Bank-style selectable rules only after their election/cap semantics pass fixtures. **Initial PayPal Debit, U.S. Bank Cash+, and Amex Blue Cash Everyday templates complete; broader issuer/category coverage remains.**
 - Optimize routing per category while retaining the catch-all fallback engine. **Initial category-aware routing and explanations complete.**
 
 ### Phase 3: points, portals, and redemption strategy

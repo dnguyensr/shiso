@@ -544,4 +544,47 @@ describe('selectable-category catalog templates', () => {
     expect(result.grossRewardMinor).toBe(7_700);
     expect(result.capUsage[0]).toMatchObject({ usedMinor: 150_000, remainingMinor: 50_000 });
   });
+
+  it('applies Blue Cash Everyday annual caps independently by category', () => {
+    const product = BUILTIN_REWARD_CATALOG.find((item) => item.id === 'amex-blue-cash-everyday')!
+      .versions[0]!;
+    const result = evaluateRewardProduct(
+      product,
+      [
+        {
+          id: 'groceries',
+          date: '2026-08-10',
+          amountMinor: 700_000,
+          currency: 'USD',
+          rewardCategoryId: 'groceries',
+        },
+        {
+          id: 'gas',
+          date: '2026-08-10',
+          amountMinor: 700_000,
+          currency: 'USD',
+          rewardCategoryId: 'gas',
+        },
+        {
+          id: 'online-retail',
+          date: '2026-08-10',
+          amountMinor: 700_000,
+          currency: 'USD',
+          rewardCategoryId: 'online_retail',
+        },
+        {
+          id: 'dining',
+          date: '2026-08-10',
+          amountMinor: 100_000,
+          currency: 'USD',
+          rewardCategoryId: 'dining',
+        },
+      ],
+      { period: { from: '2026-01-01', to: '2026-12-31' } },
+    );
+    expect(result.status).toBe('eligible');
+    expect(result.grossRewardMinor).toBe(58_000);
+    expect(result.capUsage).toHaveLength(3);
+    expect(result.capUsage.every((usage) => usage.usedMinor === 600_000)).toBe(true);
+  });
 });

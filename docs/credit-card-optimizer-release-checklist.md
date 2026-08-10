@@ -35,9 +35,10 @@ backup restore, custom capped-card entry, eligible-spend preview, prerequisite
 warnings, current-plus-one comparison, saved-run reruns, and the accessible
 card-optimizer mapping, category-override, and election paths. Phase 2 backend
 coverage also exercises a PayPal Debit selectable-category route and U.S. Bank
-Cash+ shared quarterly cap semantics, plus reward-election alert generation. The
-backup assertion is pinned to bundle version 11. Core also includes a 10,000-item
-optimizer performance regression guard.
+Cash+ shared quarterly cap semantics, plus reward-election alert generation. Core
+and catalog coverage also exercise Blue Cash Everyday's independent annual caps
+for groceries, gas, and online retail. The backup assertion is pinned to bundle
+version 11. Core also includes a 10,000-item optimizer performance regression guard.
 
 For a direct manual launch with `electron .`, rebuild the native dependency
 for Electron first, then restore the Node build after closing the app:

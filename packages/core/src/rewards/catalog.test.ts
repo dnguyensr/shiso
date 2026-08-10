@@ -11,6 +11,9 @@ describe('reward catalog validation', () => {
   it('accepts the shipped starter catalog', () => {
     expect(validateRewardCatalog(BUILTIN_REWARD_CATALOG)).toEqual([]);
     expect(() => assertValidRewardCatalog(BUILTIN_REWARD_CATALOG)).not.toThrow();
+    expect(BUILTIN_REWARD_CATALOG.map((product) => product.id)).toContain(
+      'amex-blue-cash-everyday',
+    );
   });
 
   it('flags overlapping versions and broken rule links', () => {

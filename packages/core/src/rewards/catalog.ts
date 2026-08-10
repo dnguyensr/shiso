@@ -594,6 +594,99 @@ const robinhoodGold: RewardCatalogProduct = {
   ],
 };
 
+const amexBlueCashEveryday: RewardCatalogProduct = {
+  id: 'amex-blue-cash-everyday',
+  issuer: 'American Express',
+  slug: 'amex-blue-cash-everyday',
+  productKind: 'credit_card',
+  versions: [
+    {
+      id: 'amex-blue-cash-everyday-v2026-08-09',
+      productId: 'amex-blue-cash-everyday',
+      displayName: 'Blue Cash Everyday Card',
+      productKind: 'credit_card',
+      status: 'active',
+      currency: 'USD',
+      effectiveFrom: catalogDate,
+      recordedAt: reviewDate,
+      baseRuleId: 'amex-blue-cash-everyday-v2026-08-09-groceries',
+      rules: [
+        {
+          id: 'amex-blue-cash-everyday-v2026-08-09-groceries',
+          kind: 'base',
+          scope: 'reward_categories',
+          categoryIds: ['groceries'],
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'amex-blue-cash-everyday-v2026-08-09-groceries-annual',
+            metric: 'eligible_spend',
+            amountMinor: 600_000,
+            period: 'calendar_year',
+            splitTransactions: true,
+          },
+          fallbackRuleId: 'amex-blue-cash-everyday-v2026-08-09-gas',
+        },
+        {
+          id: 'amex-blue-cash-everyday-v2026-08-09-gas',
+          kind: 'bonus',
+          scope: 'reward_categories',
+          categoryIds: ['gas'],
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'amex-blue-cash-everyday-v2026-08-09-gas-annual',
+            metric: 'eligible_spend',
+            amountMinor: 600_000,
+            period: 'calendar_year',
+            splitTransactions: true,
+          },
+          fallbackRuleId: 'amex-blue-cash-everyday-v2026-08-09-online-retail',
+        },
+        {
+          id: 'amex-blue-cash-everyday-v2026-08-09-online-retail',
+          kind: 'bonus',
+          scope: 'reward_categories',
+          categoryIds: ['online_retail'],
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'amex-blue-cash-everyday-v2026-08-09-online-retail-annual',
+            metric: 'eligible_spend',
+            amountMinor: 600_000,
+            period: 'calendar_year',
+            splitTransactions: true,
+          },
+          fallbackRuleId: 'amex-blue-cash-everyday-v2026-08-09-base',
+        },
+        {
+          id: 'amex-blue-cash-everyday-v2026-08-09-base',
+          kind: 'fallback',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 1, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+      sources: [
+        {
+          id: 'amex-blue-cash-everyday-rewards-2026-08-09',
+          url: 'https://www.americanexpress.com/en-us/account/get-started/bce/earn-rewards',
+          title: 'American Express Blue Cash Everyday Membership Guide',
+          retrievedAt: reviewDate,
+          reviewedAt: reviewDate,
+          notes:
+            'Three percent applies separately to U.S. supermarkets, U.S. gas stations, and U.S. online retail purchases up to $6,000 per calendar year in each category; other eligible purchases earn one percent.',
+        },
+      ],
+      dataQuality: 'partial',
+    },
+  ],
+};
+
 const paypalDebitCard: RewardCatalogProduct = {
   id: 'paypal-debit-card',
   issuer: 'PayPal',
@@ -758,6 +851,7 @@ export const BUILTIN_REWARD_CATALOG: readonly RewardCatalogProduct[] = [
   chaseFreedomUnlimited,
   wellsFargoActiveCash,
   robinhoodGold,
+  amexBlueCashEveryday,
   paypalDebitCard,
   usBankCashPlus,
 ];

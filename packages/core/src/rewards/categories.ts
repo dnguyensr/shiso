@@ -238,7 +238,8 @@ const MERCHANT_PATTERNS: readonly Pattern[] = [
   },
   {
     categoryId: 'online_retail',
-    expression: /amazon|etsy|ebay|shopify|temu|walmart\.com/i,
+    expression:
+      /amazon|etsy|ebay|shopify|temu|walmart\s+com|target\s+com|best\s+buy\s+com|wayfair\s+com/i,
     evidence: 'merchant matches an online retailer',
   },
   {
@@ -248,7 +249,7 @@ const MERCHANT_PATTERNS: readonly Pattern[] = [
   },
   {
     categoryId: 'wholesale_clubs',
-    expression: /costco|sam'?s club|bj'?s wholesale/i,
+    expression: /costco|sam'?s club|bj'?s wholesale|bjs\s+com/i,
     evidence: 'merchant matches a wholesale club',
   },
   {
@@ -258,12 +259,12 @@ const MERCHANT_PATTERNS: readonly Pattern[] = [
   },
   {
     categoryId: 'home_improvement',
-    expression: /home depot|lowe'?s|menards|wayfair|ikea/i,
+    expression: /home depot|lowe'?s|menards|wayfair|ikea|ace hardware|true value/i,
     evidence: 'merchant matches a home retailer',
   },
   {
     categoryId: 'entertainment',
-    expression: /amc theaters?|regal|ticketmaster|steam games?|playstation|nintendo/i,
+    expression: /amc theaters?|regal|ticketmaster|fandango|steam games?|playstation|nintendo|xbox/i,
     evidence: 'merchant matches an entertainment provider',
   },
   {
@@ -296,11 +297,57 @@ const MCC_PATTERNS: readonly { prefix: string; categoryId: RewardCategoryId; evi
     { prefix: '5541', categoryId: 'gas', evidence: 'MCC 5541 is fuel dispensers' },
     { prefix: '5542', categoryId: 'gas', evidence: 'MCC 5542 is automated fuel dispensers' },
     { prefix: '4511', categoryId: 'travel', evidence: 'MCC 4511 is airlines' },
+    { prefix: '7011', categoryId: 'travel', evidence: 'MCC 7011 is hotels and lodging' },
     { prefix: '4722', categoryId: 'travel', evidence: 'MCC 4722 is travel agencies' },
     { prefix: '4111', categoryId: 'transit', evidence: 'MCC 4111 is local transit' },
     { prefix: '4121', categoryId: 'transit', evidence: 'MCC 4121 is taxis and rideshare' },
+    { prefix: '4131', categoryId: 'transit', evidence: 'MCC 4131 is bus lines' },
+    {
+      prefix: '4789',
+      categoryId: 'transit',
+      evidence: 'MCC 4789 is transportation services',
+    },
+    { prefix: '5815', categoryId: 'streaming', evidence: 'MCC 5815 is digital media' },
     { prefix: '5912', categoryId: 'drugstores', evidence: 'MCC 5912 is drugstores' },
     { prefix: '4899', categoryId: 'utilities', evidence: 'MCC 4899 is cable and utilities' },
+    {
+      prefix: '5200',
+      categoryId: 'home_improvement',
+      evidence: 'MCC 5200 is home supply warehouses',
+    },
+    {
+      prefix: '5211',
+      categoryId: 'home_improvement',
+      evidence: 'MCC 5211 is lumber and building materials',
+    },
+    {
+      prefix: '5231',
+      categoryId: 'home_improvement',
+      evidence: 'MCC 5231 is glass, paint, and wallpaper stores',
+    },
+    { prefix: '5251', categoryId: 'home_improvement', evidence: 'MCC 5251 is hardware stores' },
+    {
+      prefix: '5712',
+      categoryId: 'home_improvement',
+      evidence: 'MCC 5712 is furniture and home furnishings',
+    },
+    {
+      prefix: '5964',
+      categoryId: 'online_retail',
+      evidence: 'MCC 5964 is direct marketing catalog merchants',
+    },
+    {
+      prefix: '5969',
+      categoryId: 'online_retail',
+      evidence: 'MCC 5969 is other direct marketing merchants',
+    },
+    {
+      prefix: '7832',
+      categoryId: 'entertainment',
+      evidence: 'MCC 7832 is motion picture theaters',
+    },
+    { prefix: '7994', categoryId: 'entertainment', evidence: 'MCC 7994 is video game arcades' },
+    { prefix: '7999', categoryId: 'entertainment', evidence: 'MCC 7999 is recreation services' },
     { prefix: '6300', categoryId: 'insurance', evidence: 'MCC 6300 is insurance' },
     {
       prefix: '8211',
@@ -308,6 +355,15 @@ const MCC_PATTERNS: readonly { prefix: string; categoryId: RewardCategoryId; evi
       evidence: 'MCC 8211 is elementary and secondary schools',
     },
     { prefix: '8220', categoryId: 'education', evidence: 'MCC 8220 is colleges and universities' },
+    { prefix: '8241', categoryId: 'education', evidence: 'MCC 8241 is correspondence schools' },
+    {
+      prefix: '8244',
+      categoryId: 'education',
+      evidence: 'MCC 8244 is business and secretarial schools',
+    },
+    { prefix: '8398', categoryId: 'charity', evidence: 'MCC 8398 is charitable organizations' },
+    { prefix: '8661', categoryId: 'charity', evidence: 'MCC 8661 is religious organizations' },
+    { prefix: '6513', categoryId: 'rent', evidence: 'MCC 6513 is real estate rentals' },
   ] as const;
 
 function addSignal(

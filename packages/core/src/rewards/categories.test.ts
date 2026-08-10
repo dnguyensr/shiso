@@ -35,6 +35,32 @@ describe('reward category taxonomy', () => {
     });
   });
 
+  it('covers additional travel, home, and charity MCC evidence', () => {
+    expect(resolveRewardCategory({ mcc: '7011' })).toMatchObject({
+      categoryId: 'travel',
+      source: 'mcc',
+      ambiguous: false,
+    });
+    expect(resolveRewardCategory({ mcc: '5251' })).toMatchObject({
+      categoryId: 'home_improvement',
+      source: 'mcc',
+      ambiguous: false,
+    });
+    expect(resolveRewardCategory({ mcc: '8398' })).toMatchObject({
+      categoryId: 'charity',
+      source: 'mcc',
+      ambiguous: false,
+    });
+  });
+
+  it('recognizes expanded online retail merchant evidence', () => {
+    expect(resolveRewardCategory({ merchant: 'Target.com' })).toMatchObject({
+      categoryId: 'online_retail',
+      source: 'merchant',
+      ambiguous: false,
+    });
+  });
+
   it('combines budget category, merchant, and description evidence deterministically', () => {
     const result = resolveRewardCategory({
       categoryName: 'Dining out',

@@ -17,6 +17,7 @@ describe('credit-card rewards backend', () => {
   it('lists the starter catalog and round-trips an account mapping', async () => {
     const products = await backend.listRewardProducts();
     expect(products.map((product) => product.id)).toEqual([
+      'amex-blue-cash-everyday',
       'chase-freedom-unlimited',
       'paypal-debit-card',
       'robinhood-gold-card',
@@ -34,6 +35,39 @@ describe('credit-card rewards backend', () => {
     expect((await backend.getAccountProductLink(account.id))?.label).toBe('Primary catch-all');
     await backend.deleteAccountProductLink(account.id);
     expect(await backend.getAccountProductLink(account.id)).toBeNull();
+  });
+
+  it('runs the Blue Cash Everyday category caps through the backend catalog', async () => {
+    const account = await backend.createAccount({ name: 'Everyday card', type: 'credit_card' });
+    await backend.setAccountProductLink(account.id, { productId: 'amex-blue-cash-everyday' });
+    for (const [description, amount] of [
+      ['Whole Foods Market', -700_000],
+      ['Shell', -700_000],
+      ['Target.com', -700_000],
+      ['Local Restaurant', -100_000],
+    ] as const) {
+      await backend.createTransaction({
+        accountId: account.id,
+        postedDate: '2026-08-10',
+        amount,
+        description,
+      });
+    }
+
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-01-01',
+      observationTo: '2026-12-31',
+      projectionFrom: '2026-01-01',
+      projectionTo: '2026-12-31',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      includeCosts: false,
+    });
+    expect(run.result.portfolio.grossRewardMinor).toBe(58_000);
+    expect(run.result.preview.items.map((item) => item.rewardCategory?.categoryId)).toEqual(
+      expect.arrayContaining(['groceries', 'gas', 'online_retail', 'dining']),
+    );
   });
 
   it('maps a debit-card selectable template and routes selected-category spend', async () => {
