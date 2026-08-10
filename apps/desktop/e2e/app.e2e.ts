@@ -171,6 +171,22 @@ test('creates and removes a reward-category mapping override', async () => {
   await expect(win.getByText('No overrides yet.')).toBeVisible();
 });
 
+test('creates and removes an effective-dated category election', async () => {
+  await win.getByTestId('nav-rewards').click();
+  await win.getByLabel('Category election key').fill('e2e-quarterly-bonus');
+  await win.getByLabel('Category election effective from').fill('2026-01-01');
+  await win.getByLabel('Category election effective to').fill('2026-03-31');
+  await win.getByLabel('Category election max selections').fill('2');
+  await win
+    .getByLabel('Category election selected categories')
+    .selectOption(['groceries', 'dining']);
+  await win.getByRole('button', { name: 'Save election' }).click();
+  const electionRow = win.getByRole('row').filter({ hasText: 'e2e-quarterly-bonus' });
+  await expect(electionRow).toContainText('Groceries, Dining');
+  await electionRow.getByRole('button', { name: 'Delete' }).click();
+  await expect(win.getByText('No elections saved.')).toBeVisible();
+});
+
 test('previews spend, compares another card, and reruns a saved analysis', async () => {
   await win.getByTestId('nav-transactions').click();
   await win.getByTestId('txn-add').click();
@@ -330,7 +346,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(10);
+  expect(bundle.version).toBe(11);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

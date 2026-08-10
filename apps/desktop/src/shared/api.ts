@@ -19,6 +19,7 @@ import type {
   RewardCategoryId,
   RewardCategoryMapping,
   RewardCategoryMappingInput,
+  RewardCategoryElection,
 } from '@shiso/core';
 
 export type {
@@ -137,6 +138,13 @@ export interface SaveRewardCategoryOverrideInput {
 export type RewardCategoryMappingRequest = RewardCategoryMappingInput;
 export type RewardCategoryMappingDTO = RewardCategoryMapping;
 
+export interface RewardCategoryElectionDTO extends RewardCategoryElection {
+  id: number;
+  createdAt: string;
+}
+
+export type SaveRewardCategoryElectionInput = RewardCategoryElection;
+
 export interface RewardSpendPreviewItemDTO {
   id: string;
   accountId: number;
@@ -146,6 +154,7 @@ export interface RewardSpendPreviewItemDTO {
   currency: string;
   eligibility: RewardSpendEligibility;
   reason: string | null;
+  rewardCategory?: RewardCategoryMappingDTO;
 }
 
 export interface RewardSpendPreviewDTO {
@@ -170,6 +179,7 @@ export interface RewardOptimizerRunInput {
   costTreatment?: 'full' | 'prorated';
   factsByProduct?: Record<string, Record<string, boolean | string | number | undefined>>;
   eligibilityOverrides?: Record<string, RewardSpendEligibility>;
+  categoryElections?: RewardCategoryElection[];
   label?: string;
 }
 
@@ -700,6 +710,7 @@ export interface ExportBundle {
   accountRewardProfiles?: unknown[];
   optimizerRuns?: unknown[];
   rewardCategoryOverrides?: unknown[];
+  rewardCategoryElections?: unknown[];
 }
 
 export interface ShisoApi {
@@ -735,6 +746,11 @@ export interface ShisoApi {
   ): Promise<RewardCategoryOverrideDTO>;
   deleteRewardCategoryOverride(id: number): Promise<void>;
   resolveRewardCategory(input: RewardCategoryMappingRequest): Promise<RewardCategoryMappingDTO>;
+  listRewardCategoryElections(): Promise<RewardCategoryElectionDTO[]>;
+  saveRewardCategoryElection(
+    input: SaveRewardCategoryElectionInput,
+  ): Promise<RewardCategoryElectionDTO>;
+  deleteRewardCategoryElection(id: number): Promise<void>;
   /** Evaluate and persist a versioned baseline optimizer run. */
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
@@ -910,6 +926,9 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'saveRewardCategoryOverride',
   'deleteRewardCategoryOverride',
   'resolveRewardCategory',
+  'listRewardCategoryElections',
+  'saveRewardCategoryElection',
+  'deleteRewardCategoryElection',
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',

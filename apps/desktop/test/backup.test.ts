@@ -37,7 +37,7 @@ afterEach(async () => {
 });
 
 const emptyBundle = (exportedAt: string): ExportBundle => ({
-  version: 10,
+  version: 11,
   exportedAt,
   accounts: [],
   adapters: [],
@@ -69,6 +69,7 @@ const emptyBundle = (exportedAt: string): ExportBundle => ({
   accountRewardProfiles: [],
   optimizerRuns: [],
   rewardCategoryOverrides: [],
+  rewardCategoryElections: [],
 });
 
 const realFileSystem: BackupFileSystem = { access, mkdir, readdir, rename, unlink, writeFile };
@@ -97,8 +98,9 @@ describe('automatic backups', () => {
       accountRewardProfiles: 9,
       optimizerRuns: 9,
       rewardCategoryOverrides: 10,
+      rewardCategoryElections: 11,
     };
-    for (let version = 1; version <= 10; version++) {
+    for (let version = 1; version <= 11; version++) {
       const legacy = {
         ...emptyBundle(`2026-08-${String(version).padStart(2, '0')}`),
         version,

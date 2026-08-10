@@ -110,6 +110,10 @@ export default function Rewards() {
     queryKey: ['rewardCategoryOverrides'],
     queryFn: () => api.listRewardCategoryOverrides(),
   });
+  const categoryElections = useQuery({
+    queryKey: ['rewardCategoryElections'],
+    queryFn: () => api.listRewardCategoryElections(),
+  });
   const cardAccounts = useMemo(
     () => (accounts.data ?? []).filter((account) => account.type === 'credit_card'),
     [accounts.data],
@@ -139,6 +143,19 @@ export default function Rewards() {
     scope: 'merchant',
     matchValue: '',
     rewardCategoryId: 'other',
+  });
+  const [categoryElectionForm, setCategoryElectionForm] = useState<{
+    key: string;
+    effectiveFrom: string;
+    effectiveTo: string;
+    categoryIds: RewardCategoryId[];
+    maxSelections: string;
+  }>({
+    key: 'quarterly-bonus',
+    effectiveFrom: isoToday(),
+    effectiveTo: '',
+    categoryIds: ['groceries'],
+    maxSelections: '1',
   });
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewRewardSpend>> | null>(
     null,
@@ -269,6 +286,26 @@ export default function Rewards() {
   const deleteCategoryOverrideMutation = useMutation({
     mutationFn: (id: number) => api.deleteRewardCategoryOverride(id),
     onSuccess: () => categoryOverrides.refetch(),
+  });
+  const saveCategoryElectionMutation = useMutation({
+    mutationFn: () =>
+      api.saveRewardCategoryElection({
+        key: categoryElectionForm.key.trim(),
+        effectiveFrom: categoryElectionForm.effectiveFrom,
+        effectiveTo: categoryElectionForm.effectiveTo || undefined,
+        categoryIds: categoryElectionForm.categoryIds,
+        maxSelections: categoryElectionForm.maxSelections
+          ? Number(categoryElectionForm.maxSelections)
+          : undefined,
+      }),
+    onSuccess: () => {
+      setCategoryElectionForm((current) => ({ ...current, effectiveTo: '' }));
+      categoryElections.refetch();
+    },
+  });
+  const deleteCategoryElectionMutation = useMutation({
+    mutationFn: (id: number) => api.deleteRewardCategoryElection(id),
+    onSuccess: () => categoryElections.refetch(),
   });
   const customMutation = useMutation({
     mutationFn: () => {
@@ -779,6 +816,165 @@ export default function Rewards() {
           )}
         </Card>
 
+        <Card title="Effective-dated category elections">
+          <p className="mb-4 max-w-3xl text-xs text-slate-500">
+            Record the categories selected for a rotating or selectable reward rule. Dates are
+            inclusive, and overlapping elections for the same rule key are rejected.
+          </p>
+          {queryState(categoryElections) ?? (
+            <>
+              <div className="grid gap-3 md:grid-cols-5">
+                <Field label="Election key">
+                  <input
+                    className={inputClass}
+                    value={categoryElectionForm.key}
+                    onChange={(event) =>
+                      setCategoryElectionForm((current) => ({
+                        ...current,
+                        key: event.target.value,
+                      }))
+                    }
+                    placeholder="quarterly-bonus"
+                    aria-label="Category election key"
+                  />
+                </Field>
+                <Field label="Effective from">
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={categoryElectionForm.effectiveFrom}
+                    onChange={(event) =>
+                      setCategoryElectionForm((current) => ({
+                        ...current,
+                        effectiveFrom: event.target.value,
+                      }))
+                    }
+                    aria-label="Category election effective from"
+                  />
+                </Field>
+                <Field label="Effective to (optional)">
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={categoryElectionForm.effectiveTo}
+                    onChange={(event) =>
+                      setCategoryElectionForm((current) => ({
+                        ...current,
+                        effectiveTo: event.target.value,
+                      }))
+                    }
+                    aria-label="Category election effective to"
+                  />
+                </Field>
+                <Field label="Max selections">
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="1"
+                    value={categoryElectionForm.maxSelections}
+                    onChange={(event) =>
+                      setCategoryElectionForm((current) => ({
+                        ...current,
+                        maxSelections: event.target.value,
+                      }))
+                    }
+                    aria-label="Category election max selections"
+                  />
+                </Field>
+                <div className="flex items-end">
+                  <Button
+                    disabled={
+                      saveCategoryElectionMutation.isPending ||
+                      !categoryElectionForm.key.trim() ||
+                      categoryElectionForm.categoryIds.length === 0
+                    }
+                    onClick={() => saveCategoryElectionMutation.mutate()}
+                  >
+                    {saveCategoryElectionMutation.isPending ? 'Saving…' : 'Save election'}
+                  </Button>
+                </div>
+              </div>
+              <div className="mt-3">
+                <Field label="Selected categories">
+                  <select
+                    className={`${inputClass} min-h-28`}
+                    multiple
+                    value={categoryElectionForm.categoryIds}
+                    onChange={(event) =>
+                      setCategoryElectionForm((current) => ({
+                        ...current,
+                        categoryIds: [...event.target.selectedOptions].map(
+                          (option) => option.value as RewardCategoryId,
+                        ),
+                      }))
+                    }
+                    aria-label="Category election selected categories"
+                  >
+                    {REWARD_CATEGORIES.filter((category) => category.id !== 'other').map(
+                      (category) => (
+                        <option key={category.id} value={category.id}>
+                          {category.label}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </Field>
+              </div>
+              {saveCategoryElectionMutation.isError && (
+                <p className="mt-2 text-xs text-rose-600">
+                  {String(saveCategoryElectionMutation.error)}
+                </p>
+              )}
+              {categoryElections.data?.length ? (
+                <div className="mt-5 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-xs uppercase text-slate-400">
+                        <th className="px-3 py-2">Key</th>
+                        <th>Dates</th>
+                        <th>Categories</th>
+                        <th>Max</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {categoryElections.data.map((election) => (
+                        <tr
+                          key={election.id}
+                          className="border-t border-slate-100 dark:border-slate-800"
+                        >
+                          <td className="px-3 py-2 font-medium">{election.key}</td>
+                          <td className="py-2 text-slate-500">
+                            {election.effectiveFrom} → {election.effectiveTo ?? 'open'}
+                          </td>
+                          <td className="py-2">
+                            {election.categoryIds.map(rewardCategoryLabel).join(', ')}
+                          </td>
+                          <td className="py-2 text-slate-500">{election.maxSelections ?? '—'}</td>
+                          <td className="px-3 py-2 text-right">
+                            <Button
+                              variant="danger"
+                              disabled={deleteCategoryElectionMutation.isPending}
+                              onClick={() => deleteCategoryElectionMutation.mutate(election.id)}
+                            >
+                              Delete
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="mt-4 text-xs text-slate-500">
+                  No elections saved. Category-scoped rules will use their fallback until a matching
+                  election is provided.
+                </p>
+              )}
+            </>
+          )}
+        </Card>
+
         <Card title="Run a baseline optimizer">
           <div className="grid gap-4 md:grid-cols-4">
             <Field label="Observed from">
@@ -977,6 +1173,7 @@ export default function Rewards() {
                     <tr>
                       <th className="px-3 py-2">Date</th>
                       <th className="px-3 py-2">Description</th>
+                      <th className="px-3 py-2">Reward category</th>
                       <th className="px-3 py-2 text-right">Amount</th>
                       <th className="px-3 py-2">Treatment</th>
                       <th className="px-3 py-2">Reason</th>
@@ -995,6 +1192,21 @@ export default function Rewards() {
                           </td>
                           <td className="max-w-xs truncate px-3 py-2" title={item.description}>
                             {item.description || '—'}
+                          </td>
+                          <td className="px-3 py-2 text-xs">
+                            {item.rewardCategory ? (
+                              <>
+                                <span>{rewardCategoryLabel(item.rewardCategory.categoryId)}</span>
+                                <span className="ml-1 text-slate-500">
+                                  ({(item.rewardCategory.confidenceBps / 100).toFixed(0)}%)
+                                </span>
+                                {item.rewardCategory.ambiguous && (
+                                  <span className="ml-1 text-amber-700">review</span>
+                                )}
+                              </>
+                            ) : (
+                              '—'
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-3 py-2 text-right">
                             {formatCurrency(item.amountMinor, item.currency)}

@@ -565,6 +565,32 @@ export const rewardCategoryOverrides = sqliteTable(
   }),
 );
 
+/** User-entered effective-dated category elections for selectable reward rules. */
+export const rewardCategoryElections = sqliteTable(
+  'reward_category_elections',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    electionKey: text('election_key').notNull(),
+    effectiveFrom: text('effective_from').notNull(),
+    effectiveTo: text('effective_to'),
+    categoryIds: text('category_ids', { mode: 'json' }).notNull(),
+    maxSelections: integer('max_selections'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    uniqueKeyDate: uniqueIndex('uniq_reward_category_election_key_date').on(
+      t.electionKey,
+      t.effectiveFrom,
+    ),
+    byEffectiveDate: index('idx_reward_category_election_effective').on(
+      t.electionKey,
+      t.effectiveFrom,
+    ),
+  }),
+);
+
 /**
  * Investment leg of a brokerage transaction: hangs off the cash-leg `transactions`
  * row 1:1 (unique transactionId, cascades on delete). The cash impact lives on the

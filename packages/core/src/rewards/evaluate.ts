@@ -15,6 +15,7 @@ import type {
   RewardCapUsage,
   PortfolioAllocation,
   PortfolioEvaluation,
+  RewardCategoryElection,
 } from './types.js';
 
 type BigFraction = { num: bigint; den: bigint };
@@ -199,6 +200,70 @@ function requirementState(
   return unknown ? 'unknown' : 'met';
 }
 
+function activeCategoryElection(
+  elections: readonly RewardCategoryElection[] | undefined,
+  key: string,
+  date: string,
+): RewardCategoryElection | undefined {
+  return [...(elections ?? [])]
+    .filter(
+      (election) =>
+        election.key === key &&
+        election.effectiveFrom <= date &&
+        (!election.effectiveTo || election.effectiveTo >= date),
+    )
+    .sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom))[0];
+}
+
+function categoryRuleState(
+  rule: RewardRule,
+  item: RewardSpendItem,
+  context: RewardEvaluationContext,
+): { state: 'matched' | 'not_matched' | 'unknown'; warning?: RewardWarning } {
+  if (rule.scope === 'all_eligible_purchases') return { state: 'matched' };
+  if (!rule.categoryIds || rule.categoryIds.length === 0)
+    return {
+      state: 'unknown',
+      warning: warning('INVALID_CATEGORY_ELECTION', `Category rule ${rule.id} has no categories`, {
+        ruleId: rule.id,
+        spendItemId: item.id,
+      }),
+    };
+  if (!item.rewardCategoryId)
+    return {
+      state: 'unknown',
+      warning: warning(
+        'MISSING_CATEGORY',
+        `Reward category is missing for ${item.id}; using the rule fallback when available`,
+        { ruleId: rule.id, spendItemId: item.id },
+      ),
+    };
+  if (!rule.categoryIds.includes(item.rewardCategoryId)) return { state: 'not_matched' };
+  if (!rule.electionKey) return { state: 'matched' };
+  const election = activeCategoryElection(context.categoryElections, rule.electionKey, item.date);
+  if (!election)
+    return {
+      state: 'unknown',
+      warning: warning(
+        'MISSING_CATEGORY_ELECTION',
+        `Category election ${rule.electionKey} is missing for ${item.date}; using the rule fallback when available`,
+        { ruleId: rule.id, spendItemId: item.id },
+      ),
+    };
+  if (election.maxSelections !== undefined && election.categoryIds.length > election.maxSelections)
+    return {
+      state: 'unknown',
+      warning: warning(
+        'INVALID_CATEGORY_ELECTION',
+        `Category election ${election.key} exceeds its ${election.maxSelections} selection limit`,
+        { ruleId: rule.id, spendItemId: item.id },
+      ),
+    };
+  return election.categoryIds.includes(item.rewardCategoryId)
+    ? { state: 'matched' }
+    : { state: 'not_matched' };
+}
+
 function validateRules(product: RewardProductVersion): RewardWarning[] {
   const warnings: RewardWarning[] = [];
   const ids = new Set<string>();
@@ -208,13 +273,27 @@ function validateRules(product: RewardProductVersion): RewardWarning[] {
         warning('UNKNOWN_RULE', `Duplicate reward rule id: ${rule.id}`, { ruleId: rule.id }),
       );
     ids.add(rule.id);
-    if (rule.scope !== 'all_eligible_purchases') {
+    if (rule.scope !== 'all_eligible_purchases' && rule.scope !== 'reward_categories') {
       warnings.push(
         warning('UNSUPPORTED_SCOPE', `Reward rule ${rule.id} has an unsupported scope`, {
           ruleId: rule.id,
         }),
       );
     }
+    if (rule.scope === 'reward_categories' && (!rule.categoryIds || rule.categoryIds.length === 0))
+      warnings.push(
+        warning('INVALID_CATEGORY_ELECTION', `Category rule ${rule.id} has no categories`, {
+          ruleId: rule.id,
+        }),
+      );
+    if (rule.electionKey && rule.scope !== 'reward_categories')
+      warnings.push(
+        warning(
+          'INVALID_CATEGORY_ELECTION',
+          `Rule ${rule.id} references an election but is not category-scoped`,
+          { ruleId: rule.id },
+        ),
+      );
     if (rule.cap && rule.cap.metric !== 'eligible_spend') {
       warnings.push(
         warning('UNSUPPORTED_CAP', `Reward cap ${rule.cap.id} has an unsupported metric`, {
@@ -349,15 +428,13 @@ function applyPositiveSpend(
       break;
     }
     if (rule.scope !== 'all_eligible_purchases') {
-      warnings.push(
-        warning('UNSUPPORTED_SCOPE', `Reward rule ${rule.id} cannot evaluate this purchase scope`, {
-          ruleId: rule.id,
-          spendItemId: item.id,
-        }),
-      );
-      status = 'provisional';
-      ruleId = rule.fallbackRuleId;
-      continue;
+      const categoryState = categoryRuleState(rule, item, context);
+      if (categoryState.warning) warnings.push(categoryState.warning);
+      if (categoryState.state === 'unknown') status = 'provisional';
+      if (categoryState.state !== 'matched') {
+        ruleId = rule.fallbackRuleId;
+        continue;
+      }
     }
     const requirements = requirementState(rule.requirements, context.facts);
     if (requirements !== 'met') {

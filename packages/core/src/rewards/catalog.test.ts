@@ -66,6 +66,36 @@ describe('reward catalog validation', () => {
     ).not.toThrow();
   });
 
+  it('validates category rule IDs and election scope', () => {
+    const product = BUILTIN_REWARD_CATALOG[0]!;
+    const version = product.versions[0]!;
+    const categoryVersion = {
+      ...version,
+      id: `${version.id}-category`,
+      rules: [
+        {
+          ...version.rules[0]!,
+          id: 'category-bonus',
+          scope: 'reward_categories' as const,
+          categoryIds: ['groceries', 'groceries'] as const,
+          electionKey: 'quarterly-bonus',
+        },
+        {
+          ...version.rules[0]!,
+          id: 'invalid-election',
+          electionKey: 'not-category-scoped',
+        },
+      ],
+      baseRuleId: 'category-bonus',
+    };
+    const issues = validateRewardCatalog([{ ...product, versions: [categoryVersion] }]);
+    expect(issues.map((item) => item.code)).toEqual(
+      expect.arrayContaining(['INVALID_CATEGORY_RULE']),
+    );
+    expect(issues.some((item) => item.message.includes('repeats reward category'))).toBe(true);
+    expect(issues.some((item) => item.message.includes('not category-scoped'))).toBe(true);
+  });
+
   it('lists versions due for review and distinguishes missing sources', () => {
     const product = BUILTIN_REWARD_CATALOG[0]!;
     const version = product.versions[0]!;

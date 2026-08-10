@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import { REWARD_CATEGORIES, type RewardCategoryId } from './categories.js';
+
+const REWARD_CATEGORY_IDS = REWARD_CATEGORIES.map((category) => category.id) as [
+  RewardCategoryId,
+  ...RewardCategoryId[],
+];
+const rewardCategoryIdSchema = z.enum(REWARD_CATEGORY_IDS);
 
 /** A positive integer ratio. Rates are kept as ratios so reward math never
  * depends on JavaScript floating point rounding. */
@@ -24,7 +31,7 @@ export type RewardProductKind = 'credit_card' | 'debit_card';
 export type RewardProductStatus = 'active' | 'discontinued' | 'invite_only' | 'unknown';
 
 export type RewardRuleKind = 'base' | 'fallback' | 'bonus' | 'adjustment';
-export type RewardRuleScope = 'all_eligible_purchases';
+export type RewardRuleScope = 'all_eligible_purchases' | 'reward_categories';
 
 export type RewardCapMetric = 'eligible_spend';
 export type RewardCapPeriod =
@@ -64,6 +71,10 @@ export interface RewardRule {
   id: string;
   kind: RewardRuleKind;
   scope: RewardRuleScope;
+  /** Categories eligible for a category-scoped rule. */
+  categoryIds?: readonly RewardCategoryId[];
+  /** Optional user-election key whose selected categories must include the purchase category. */
+  electionKey?: string;
   /** Earned reward units per one minor unit of eligible spend. */
   earnRate: RewardRatio;
   rewardCurrencyId: string;
@@ -139,6 +150,10 @@ export interface RewardSpendItem {
   amountMinor: number;
   currency: string;
   eligibility?: RewardSpendEligibility;
+  /** Stable reward category resolved from MCC/merchant/budget evidence. */
+  rewardCategoryId?: RewardCategoryId;
+  /** Mapping confidence in basis points, retained for provisional explanations. */
+  rewardCategoryConfidenceBps?: number;
   /** Links a refund to the purchase whose cap tranche it reverses. */
   refundOfId?: string;
 }
@@ -155,6 +170,18 @@ export interface RewardEvaluationContext {
   includeCosts?: boolean;
   /** Full cadence charge or time-proportional charge for this scenario. */
   costTreatment?: 'full' | 'prorated';
+  /** Effective-dated category elections supplied by the user for this run. */
+  categoryElections?: readonly RewardCategoryElection[];
+}
+
+export interface RewardCategoryElection {
+  /** Stable product rule key, for example `quarterly_bonus`. */
+  key: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  categoryIds: readonly RewardCategoryId[];
+  /** Optional issuer limit used to validate a selection before evaluation. */
+  maxSelections?: number;
 }
 
 export type RewardEvaluationStatus = 'eligible' | 'provisional' | 'ineligible';
@@ -172,6 +199,9 @@ export type RewardWarningCode =
   | 'UNKNOWN_REWARD_CURRENCY'
   | 'UNKNOWN_RULE'
   | 'RULE_CYCLE'
+  | 'MISSING_CATEGORY'
+  | 'MISSING_CATEGORY_ELECTION'
+  | 'INVALID_CATEGORY_ELECTION'
   | 'UNSUPPORTED_PRODUCT'
   | 'MISSING_VERSION'
   | 'UNMODELED_REFUND';
@@ -272,7 +302,9 @@ const capSchema = z.object({
 const ruleSchema: z.ZodType<RewardRule> = z.object({
   id: z.string().min(1),
   kind: z.enum(['base', 'fallback', 'bonus', 'adjustment']),
-  scope: z.literal('all_eligible_purchases'),
+  scope: z.enum(['all_eligible_purchases', 'reward_categories']),
+  categoryIds: z.array(rewardCategoryIdSchema).optional(),
+  electionKey: z.string().min(1).optional(),
   earnRate: ratioSchema,
   rewardCurrencyId: z.string().min(1),
   redemptionValue: ratioSchema,
@@ -280,6 +312,34 @@ const ruleSchema: z.ZodType<RewardRule> = z.object({
   requirements: z.array(requirementSchema).optional(),
   fallbackRuleId: z.string().min(1).optional(),
 });
+
+const isoDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => Number.isFinite(Date.parse(`${value}T00:00:00Z`)), 'Invalid ISO date');
+
+export const rewardCategoryElectionSchema: z.ZodType<RewardCategoryElection> = z
+  .object({
+    key: z.string().min(1),
+    effectiveFrom: isoDateSchema,
+    effectiveTo: isoDateSchema.optional(),
+    categoryIds: z.array(rewardCategoryIdSchema).min(1),
+    maxSelections: z.number().int().positive().optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.effectiveTo && value.effectiveTo < value.effectiveFrom)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'effectiveTo precedes effectiveFrom',
+      });
+    if (new Set(value.categoryIds).size !== value.categoryIds.length)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'categoryIds must be unique' });
+    if (value.maxSelections !== undefined && value.categoryIds.length > value.maxSelections)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'categoryIds exceed maxSelections',
+      });
+  });
 
 const costSchema: z.ZodType<ProductCost> = z.object({
   id: z.string().min(1),
@@ -327,4 +387,9 @@ export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.obj
 /** Validate a catalog/product version before it reaches the evaluator. */
 export function parseRewardProductVersion(value: unknown): RewardProductVersion {
   return rewardProductVersionSchema.parse(value);
+}
+
+/** Validate a user-supplied effective-dated category election. */
+export function parseRewardCategoryElection(value: unknown): RewardCategoryElection {
+  return rewardCategoryElectionSchema.parse(value);
 }

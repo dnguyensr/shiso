@@ -33,7 +33,9 @@ export {
   type RewardCategoryMappingSource,
 } from './categories.js';
 export {
+  parseRewardCategoryElection,
   parseRewardProductVersion,
+  rewardCategoryElectionSchema,
   rewardProductVersionSchema,
   type PortfolioAllocation,
   type PortfolioEvaluation,
@@ -43,6 +45,7 @@ export {
   type ProductSource,
   type RewardCalculation,
   type RewardCalculationGranularity,
+  type RewardCategoryElection,
   type RewardCap,
   type RewardCapMetric,
   type RewardCapPeriod,

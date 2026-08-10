@@ -169,6 +169,7 @@ export {
   type ProductSource,
   type RewardCalculation,
   type RewardCalculationGranularity,
+  type RewardCategoryElection,
   type RewardCap,
   type RewardCapMetric,
   type RewardCapPeriod,
@@ -202,7 +203,12 @@ export {
   type RewardCategoryMappingInput,
   type RewardCategoryMappingSource,
 } from './rewards/index.js';
-export { REWARD_CATEGORIES, resolveRewardCategory } from './rewards/index.js';
+export {
+  REWARD_CATEGORIES,
+  resolveRewardCategory,
+  parseRewardCategoryElection,
+  rewardCategoryElectionSchema,
+} from './rewards/index.js';
 // Categories
 export { DEFAULT_CATEGORIES, type SeedCategory } from './categories.js';
 export {

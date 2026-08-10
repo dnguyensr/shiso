@@ -170,7 +170,7 @@ describe('credit-card rewards backend', () => {
     const listed = await backend.listRewardCategoryOverrides();
     expect(listed).toHaveLength(2);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(10);
+    expect(bundle.version).toBe(11);
     expect(bundle.rewardCategoryOverrides).toHaveLength(2);
 
     await backend.deleteRewardCategoryOverride(updated.id);
@@ -205,6 +205,71 @@ describe('credit-card rewards backend', () => {
         rewardCategoryId: 'groceries',
       }),
     ).rejects.toThrow(/match value/i);
+  });
+
+  it('persists effective-dated elections and includes category evidence in previews', async () => {
+    const account = await backend.createAccount({ name: 'Category card', type: 'credit_card' });
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-06-15',
+      amount: -12_500,
+      description: 'Whole Foods Market',
+    });
+    const preview = await backend.previewRewardSpend({
+      from: '2026-06-01',
+      to: '2026-06-30',
+      accountIds: [account.id],
+    });
+    expect(preview.items[0]?.rewardCategory).toMatchObject({
+      categoryId: 'groceries',
+      source: 'merchant',
+      ambiguous: false,
+    });
+
+    const election = await backend.saveRewardCategoryElection({
+      key: 'quarterly-bonus',
+      effectiveFrom: '2026-04-01',
+      effectiveTo: '2026-06-30',
+      categoryIds: ['groceries'],
+      maxSelections: 1,
+    });
+    expect(election).toMatchObject({
+      key: 'quarterly-bonus',
+      effectiveFrom: '2026-04-01',
+      effectiveTo: '2026-06-30',
+      categoryIds: ['groceries'],
+      maxSelections: 1,
+    });
+    expect(await backend.listRewardCategoryElections()).toHaveLength(1);
+    await expect(
+      backend.saveRewardCategoryElection({
+        key: 'quarterly-bonus',
+        effectiveFrom: '2026-06-15',
+        categoryIds: ['dining'],
+      }),
+    ).rejects.toThrow(/overlaps/i);
+
+    await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });
+    await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-06-01',
+      observationTo: '2026-06-30',
+      projectionFrom: '2026-06-01',
+      projectionTo: '2026-06-30',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      includeCosts: false,
+    });
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(11);
+    expect(bundle.rewardCategoryElections).toHaveLength(1);
+    const savedRequest = (
+      bundle.optimizerRuns?.[0] as { request?: { categoryElections?: unknown[] } }
+    )?.request;
+    expect(savedRequest?.categoryElections).toHaveLength(1);
+    await backend.deleteRewardCategoryElection(election.id);
+    await backend.importData(bundle);
+    expect(await backend.listRewardCategoryElections()).toHaveLength(1);
   });
 
   it('can archive, rerun, and delete an immutable saved run', async () => {

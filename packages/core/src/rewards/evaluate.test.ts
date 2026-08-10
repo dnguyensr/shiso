@@ -4,6 +4,7 @@ import {
   optimizeCatchAllPortfolio,
   optimizeCatchAllPortfolioTimeline,
 } from './evaluate.js';
+import type { RewardCategoryId } from './categories.js';
 import type { RewardProductTimeline, RewardProductVersion, RewardSpendItem } from './types.js';
 
 const period = { from: '2026-01-01', to: '2026-12-31' } as const;
@@ -37,8 +38,19 @@ function product(
   };
 }
 
-function spend(id: string, amountMinor: number, date = '2026-06-15'): RewardSpendItem {
-  return { id, date, amountMinor, currency: 'USD' };
+function spend(
+  id: string,
+  amountMinor: number,
+  date = '2026-06-15',
+  rewardCategoryId?: RewardCategoryId,
+): RewardSpendItem {
+  return {
+    id,
+    date,
+    amountMinor,
+    currency: 'USD',
+    ...(rewardCategoryId ? { rewardCategoryId } : {}),
+  };
 }
 
 describe('evaluateRewardProduct', () => {
@@ -172,6 +184,81 @@ describe('evaluateRewardProduct', () => {
     });
     expect(met.grossRewardMinor).toBe(3_000);
     expect(met.status).toBe('eligible');
+  });
+
+  it('evaluates category-scoped rules through effective-dated elections', () => {
+    const categoryCard = product('category-card', 1, {
+      baseRuleId: 'bonus',
+      rules: [
+        {
+          id: 'bonus',
+          kind: 'bonus',
+          scope: 'reward_categories',
+          categoryIds: ['groceries'],
+          electionKey: 'quarterly-bonus',
+          earnRate: { numerator: 3, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          fallbackRuleId: 'base',
+        },
+        {
+          id: 'base',
+          kind: 'base',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 1, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+    });
+    const selected = evaluateRewardProduct(
+      categoryCard,
+      [
+        spend('groceries', 100_000, '2026-06-15', 'groceries'),
+        spend('dining', 100_000, '2026-06-16', 'dining'),
+      ],
+      {
+        period,
+        categoryElections: [
+          {
+            key: 'quarterly-bonus',
+            effectiveFrom: '2026-04-01',
+            effectiveTo: '2026-06-30',
+            categoryIds: ['groceries'],
+            maxSelections: 1,
+          },
+        ],
+      },
+    );
+    expect(selected.status).toBe('eligible');
+    expect(selected.grossRewardMinor).toBe(4_000);
+    expect(selected.segments.map((segment) => segment.ruleId)).toEqual(['bonus', 'base']);
+
+    const missingElection = evaluateRewardProduct(
+      categoryCard,
+      [spend('groceries', 100_000, '2026-06-15', 'groceries')],
+      { period },
+    );
+    expect(missingElection.grossRewardMinor).toBe(1_000);
+    expect(missingElection.status).toBe('provisional');
+    expect(missingElection.warnings.some((item) => item.code === 'MISSING_CATEGORY_ELECTION')).toBe(
+      true,
+    );
+
+    const missingCategory = evaluateRewardProduct(categoryCard, [spend('unknown', 100_000)], {
+      period,
+      categoryElections: [
+        {
+          key: 'quarterly-bonus',
+          effectiveFrom: '2026-04-01',
+          effectiveTo: '2026-06-30',
+          categoryIds: ['groceries'],
+        },
+      ],
+    });
+    expect(missingCategory.grossRewardMinor).toBe(1_000);
+    expect(missingCategory.status).toBe('provisional');
+    expect(missingCategory.warnings.some((item) => item.code === 'MISSING_CATEGORY')).toBe(true);
   });
 
   it('subtracts required annual costs and supports prorated scenarios', () => {

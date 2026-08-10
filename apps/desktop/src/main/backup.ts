@@ -25,6 +25,7 @@ import {
   rewardCaps,
   rewardCurrencies,
   rewardCategoryOverrides,
+  rewardCategoryElections,
   rewardRules,
   rules,
   securities,
@@ -36,8 +37,8 @@ import {
 } from './db/schema.js';
 import type { ExportBundle } from '../shared/api.js';
 
-const EXPORT_VERSION = 10;
-export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+const EXPORT_VERSION = 11;
+export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 
 type BundleTable = Exclude<keyof ExportBundle, 'version' | 'exportedAt'>;
 type ColumnShape = {
@@ -78,6 +79,7 @@ const BUNDLE_TABLES = [
   ['accountRewardProfiles', accountRewardProfiles, 9],
   ['optimizerRuns', optimizerRuns, 9],
   ['rewardCategoryOverrides', rewardCategoryOverrides, 10],
+  ['rewardCategoryElections', rewardCategoryElections, 11],
 ] as const satisfies readonly (readonly [BundleTable, unknown, number])[];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { REWARD_CATEGORIES, resolveRewardCategory } from './categories.js';
+import { parseRewardCategoryElection } from './types.js';
 
 describe('reward category taxonomy', () => {
   it('keeps stable unique IDs distinct from budgeting categories', () => {
@@ -70,5 +71,26 @@ describe('reward category taxonomy', () => {
       expect.arrayContaining(['groceries', 'online_retail']),
     );
     expect(result.ambiguous).toBe(true);
+  });
+
+  it('validates effective-dated election ranges and selection limits', () => {
+    expect(
+      parseRewardCategoryElection({
+        key: 'quarterly-bonus',
+        effectiveFrom: '2026-01-01',
+        effectiveTo: '2026-03-31',
+        categoryIds: ['groceries'],
+        maxSelections: 1,
+      }),
+    ).toMatchObject({ key: 'quarterly-bonus', categoryIds: ['groceries'] });
+    expect(() =>
+      parseRewardCategoryElection({
+        key: 'invalid',
+        effectiveFrom: '2026-04-01',
+        effectiveTo: '2026-03-31',
+        categoryIds: ['groceries', 'groceries'],
+        maxSelections: 1,
+      }),
+    ).toThrow();
   });
 });

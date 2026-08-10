@@ -1,4 +1,5 @@
 import type { RewardProductVersion } from './types.js';
+import { REWARD_CATEGORIES } from './categories.js';
 
 export interface RewardCatalogProduct {
   id: string;
@@ -25,6 +26,7 @@ export type RewardCatalogIssueCode =
   | 'RULE_CYCLE'
   | 'INVALID_RATIO'
   | 'INVALID_CAP'
+  | 'INVALID_CATEGORY_RULE'
   | 'DUPLICATE_COST_ID'
   | 'MISSING_SOURCE'
   | 'DUPLICATE_SOURCE_ID'
@@ -217,6 +219,47 @@ export function validateRewardCatalog(
             issue(
               'INVALID_RATIO',
               `Rule ${rule.id} has an invalid earn or redemption ratio`,
+              ruleContext,
+            ),
+          );
+        if (rule.scope === 'reward_categories') {
+          if (!rule.categoryIds || rule.categoryIds.length === 0)
+            issues.push(
+              issue(
+                'INVALID_CATEGORY_RULE',
+                `Category rule ${rule.id} must name at least one reward category`,
+                ruleContext,
+              ),
+            );
+          else {
+            const knownCategoryIds = new Set(REWARD_CATEGORIES.map((category) => category.id));
+            const seenCategoryIds = new Set<string>();
+            for (const categoryId of rule.categoryIds) {
+              if (!knownCategoryIds.has(categoryId))
+                issues.push(
+                  issue(
+                    'INVALID_CATEGORY_RULE',
+                    `Category rule ${rule.id} references unknown reward category ${categoryId}`,
+                    ruleContext,
+                  ),
+                );
+              if (seenCategoryIds.has(categoryId))
+                issues.push(
+                  issue(
+                    'INVALID_CATEGORY_RULE',
+                    `Category rule ${rule.id} repeats reward category ${categoryId}`,
+                    ruleContext,
+                  ),
+                );
+              seenCategoryIds.add(categoryId);
+            }
+          }
+        }
+        if (rule.electionKey && rule.scope !== 'reward_categories')
+          issues.push(
+            issue(
+              'INVALID_CATEGORY_RULE',
+              `Rule ${rule.id} references an election but is not category-scoped`,
               ruleContext,
             ),
           );

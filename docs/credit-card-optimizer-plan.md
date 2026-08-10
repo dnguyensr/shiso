@@ -5,7 +5,7 @@ Status: Phase 1 engineering complete; Phase 2 foundation in progress; manual rev
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
-Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, migration 14, and backup version 10 compatibility. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
+Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, and backup version 11 compatibility. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
 
 ## Decision summary
 
@@ -308,7 +308,9 @@ Migration 13 should establish the stable identity/version/run boundary even thou
 | `catalog_sources`          | Official URL, title, retrieved/reviewed dates, effective-date evidence, content hash | At least one primary source per verified economic fact set    |
 | `product_version_sources`  | Many-to-many source linkage                                                          | Preserves evidence for each version                           |
 | `account_product_links`    | Shiso account to product/variant mapping                                             | One active link per account, with optional pinned version     |
-| `account_reward_profiles`  | Effective-dated user facts/elections/valuation settings                              | Basic prerequisite answers now; category elections later      |
+| `account_reward_profiles`  | Effective-dated user facts and valuation settings                                    | Basic prerequisite answers only in the baseline slice         |
+| `reward_category_overrides` | User mapping overrides for stable reward categories                                | Enabled, normalized, and backed up in Phase 2 foundation      |
+| `reward_category_elections` | Effective-dated selectable-category enrollment snapshots                            | Enabled for category-scoped rules; issuer templates follow    |
 | `optimizer_runs`           | Immutable request/result snapshot                                                    | Engine/catalog version, inputs, outputs, warnings, timestamps |
 
 Use text UUIDs/stable slugs for catalog-owned IDs and integer local IDs only where appropriate. All monetary values remain integer minor units. Rational earn/redemption values use integer numerator/denominator columns. JSON fields always carry an explicit `schemaVersion` and are parsed through Zod before use.
@@ -328,7 +330,7 @@ Database constraints and validators must enforce:
 
 ### Backup and restore
 
-The current portable bundle is version 10. The Phase 1 optimizer schema raised it to version 9 with catalog, custom product, account mapping/profile, and optimizer run tables; Phase 2 adds reward-category overrides in version 10. Older v1-v8 backups restore with empty optimizer data, and v9 backups restore with empty category overrides. Restore order must preserve product/version/rule dependencies before account links, runs, and category mappings.
+The current portable bundle is version 11. The Phase 1 optimizer schema raised it to version 9 with catalog, custom product, account mapping/profile, and optimizer run tables; Phase 2 adds reward-category overrides in version 10 and effective-dated elections in version 11. Older v1-v8 backups restore with empty optimizer data, v9 backups restore with empty category overrides and v10 backups restore with empty elections. Restore order must preserve product/version/rule dependencies before account links, runs, category mappings, and elections.
 
 Although built-in facts can be reseeded, include the exact referenced versions and source metadata in backups so a restored saved run remains explainable even after the bundled catalog advances. Device-local secrets remain excluded; this feature introduces none.
 
@@ -530,7 +532,7 @@ Exit: the user can compare a single other catch-all card against their current o
 - Add docs and fixture-based screenshots.
 
 Implementation note: the Phase 1 release gate, catalog review reports, v10 E2E
-backup assertion, expanded 12-test optimizer/Electron path, and baseline
+backup assertion, expanded 13-test optimizer/Electron path, and baseline
 performance guard are now documented in
 [credit-card-optimizer-release-checklist.md](credit-card-optimizer-release-checklist.md).
 The Electron E2E/build gate has been verified on the native/display environment
@@ -603,11 +605,12 @@ Exit: all acceptance criteria below pass and every catalog entry has been reveri
 
 ### Phase 2: category and selectable-category optimizer
 
-The foundation slice is implemented: stable category IDs are separate from editable budgeting labels; MCC, merchant, description, and budget evidence produce deterministic confidence/candidate explanations; user overrides are normalized, upserted, validated, and backed up; and old backups restore with an empty override set. The remaining Phase 2 work builds category-aware reward rules on top of this boundary.
+The foundation slice is implemented: stable category IDs are separate from editable budgeting labels; MCC, merchant, description, and budget evidence produce deterministic confidence/candidate explanations; user overrides are normalized, upserted, validated, and backed up; category-scoped rules support shared caps and effective-dated elections; and old backups restore with empty category state. The remaining Phase 2 work adds issuer-specific selectable-rule templates and routing UX on top of this boundary.
 
 - Introduce a stable reward-category taxonomy distinct from Shiso's budgeting categories. **Foundation complete.**
 - Add confidence-scored mappings from Shiso category, merchant, and available description evidence to reward category/MCC behavior. **Foundation complete.**
 - Allow user overrides and merchant-specific exceptions. **Foundation complete.**
+- Add category-scoped rules, shared-cap behavior, and effective-dated election context. **Foundation complete.**
 - Enable rotating categories, quarterly enrollment, monthly elections, “choose N” rules, effective-dated selections, shared caps, and activation reminders.
 - Add PayPal Debit and U.S. Bank-style selectable rules only after their election/cap semantics pass fixtures.
 - Optimize routing per category while retaining the catch-all fallback engine.

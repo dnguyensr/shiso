@@ -466,6 +466,22 @@ CREATE UNIQUE INDEX uniq_reward_category_override_scope_value
   ON reward_category_overrides(scope, match_value);
 `;
 
+const REWARD_CATEGORY_ELECTIONS = /* sql */ `
+CREATE TABLE reward_category_elections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  election_key TEXT NOT NULL,
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  category_ids TEXT NOT NULL,
+  max_selections INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX uniq_reward_category_election_key_date
+  ON reward_category_elections(election_key, effective_from);
+CREATE INDEX idx_reward_category_election_effective
+  ON reward_category_elections(election_key, effective_from);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -481,4 +497,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 12, name: 'immutable-import-identity', sql: IMMUTABLE_IMPORT_IDENTITY },
   { version: 13, name: 'card-optimizer', sql: CARD_OPTIMIZER },
   { version: 14, name: 'reward-category-mapping', sql: REWARD_CATEGORY_MAPPING },
+  { version: 15, name: 'reward-category-elections', sql: REWARD_CATEGORY_ELECTIONS },
 ];
