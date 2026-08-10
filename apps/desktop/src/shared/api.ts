@@ -23,6 +23,10 @@ import type {
   RewardSelectionRequirement,
   RewardRatio,
   RewardValuationApplication,
+  RewardAcquisitionOffer,
+  RewardAcquisitionApplicationStatus,
+  RewardAcquisitionOwnershipStatus,
+  RewardAcquisitionBonusStatus,
 } from '@shiso/core';
 
 export type {
@@ -88,6 +92,7 @@ export interface CustomRewardProductVersionInput {
   capAmountMinor?: number;
   capPeriod?: Exclude<RewardCapPeriod, 'none'>;
   capAnchorDate?: string | null;
+  acquisitionOffers?: RewardAcquisitionOffer[];
 }
 
 export interface CreateCustomRewardProductInput extends CustomRewardProductVersionInput {
@@ -167,6 +172,42 @@ export interface SaveRewardValuationProfileInput {
   facts?: Record<string, RewardFactValue | undefined>;
   valuations: Record<string, RewardRatio>;
   allowedRedemptionOptionIds?: string[];
+}
+
+export interface RewardAcquisitionProfileDTO {
+  id: number;
+  accountId: number | null;
+  productId: string;
+  offerId: string | null;
+  applicationStatus: RewardAcquisitionApplicationStatus;
+  ownershipStatus: RewardAcquisitionOwnershipStatus;
+  applicationDate: string | null;
+  decisionDate: string | null;
+  accountOpenedDate: string | null;
+  issuerFacts: Record<string, RewardFactValue | undefined>;
+  bonusStatus: RewardAcquisitionBonusStatus;
+  bonusReceivedDate: string | null;
+  hardInquiryAccepted: boolean | null;
+  notes: string;
+  updatedAt: string;
+  product: RewardProductDTO | null;
+}
+
+export interface SaveRewardAcquisitionProfileInput {
+  id?: number;
+  accountId?: number | null;
+  productId: string;
+  offerId?: string | null;
+  applicationStatus?: RewardAcquisitionApplicationStatus;
+  ownershipStatus?: RewardAcquisitionOwnershipStatus;
+  applicationDate?: string | null;
+  decisionDate?: string | null;
+  accountOpenedDate?: string | null;
+  issuerFacts?: Record<string, RewardFactValue | undefined>;
+  bonusStatus?: RewardAcquisitionBonusStatus;
+  bonusReceivedDate?: string | null;
+  hardInquiryAccepted?: boolean | null;
+  notes?: string;
 }
 
 export interface RewardSpendPreviewItemDTO {
@@ -744,6 +785,7 @@ export interface ExportBundle {
   productVersionSources?: unknown[];
   accountProductLinks?: unknown[];
   accountRewardProfiles?: unknown[];
+  accountAcquisitionProfiles?: unknown[];
   optimizerRuns?: unknown[];
   rewardCategoryOverrides?: unknown[];
   rewardCategoryElections?: unknown[];
@@ -792,6 +834,11 @@ export interface ShisoApi {
     input: SaveRewardValuationProfileInput,
   ): Promise<RewardValuationProfileDTO>;
   deleteRewardValuationProfile(id: number): Promise<void>;
+  listRewardAcquisitionProfiles(accountId?: number): Promise<RewardAcquisitionProfileDTO[]>;
+  saveRewardAcquisitionProfile(
+    input: SaveRewardAcquisitionProfileInput,
+  ): Promise<RewardAcquisitionProfileDTO>;
+  deleteRewardAcquisitionProfile(id: number): Promise<void>;
   /** Evaluate and persist a versioned baseline optimizer run. */
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
@@ -973,6 +1020,9 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'listRewardValuationProfiles',
   'saveRewardValuationProfile',
   'deleteRewardValuationProfile',
+  'listRewardAcquisitionProfiles',
+  'saveRewardAcquisitionProfile',
+  'deleteRewardAcquisitionProfile',
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',

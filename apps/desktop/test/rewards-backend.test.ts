@@ -383,7 +383,7 @@ describe('credit-card rewards backend', () => {
     const listed = await backend.listRewardCategoryOverrides();
     expect(listed).toHaveLength(2);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(11);
+    expect(bundle.version).toBe(12);
     expect(bundle.rewardCategoryOverrides).toHaveLength(2);
 
     await backend.deleteRewardCategoryOverride(updated.id);
@@ -474,7 +474,7 @@ describe('credit-card rewards backend', () => {
       includeCosts: false,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(11);
+    expect(bundle.version).toBe(12);
     expect(bundle.rewardCategoryElections).toHaveLength(1);
     const savedRequest = (
       bundle.optimizerRuns?.[0] as { request?: { categoryElections?: unknown[] } }
@@ -596,6 +596,63 @@ describe('credit-card rewards backend', () => {
       includeCosts: false,
     });
     expect(pinnedRun.result.portfolio.netRewardMinor).toBe(300);
+  });
+
+  it('persists versioned acquisition offers and application eligibility profiles', async () => {
+    const offer = {
+      id: 'welcome-2026',
+      label: 'Welcome offer',
+      status: 'available' as const,
+      effectiveFrom: '2026-01-01',
+      effectiveTo: '2026-12-31',
+      minimumSpendMinor: 300_000,
+      spendWindowDays: 90,
+      bonus: {
+        rewardCurrencyId: 'cash-usd',
+        units: { numerator: 75_000, denominator: 1 },
+      },
+      firstYearFeeWaiverMinor: 9_500,
+      requirements: [{ key: 'issuerBonusHistory', label: 'No recent issuer bonus' }],
+    };
+    const product = await backend.createCustomRewardProduct({
+      issuer: 'Acquisition Bank',
+      displayName: 'Welcome Card',
+      effectiveFrom: '2026-01-01',
+      baselineRateBps: 200,
+      acquisitionOffers: [offer],
+    });
+    expect(product.versions[0]?.acquisitionOffers).toEqual([offer]);
+    const account = await backend.createAccount({ name: 'Welcome card', type: 'credit_card' });
+    const profile = await backend.saveRewardAcquisitionProfile({
+      accountId: account.id,
+      productId: product.id,
+      offerId: offer.id,
+      applicationStatus: 'planned',
+      ownershipStatus: 'not_owned',
+      issuerFacts: { issuerBonusHistory: false },
+      bonusStatus: 'unknown',
+      hardInquiryAccepted: true,
+      notes: 'Review before applying',
+    });
+    expect(profile).toMatchObject({
+      accountId: account.id,
+      productId: product.id,
+      offerId: offer.id,
+      applicationStatus: 'planned',
+      issuerFacts: { issuerBonusHistory: false },
+      hardInquiryAccepted: true,
+    });
+    expect(await backend.listRewardAcquisitionProfiles(account.id)).toHaveLength(1);
+    expect(await backend.listRewardAcquisitionProfiles()).toHaveLength(1);
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(12);
+    expect(bundle.accountAcquisitionProfiles).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: profile.id, productId: product.id })]),
+    );
+    await backend.deleteRewardAcquisitionProfile(profile.id);
+    expect(await backend.listRewardAcquisitionProfiles()).toHaveLength(0);
+    await backend.importData(bundle);
+    expect(await backend.listRewardAcquisitionProfiles(account.id)).toHaveLength(1);
   });
 
   it('supports a custom legacy debit-card product', async () => {

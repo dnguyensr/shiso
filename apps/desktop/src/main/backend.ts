@@ -34,6 +34,8 @@ import {
   REWARD_CATEGORIES,
   optimizeCatchAllPortfolioTimeline,
   parseRewardCategoryElection,
+  parseRewardAcquisitionProfile,
+  parseRewardAcquisitionOffer,
   parseRewardValuationProfile,
   resolveRewardCategory,
   fnv1a64,
@@ -62,6 +64,7 @@ import {
   accounts,
   accountProductLinks,
   accountRewardProfiles,
+  accountAcquisitionProfiles,
   adapters,
   attachments,
   bills,
@@ -163,6 +166,8 @@ import type {
   SetAccountProductLinkInput,
   RewardValuationProfileDTO,
   SaveRewardValuationProfileInput,
+  RewardAcquisitionProfileDTO,
+  SaveRewardAcquisitionProfileInput,
 } from '../shared/api.js';
 
 /**
@@ -447,6 +452,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           calculation: version.calculation as RewardProductVersion['calculation'],
           dataQuality: version.dataQuality,
           rules,
+          acquisitionOffers: Array.isArray(version.acquisitionOffers)
+            ? version.acquisitionOffers.map((offer) => parseRewardAcquisitionOffer(offer))
+            : undefined,
           costs: costs.length > 0 ? costs : undefined,
         } as RewardProductVersion;
       });
@@ -623,6 +631,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       throw new Error('Cardmember-year caps require an anchor date');
     if (input.capAnchorDate)
       assertDateRange(input.capAnchorDate, input.capAnchorDate, 'Cap anchor');
+    const offerIds = new Set<string>();
+    for (const offer of input.acquisitionOffers ?? []) {
+      const parsed = parseRewardAcquisitionOffer(offer);
+      if (offerIds.has(parsed.id)) throw new Error(`Duplicate acquisition offer: ${parsed.id}`);
+      offerIds.add(parsed.id);
+    }
   };
 
   const customVersionRows = (
@@ -654,6 +668,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         supersedesVersionId: null,
         baseRuleId,
         calculation: { granularity: 'per_transaction', rounding: 'nearest' },
+        acquisitionOffers: input.acquisitionOffers ?? [],
         dataQuality: 'user_supplied',
         contentHash: fnv1a64(JSON.stringify(input)),
       },
@@ -1200,6 +1215,143 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const deleteRewardValuationProfile = async (id: number): Promise<void> => {
     const result = db.delete(accountRewardProfiles).where(eq(accountRewardProfiles.id, id)).run();
     if (result.changes === 0) throw new Error(`Reward valuation profile not found: ${id}`);
+  };
+
+  const toRewardAcquisitionProfileDTO = (
+    row: typeof accountAcquisitionProfiles.$inferSelect,
+  ): RewardAcquisitionProfileDTO => {
+    const profile = parseRewardAcquisitionProfile({
+      productId: row.productId,
+      ...(row.offerId ? { offerId: row.offerId } : {}),
+      applicationStatus: row.applicationStatus,
+      ownershipStatus: row.ownershipStatus,
+      ...(row.applicationDate ? { applicationDate: row.applicationDate } : {}),
+      ...(row.decisionDate ? { decisionDate: row.decisionDate } : {}),
+      ...(row.accountOpenedDate ? { accountOpenedDate: row.accountOpenedDate } : {}),
+      issuerFacts: (row.issuerFacts ?? {}) as Record<string, boolean | string | number | undefined>,
+      bonusStatus: row.bonusStatus,
+      ...(row.bonusReceivedDate ? { bonusReceivedDate: row.bonusReceivedDate } : {}),
+      ...(row.hardInquiryAccepted === null ? {} : { hardInquiryAccepted: row.hardInquiryAccepted }),
+      notes: row.notes,
+    });
+    const product = loadRewardProduct(row.productId);
+    return {
+      id: row.id,
+      accountId: row.accountId,
+      productId: profile.productId,
+      offerId: profile.offerId ?? null,
+      applicationStatus: profile.applicationStatus,
+      ownershipStatus: profile.ownershipStatus,
+      applicationDate: profile.applicationDate ?? null,
+      decisionDate: profile.decisionDate ?? null,
+      accountOpenedDate: profile.accountOpenedDate ?? null,
+      issuerFacts: { ...profile.issuerFacts },
+      bonusStatus: profile.bonusStatus,
+      bonusReceivedDate: profile.bonusReceivedDate ?? null,
+      hardInquiryAccepted:
+        profile.hardInquiryAccepted === undefined ? null : profile.hardInquiryAccepted,
+      notes: profile.notes ?? '',
+      updatedAt: row.updatedAt,
+      product: product ? rewardProductDTO(product) : null,
+    };
+  };
+
+  const listRewardAcquisitionProfiles = async (
+    accountId?: number,
+  ): Promise<RewardAcquisitionProfileDTO[]> => {
+    const rows =
+      accountId !== undefined
+        ? db
+            .select()
+            .from(accountAcquisitionProfiles)
+            .where(eq(accountAcquisitionProfiles.accountId, accountId))
+            .orderBy(asc(accountAcquisitionProfiles.productId), asc(accountAcquisitionProfiles.id))
+            .all()
+        : db
+            .select()
+            .from(accountAcquisitionProfiles)
+            .orderBy(asc(accountAcquisitionProfiles.productId), asc(accountAcquisitionProfiles.id))
+            .all();
+    return rows.map(toRewardAcquisitionProfileDTO);
+  };
+
+  const saveRewardAcquisitionProfile = async (
+    input: SaveRewardAcquisitionProfileInput,
+  ): Promise<RewardAcquisitionProfileDTO> => {
+    const product = loadRewardProduct(input.productId);
+    if (!product) throw new Error(`Unknown reward product: ${input.productId}`);
+    if (input.accountId !== undefined && input.accountId !== null) {
+      const account = db.select().from(accounts).where(eq(accounts.id, input.accountId)).get();
+      if (!account) throw new Error(`Account not found: ${input.accountId}`);
+      if (account.type !== 'credit_card' && account.type !== 'debit_card')
+        throw new Error('Acquisition profiles require a credit-card or debit-card account');
+    }
+    if (input.offerId) {
+      const offerExists = product.versions.some((version) =>
+        (version.acquisitionOffers ?? []).some((offer) => offer.id === input.offerId),
+      );
+      if (!offerExists)
+        throw new Error(`Acquisition offer ${input.offerId} does not belong to ${input.productId}`);
+    }
+    const parsed = parseRewardAcquisitionProfile({
+      productId: input.productId,
+      ...(input.offerId ? { offerId: input.offerId } : {}),
+      applicationStatus: input.applicationStatus ?? 'unknown',
+      ownershipStatus: input.ownershipStatus ?? 'unknown',
+      ...(input.applicationDate ? { applicationDate: input.applicationDate } : {}),
+      ...(input.decisionDate ? { decisionDate: input.decisionDate } : {}),
+      ...(input.accountOpenedDate ? { accountOpenedDate: input.accountOpenedDate } : {}),
+      issuerFacts: input.issuerFacts ?? {},
+      bonusStatus: input.bonusStatus ?? 'unknown',
+      ...(input.bonusReceivedDate ? { bonusReceivedDate: input.bonusReceivedDate } : {}),
+      ...(input.hardInquiryAccepted === undefined || input.hardInquiryAccepted === null
+        ? {}
+        : { hardInquiryAccepted: input.hardInquiryAccepted }),
+      notes: input.notes?.trim() ?? '',
+    });
+    const existing = input.id
+      ? db
+          .select()
+          .from(accountAcquisitionProfiles)
+          .where(eq(accountAcquisitionProfiles.id, input.id))
+          .get()
+      : undefined;
+    if (existing && existing.productId !== input.productId)
+      throw new Error('Acquisition profile does not belong to the selected product');
+    const values = {
+      accountId: input.accountId ?? null,
+      productId: parsed.productId,
+      offerId: parsed.offerId ?? null,
+      applicationStatus: parsed.applicationStatus,
+      ownershipStatus: parsed.ownershipStatus,
+      applicationDate: parsed.applicationDate ?? null,
+      decisionDate: parsed.decisionDate ?? null,
+      accountOpenedDate: parsed.accountOpenedDate ?? null,
+      issuerFacts: { ...parsed.issuerFacts },
+      bonusStatus: parsed.bonusStatus,
+      bonusReceivedDate: parsed.bonusReceivedDate ?? null,
+      hardInquiryAccepted: parsed.hardInquiryAccepted ?? null,
+      notes: parsed.notes ?? '',
+      updatedAt: new Date().toISOString(),
+    };
+    const row = existing
+      ? db
+          .update(accountAcquisitionProfiles)
+          .set(values)
+          .where(eq(accountAcquisitionProfiles.id, existing.id))
+          .returning()
+          .get()
+      : db.insert(accountAcquisitionProfiles).values(values).returning().get();
+    if (!row) throw new Error('Failed to save acquisition profile');
+    return toRewardAcquisitionProfileDTO(row);
+  };
+
+  const deleteRewardAcquisitionProfile = async (id: number): Promise<void> => {
+    const result = db
+      .delete(accountAcquisitionProfiles)
+      .where(eq(accountAcquisitionProfiles.id, id))
+      .run();
+    if (result.changes === 0) throw new Error(`Acquisition profile not found: ${id}`);
   };
 
   const categoryElectionsForRun = (input: RewardOptimizerRunInput): RewardCategoryElection[] => {
@@ -3749,14 +3901,15 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 11;
+  const EXPORT_VERSION = 12;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
   // `securities`/`investmentTransactions` (each defaults to empty); v6 predates
   // positions snapshots; v7 predates immutable import fingerprints; v9 adds
   // the card optimizer catalog, mappings, and saved runs; v10 adds category
-  // mapping overrides; v11 adds effective-dated category elections.
+  // mapping overrides; v11 adds effective-dated category elections; v12 adds
+  // acquisition application profiles.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -3788,6 +3941,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     productVersionSources: db.select().from(productVersionSources).all(),
     accountProductLinks: db.select().from(accountProductLinks).all(),
     accountRewardProfiles: db.select().from(accountRewardProfiles).all(),
+    accountAcquisitionProfiles: db.select().from(accountAcquisitionProfiles).all(),
     optimizerRuns: db.select().from(optimizerRuns).all(),
     rewardCategoryOverrides: db.select().from(rewardCategoryOverrides).all(),
     rewardCategoryElections: db.select().from(rewardCategoryElections).all(),
@@ -3802,6 +3956,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       db.delete(optimizerRuns).run();
       db.delete(rewardCategoryElections).run();
       db.delete(rewardCategoryOverrides).run();
+      db.delete(accountAcquisitionProfiles).run();
       db.delete(accountRewardProfiles).run();
       db.delete(accountProductLinks).run();
       db.delete(productVersionSources).run();
@@ -3927,6 +4082,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         db.insert(accountProductLinks).values(r).run();
       for (const r of rows<typeof accountRewardProfiles.$inferInsert>(bundle.accountRewardProfiles))
         db.insert(accountRewardProfiles).values(r).run();
+      for (const r of rows<typeof accountAcquisitionProfiles.$inferInsert>(
+        bundle.accountAcquisitionProfiles,
+      ))
+        db.insert(accountAcquisitionProfiles).values(r).run();
       for (const r of rows<typeof optimizerRuns.$inferInsert>(bundle.optimizerRuns))
         db.insert(optimizerRuns).values(r).run();
       for (const r of rows<typeof rewardCategoryOverrides.$inferInsert>(
@@ -3970,6 +4129,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     listRewardValuationProfiles,
     saveRewardValuationProfile,
     deleteRewardValuationProfile,
+    listRewardAcquisitionProfiles,
+    saveRewardAcquisitionProfile,
+    deleteRewardAcquisitionProfile,
     runRewardOptimizer,
     listRewardOptimizerRuns,
     getRewardOptimizerRun,

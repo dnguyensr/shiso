@@ -212,7 +212,7 @@ describe('investment import (brokerage phase step 2)', () => {
   it('round-trips securities and investment_transactions through export/import', async () => {
     await importSchwab();
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(11);
+    expect(bundle.version).toBe(12);
     expect(bundle.securities).toHaveLength(2);
     expect(bundle.investmentTransactions).toHaveLength(4);
 
@@ -442,7 +442,7 @@ describe('investment import (brokerage phase step 2)', () => {
     expect(report.accountValue).toBe(129_384);
   });
 
-  it('round-trips positions snapshots through a version 11 backup', async () => {
+  it('round-trips positions snapshots through the current backup format', async () => {
     const acct = await importSchwab();
     await backend.commitPositionsImport({
       accountId: acct.id,
@@ -1677,7 +1677,7 @@ describe('bills', () => {
     });
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(11);
+    expect(bundle.version).toBe(12);
     await backend.deleteBill(bill.id);
     expect(await backend.listBills()).toHaveLength(0);
 
@@ -1842,7 +1842,7 @@ describe('attachments', () => {
       data: HELLO,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(11);
+    expect(bundle.version).toBe(12);
     expect(bundle.attachments).toHaveLength(1);
 
     await backend.importData(bundle);

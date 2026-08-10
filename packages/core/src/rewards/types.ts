@@ -138,6 +138,63 @@ export interface RewardRequirement {
   expected?: RewardFactValue;
 }
 
+/** A fixed reward paid after an acquisition offer's qualifying spend is met. */
+export interface RewardAcquisitionBonus {
+  rewardCurrencyId: string;
+  /** Reward units granted once, represented exactly as a ratio. */
+  units: RewardRatio;
+}
+
+export type RewardAcquisitionOfferStatus = 'available' | 'targeted' | 'expired' | 'unknown';
+
+/** Spend filters that determine which purchases count toward an acquisition offer. */
+export interface RewardAcquisitionQualification {
+  rewardCategoryIds?: readonly RewardCategoryId[];
+  excludedRewardCategoryIds?: readonly RewardCategoryId[];
+  /** Currency codes accepted by the issuer for the minimum-spend window. */
+  currencies?: readonly string[];
+}
+
+/** Versioned issuer offer terms; evaluation is intentionally deferred to Phase 4C. */
+export interface RewardAcquisitionOffer {
+  id: string;
+  label: string;
+  status: RewardAcquisitionOfferStatus;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  minimumSpendMinor: number;
+  spendWindowDays: number;
+  bonus?: RewardAcquisitionBonus;
+  qualification?: RewardAcquisitionQualification;
+  payoutDelayDays?: number;
+  firstYearFeeWaiverMinor?: number;
+  downgradeProductId?: string;
+  requirements?: readonly RewardRequirement[];
+}
+
+export type RewardAcquisitionApplicationStatus =
+  'unknown' | 'not_applied' | 'planned' | 'applied' | 'approved' | 'declined';
+
+export type RewardAcquisitionOwnershipStatus = 'unknown' | 'not_owned' | 'owned' | 'closed';
+
+export type RewardAcquisitionBonusStatus = 'unknown' | 'not_received' | 'received';
+
+/** User-entered facts used to assess an acquisition offer without guessing. */
+export interface RewardAcquisitionProfile {
+  productId: string;
+  offerId?: string;
+  applicationStatus: RewardAcquisitionApplicationStatus;
+  ownershipStatus: RewardAcquisitionOwnershipStatus;
+  applicationDate?: string;
+  decisionDate?: string;
+  accountOpenedDate?: string;
+  issuerFacts: Readonly<Record<string, RewardFactValue | undefined>>;
+  bonusStatus: RewardAcquisitionBonusStatus;
+  bonusReceivedDate?: string;
+  hardInquiryAccepted?: boolean;
+  notes?: string;
+}
+
 export type RewardCalculationGranularity = 'per_transaction' | 'per_period' | 'aggregate';
 export type RewardRoundingMode = 'floor' | 'nearest' | 'ceil';
 
@@ -205,6 +262,7 @@ export interface RewardProductVersion {
   rules: readonly RewardRule[];
   redemptionOptions?: readonly RewardRedemptionOption[];
   activationWorkflows?: readonly RewardActivationWorkflow[];
+  acquisitionOffers?: readonly RewardAcquisitionOffer[];
   costs?: readonly ProductCost[];
   calculation?: RewardCalculation;
   sources?: readonly ProductSource[];
@@ -451,6 +509,84 @@ const isoDateSchema = z
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine((value) => Number.isFinite(Date.parse(`${value}T00:00:00Z`)), 'Invalid ISO date');
 
+const acquisitionQualificationSchema: z.ZodType<RewardAcquisitionQualification> = z
+  .object({
+    rewardCategoryIds: z.array(rewardCategoryIdSchema).min(1).optional(),
+    excludedRewardCategoryIds: z.array(rewardCategoryIdSchema).min(1).optional(),
+    currencies: z.array(z.string().length(3)).min(1).optional(),
+  })
+  .superRefine((value, context) => {
+    const included = value.rewardCategoryIds ?? [];
+    const excluded = value.excludedRewardCategoryIds ?? [];
+    if (new Set(included).size !== included.length)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'rewardCategoryIds must be unique',
+      });
+    if (new Set(excluded).size !== excluded.length)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'excludedRewardCategoryIds must be unique',
+      });
+    if (included.some((categoryId) => excluded.includes(categoryId)))
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'A category cannot be both included and excluded',
+      });
+  });
+
+const acquisitionOfferSchema: z.ZodType<RewardAcquisitionOffer> = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    status: z.enum(['available', 'targeted', 'expired', 'unknown']),
+    effectiveFrom: isoDateSchema,
+    effectiveTo: isoDateSchema.optional(),
+    minimumSpendMinor: z.number().int().positive(),
+    spendWindowDays: z.number().int().positive(),
+    bonus: z.object({ rewardCurrencyId: z.string().min(1), units: ratioSchema }).optional(),
+    qualification: acquisitionQualificationSchema.optional(),
+    payoutDelayDays: z.number().int().nonnegative().optional(),
+    firstYearFeeWaiverMinor: z.number().int().nonnegative().optional(),
+    downgradeProductId: z.string().min(1).optional(),
+    requirements: z.array(requirementSchema).optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.effectiveTo && value.effectiveTo < value.effectiveFrom)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'effectiveTo precedes effectiveFrom',
+      });
+    const keys = (value.requirements ?? []).map((requirement) => requirement.key);
+    if (new Set(keys).size !== keys.length)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'requirements must be unique' });
+  });
+
+export const rewardAcquisitionProfileSchema: z.ZodType<RewardAcquisitionProfile> = z.object({
+  productId: z.string().min(1),
+  offerId: z.string().min(1).optional(),
+  applicationStatus: z.enum([
+    'unknown',
+    'not_applied',
+    'planned',
+    'applied',
+    'approved',
+    'declined',
+  ]),
+  ownershipStatus: z.enum(['unknown', 'not_owned', 'owned', 'closed']),
+  applicationDate: isoDateSchema.optional(),
+  decisionDate: isoDateSchema.optional(),
+  accountOpenedDate: isoDateSchema.optional(),
+  issuerFacts: z.record(z.union([z.boolean(), z.string(), z.number()]).optional()),
+  bonusStatus: z.enum(['unknown', 'not_received', 'received']),
+  bonusReceivedDate: isoDateSchema.optional(),
+  hardInquiryAccepted: z.boolean().optional(),
+  notes: z.string().optional(),
+});
+
+export const rewardAcquisitionOfferSchema: z.ZodType<RewardAcquisitionOffer> =
+  acquisitionOfferSchema;
+
 export const rewardCategoryElectionSchema: z.ZodType<RewardCategoryElection> = z
   .object({
     key: z.string().min(1),
@@ -556,6 +692,7 @@ export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.obj
   rules: z.array(ruleSchema),
   redemptionOptions: z.array(redemptionOptionSchema).optional(),
   activationWorkflows: z.array(activationWorkflowSchema).optional(),
+  acquisitionOffers: z.array(acquisitionOfferSchema).optional(),
   costs: z.array(costSchema).optional(),
   calculation: z
     .object({
@@ -570,6 +707,14 @@ export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.obj
 /** Validate a catalog/product version before it reaches the evaluator. */
 export function parseRewardProductVersion(value: unknown): RewardProductVersion {
   return rewardProductVersionSchema.parse(value);
+}
+
+export function parseRewardAcquisitionProfile(value: unknown): RewardAcquisitionProfile {
+  return rewardAcquisitionProfileSchema.parse(value);
+}
+
+export function parseRewardAcquisitionOffer(value: unknown): RewardAcquisitionOffer {
+  return rewardAcquisitionOfferSchema.parse(value);
 }
 
 /** Validate a user-supplied effective-dated category election. */

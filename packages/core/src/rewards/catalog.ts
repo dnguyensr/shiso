@@ -30,6 +30,8 @@ export type RewardCatalogIssueCode =
   | 'INVALID_REDEMPTION_OPTION'
   | 'DUPLICATE_TRANSFER_BONUS_ID'
   | 'INVALID_TRANSFER_TERMS'
+  | 'DUPLICATE_ACQUISITION_OFFER_ID'
+  | 'INVALID_ACQUISITION_OFFER'
   | 'INVALID_CAP'
   | 'INVALID_CATEGORY_RULE'
   | 'DUPLICATE_ACTIVATION_WORKFLOW_ID'
@@ -314,6 +316,96 @@ export function validateRewardCatalog(
               );
           }
         }
+      }
+      const acquisitionOfferIds = new Set<string>();
+      for (const offer of version.acquisitionOffers ?? []) {
+        if (acquisitionOfferIds.has(offer.id))
+          issues.push(
+            issue(
+              'DUPLICATE_ACQUISITION_OFFER_ID',
+              `Duplicate acquisition offer id: ${offer.id}`,
+              versionContext,
+            ),
+          );
+        acquisitionOfferIds.add(offer.id);
+        if (
+          !validIsoDate(offer.effectiveFrom) ||
+          (offer.effectiveTo !== undefined && !validIsoDate(offer.effectiveTo)) ||
+          (offer.effectiveTo !== undefined && offer.effectiveTo < offer.effectiveFrom) ||
+          !Number.isInteger(offer.minimumSpendMinor) ||
+          offer.minimumSpendMinor <= 0 ||
+          !Number.isInteger(offer.spendWindowDays) ||
+          offer.spendWindowDays <= 0 ||
+          (offer.payoutDelayDays !== undefined &&
+            (!Number.isInteger(offer.payoutDelayDays) || offer.payoutDelayDays < 0)) ||
+          (offer.firstYearFeeWaiverMinor !== undefined &&
+            (!Number.isInteger(offer.firstYearFeeWaiverMinor) || offer.firstYearFeeWaiverMinor < 0))
+        )
+          issues.push(
+            issue(
+              'INVALID_ACQUISITION_OFFER',
+              `Acquisition offer ${offer.id} has invalid dates, window, or fee terms`,
+              versionContext,
+            ),
+          );
+        if (
+          offer.bonus &&
+          (!Number.isInteger(offer.bonus.units.numerator) ||
+            offer.bonus.units.numerator <= 0 ||
+            !Number.isInteger(offer.bonus.units.denominator) ||
+            offer.bonus.units.denominator <= 0)
+        )
+          issues.push(
+            issue(
+              'INVALID_ACQUISITION_OFFER',
+              `Acquisition offer ${offer.id} has an invalid bonus ratio`,
+              versionContext,
+            ),
+          );
+        const requirementKeys = new Set<string>();
+        for (const requirement of offer.requirements ?? []) {
+          if (requirementKeys.has(requirement.key))
+            issues.push(
+              issue(
+                'INVALID_ACQUISITION_OFFER',
+                `Acquisition offer ${offer.id} repeats requirement ${requirement.key}`,
+                versionContext,
+              ),
+            );
+          requirementKeys.add(requirement.key);
+        }
+        const includedCategories = new Set(offer.qualification?.rewardCategoryIds ?? []);
+        const knownCategoryIds = new Set(REWARD_CATEGORIES.map((category) => category.id));
+        for (const categoryId of [
+          ...(offer.qualification?.rewardCategoryIds ?? []),
+          ...(offer.qualification?.excludedRewardCategoryIds ?? []),
+        ])
+          if (!knownCategoryIds.has(categoryId))
+            issues.push(
+              issue(
+                'INVALID_ACQUISITION_OFFER',
+                `Acquisition offer ${offer.id} references unknown reward category ${categoryId}`,
+                versionContext,
+              ),
+            );
+        for (const currency of offer.qualification?.currencies ?? [])
+          if (!/^[A-Z]{3}$/.test(currency))
+            issues.push(
+              issue(
+                'INVALID_ACQUISITION_OFFER',
+                `Acquisition offer ${offer.id} has an invalid currency code ${currency}`,
+                versionContext,
+              ),
+            );
+        for (const categoryId of offer.qualification?.excludedRewardCategoryIds ?? [])
+          if (includedCategories.has(categoryId))
+            issues.push(
+              issue(
+                'INVALID_ACQUISITION_OFFER',
+                `Acquisition offer ${offer.id} both includes and excludes ${categoryId}`,
+                versionContext,
+              ),
+            );
       }
       for (const rule of version.rules) {
         const ruleContext = { ...versionContext, ruleId: rule.id };

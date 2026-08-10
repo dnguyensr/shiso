@@ -224,6 +224,46 @@ describe('reward catalog validation', () => {
     );
   });
 
+  it('validates versioned acquisition offers and qualification rules', () => {
+    const product = BUILTIN_REWARD_CATALOG[0]!;
+    const version = product.versions[0]!;
+    const broken = {
+      ...version,
+      id: `${version.id}-acquisition-broken`,
+      acquisitionOffers: [
+        {
+          id: 'welcome-offer',
+          label: 'Welcome offer',
+          status: 'available' as const,
+          effectiveFrom: '2026-01-01',
+          effectiveTo: '2025-12-31',
+          minimumSpendMinor: 0,
+          spendWindowDays: 0,
+          qualification: {
+            rewardCategoryIds: ['travel'] as const,
+            excludedRewardCategoryIds: ['travel'] as const,
+          },
+          requirements: [
+            { key: 'history', label: 'History' },
+            { key: 'history', label: 'Duplicate history' },
+          ],
+        },
+        {
+          id: 'welcome-offer',
+          label: 'Duplicate offer',
+          status: 'available' as const,
+          effectiveFrom: '2026-01-01',
+          minimumSpendMinor: 100,
+          spendWindowDays: 30,
+        },
+      ],
+    };
+    const issues = validateRewardCatalog([{ ...product, versions: [broken] }]);
+    expect(issues.map((item) => item.code)).toEqual(
+      expect.arrayContaining(['DUPLICATE_ACQUISITION_OFFER_ID', 'INVALID_ACQUISITION_OFFER']),
+    );
+  });
+
   it('lists versions due for review and distinguishes missing sources', () => {
     const product = BUILTIN_REWARD_CATALOG[0]!;
     const version = product.versions[0]!;

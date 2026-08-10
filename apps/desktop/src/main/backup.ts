@@ -16,6 +16,7 @@ import {
   investmentTransactions,
   accountProductLinks,
   accountRewardProfiles,
+  accountAcquisitionProfiles,
   catalogSources,
   optimizerRuns,
   paymentProducts,
@@ -37,8 +38,8 @@ import {
 } from './db/schema.js';
 import type { ExportBundle } from '../shared/api.js';
 
-const EXPORT_VERSION = 11;
-export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+const EXPORT_VERSION = 12;
+export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
 type BundleTable = Exclude<keyof ExportBundle, 'version' | 'exportedAt'>;
 type ColumnShape = {
@@ -77,6 +78,7 @@ const BUNDLE_TABLES = [
   ['productVersionSources', productVersionSources, 9],
   ['accountProductLinks', accountProductLinks, 9],
   ['accountRewardProfiles', accountRewardProfiles, 9],
+  ['accountAcquisitionProfiles', accountAcquisitionProfiles, 12],
   ['optimizerRuns', optimizerRuns, 9],
   ['rewardCategoryOverrides', rewardCategoryOverrides, 10],
   ['rewardCategoryElections', rewardCategoryElections, 11],

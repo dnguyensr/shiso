@@ -2,6 +2,9 @@
 
 Status: Phase 1 engineering complete; Phase 2 foundation in progress; manual reviewer gate pending
 
+Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
+application/eligibility profiles, migration 16, and backup version 12 support.
+
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
@@ -330,7 +333,7 @@ Database constraints and validators must enforce:
 
 ### Backup and restore
 
-The current portable bundle is version 11. The Phase 1 optimizer schema raised it to version 9 with catalog, custom product, account mapping/profile, and optimizer run tables; Phase 2 adds reward-category overrides in version 10 and effective-dated elections in version 11. Older v1-v8 backups restore with empty optimizer data, v9 backups restore with empty category overrides and v10 backups restore with empty elections. Restore order must preserve product/version/rule dependencies before account links, runs, category mappings, and elections.
+The current portable bundle is version 12. The Phase 1 optimizer schema raised it to version 9 with catalog, custom product, account mapping/profile, and optimizer run tables; Phase 2 adds reward-category overrides in version 10 and effective-dated elections in version 11; Phase 4B adds acquisition application profiles in version 12. Older v1-v8 backups restore with empty optimizer data, v9 backups restore with empty category overrides, v10 backups restore with empty elections, and v11 backups restore with empty acquisition profiles. Restore order must preserve product/version/rule dependencies before account links, runs, category mappings, elections, and acquisition profiles.
 
 Although built-in facts can be reseeded, include the exact referenced versions and source metadata in backups so a restored saved run remains explainable even after the bundled catalog advances. Device-local secrets remain excluded; this feature introduces none.
 
@@ -668,6 +671,66 @@ Phase 3 is intentionally delivered as three reviewable manual commits:
 - Goals such as maximize first-year value, maximize ongoing value, no annual fee, at most N new cards, or minimum number of cards.
 - Constraint-solver optimization for thresholds and multi-period decisions.
 - Explicit credit inquiry/account-opening warnings; no approval prediction without an independently justified data source and user consent.
+
+Phase 4 is intentionally split into six manual-commit subphases. Each checkpoint
+leaves the preceding behavior usable and reviewable; later slices must not be
+started by silently changing the meaning of earlier saved analyses.
+
+1. **Phase 4A - acquisition offer model**
+   - Add versioned offer terms for sign-up bonuses, qualified-spend windows,
+     eligible-spend exclusions, bonus payout timing, annual-fee waivers, and
+     downgrade/transition paths.
+   - Add exact-rational schemas, effective dates, catalog validation, source
+     metadata, and golden fixtures only. Do not route spend or make an offer
+     recommendation yet.
+   - **Manual commit boundary:** `feat: add acquisition offer schemas`.
+
+2. **Phase 4B - application and eligibility state**
+   - Add user-entered application facts: application date, approval/ownership
+     state, issuer eligibility answers, bonus history, and whether a hard inquiry
+     or account-opening action is acceptable.
+   - Persist the state through SQLite, IPC, backups, and immutable run snapshots.
+     Unknown answers remain unknown and must produce warnings rather than being
+     inferred from transaction data.
+   - **Manual commit boundary:** `feat: persist acquisition eligibility state`.
+
+3. **Phase 4C - acquisition value evaluator**
+   - Implement a deterministic multi-period evaluator for minimum-spend progress,
+     one-time bonus value, first-year fee waiver, ongoing annual fee, and
+     downgrade economics. Reuse the existing reward/cap ledger without counting
+     the same spend twice.
+   - Return gross value, incremental costs, net first-year value, ongoing value,
+     break-even spend, and explicit provisional reasons. Add chronological,
+     refund, cap, window-boundary, and partial-period fixtures.
+   - **Manual commit boundary:** `feat: evaluate acquisition offer economics`.
+
+4. **Phase 4D - goal constraints and optimizer**
+   - Add acquisition goals for first-year value, ongoing value, no annual fee,
+     maximum new cards, and minimum meaningful gain.
+   - Start with a bounded exact search over a small candidate set and documented
+     constraints. Add a solver abstraction only after the evaluator proves the
+     required state transitions; preserve the catch-all optimizer for baseline
+     comparisons.
+   - **Manual commit boundary:** `feat: optimize acquisition goals`.
+
+5. **Phase 4E - backend and UI vertical slice**
+   - Expose candidate-offer review, eligibility inputs, goal controls, and
+     first-year-versus-ongoing result explanations through the backend and
+     Rewards UI.
+   - Snapshot catalog versions, application facts, candidate set, assumptions,
+     warnings, and engine version in each run. Clearly separate an economic
+     estimate from approval likelihood or credit advice.
+   - **Manual commit boundary:** `feat: add acquisition optimizer workflow`.
+
+6. **Phase 4F - verified catalog coverage and release hardening**
+   - Add a small source-backed set of acquisition offers, downgrade examples,
+     fee-waiver variants, and issuer eligibility fixtures. Keep legacy/custom
+     offers supported without claiming that user-entered terms are issuer
+     verified.
+   - Complete release checklist, backup compatibility, stale-source review, and
+     manual-review notes. Broader catalog expansion and remote updates remain
+     separate from this phase.
+   - **Manual commit boundary:** `feat: add verified acquisition offer coverage`.
 
 ### Phase 5: relationship and account-specific programs
 

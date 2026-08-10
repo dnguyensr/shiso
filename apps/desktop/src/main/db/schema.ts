@@ -391,6 +391,7 @@ export const paymentProductVersions = sqliteTable(
     supersedesVersionId: text('supersedes_version_id'),
     baseRuleId: text('base_rule_id').notNull(),
     calculation: text('calculation', { mode: 'json' }).notNull().default('{}'),
+    acquisitionOffers: text('acquisition_offers', { mode: 'json' }).notNull().default('[]'),
     dataQuality: text('data_quality', { enum: ['verified', 'partial', 'user_supplied'] })
       .notNull()
       .default('verified'),
@@ -526,6 +527,48 @@ export const accountRewardProfiles = sqliteTable(
   },
   (t) => ({
     byAccountDate: index('idx_account_reward_profiles_account_date').on(t.accountId, t.validFrom),
+  }),
+);
+
+/** User-entered application and issuer-eligibility facts for acquisition offers. */
+export const accountAcquisitionProfiles = sqliteTable(
+  'account_acquisition_profiles',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: integer('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => paymentProducts.id, { onDelete: 'restrict' }),
+    offerId: text('offer_id'),
+    applicationStatus: text('application_status', {
+      enum: ['unknown', 'not_applied', 'planned', 'applied', 'approved', 'declined'],
+    })
+      .notNull()
+      .default('unknown'),
+    ownershipStatus: text('ownership_status', {
+      enum: ['unknown', 'not_owned', 'owned', 'closed'],
+    })
+      .notNull()
+      .default('unknown'),
+    applicationDate: text('application_date'),
+    decisionDate: text('decision_date'),
+    accountOpenedDate: text('account_opened_date'),
+    issuerFacts: text('issuer_facts', { mode: 'json' }).notNull().default('{}'),
+    bonusStatus: text('bonus_status', {
+      enum: ['unknown', 'not_received', 'received'],
+    })
+      .notNull()
+      .default('unknown'),
+    bonusReceivedDate: text('bonus_received_date'),
+    hardInquiryAccepted: integer('hard_inquiry_accepted', { mode: 'boolean' }),
+    notes: text('notes').notNull().default(''),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    byAccount: index('idx_account_acquisition_profiles_account').on(t.accountId),
+    byProduct: index('idx_account_acquisition_profiles_product').on(t.productId),
   }),
 );
 

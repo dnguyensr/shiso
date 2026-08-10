@@ -482,6 +482,33 @@ CREATE INDEX idx_reward_category_election_effective
   ON reward_category_elections(election_key, effective_from);
 `;
 
+const ACQUISITION_ECONOMICS = /* sql */ `
+ALTER TABLE payment_product_versions
+  ADD COLUMN acquisition_offers TEXT NOT NULL DEFAULT '[]';
+
+CREATE TABLE account_acquisition_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+  product_id TEXT NOT NULL REFERENCES payment_products(id) ON DELETE RESTRICT,
+  offer_id TEXT,
+  application_status TEXT NOT NULL DEFAULT 'unknown',
+  ownership_status TEXT NOT NULL DEFAULT 'unknown',
+  application_date TEXT,
+  decision_date TEXT,
+  account_opened_date TEXT,
+  issuer_facts TEXT NOT NULL DEFAULT '{}',
+  bonus_status TEXT NOT NULL DEFAULT 'unknown',
+  bonus_received_date TEXT,
+  hard_inquiry_accepted INTEGER,
+  notes TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_account_acquisition_profiles_account
+  ON account_acquisition_profiles(account_id);
+CREATE INDEX idx_account_acquisition_profiles_product
+  ON account_acquisition_profiles(product_id);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -498,4 +525,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 13, name: 'card-optimizer', sql: CARD_OPTIMIZER },
   { version: 14, name: 'reward-category-mapping', sql: REWARD_CATEGORY_MAPPING },
   { version: 15, name: 'reward-category-elections', sql: REWARD_CATEGORY_ELECTIONS },
+  { version: 16, name: 'acquisition-economics', sql: ACQUISITION_ECONOMICS },
 ];
