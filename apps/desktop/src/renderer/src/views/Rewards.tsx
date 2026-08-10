@@ -46,6 +46,10 @@ function formatRewardRatio(value: RewardRatio): string {
     : `${value.numerator}/${value.denominator} minor units / reward unit`;
 }
 
+function formatUnitRatio(value: RewardRatio): string {
+  return value.denominator === 1 ? `${value.numerator}` : `${value.numerator}/${value.denominator}`;
+}
+
 const REWARD_SELECTION_STATUS: Record<RewardSelectionStatus, string> = {
   active: 'Selection saved',
   missing: 'Selection needed',
@@ -170,6 +174,7 @@ export default function Rewards() {
     validFrom: isoToday(),
     validTo: '',
     valuationsJson: '{}',
+    allowedOptionIds: '',
   });
   const [categoryOverrideForm, setCategoryOverrideForm] = useState<{
     scope: RewardCategoryOverrideScope;
@@ -365,16 +370,25 @@ export default function Rewards() {
           { cause: error },
         );
       }
+      const allowedRedemptionOptionIds = valuationProfileForm.allowedOptionIds
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean);
       return api.saveRewardValuationProfile({
         accountId: valuationProfileForm.accountId,
         validFrom: valuationProfileForm.validFrom,
         validTo: valuationProfileForm.validTo || undefined,
         valuations,
+        ...(allowedRedemptionOptionIds.length > 0 ? { allowedRedemptionOptionIds } : {}),
       });
     },
     onSuccess: (profile) => {
       setSelectedValuationProfileId(String(profile.id));
-      setValuationProfileForm((current) => ({ ...current, valuationsJson: '{}' }));
+      setValuationProfileForm((current) => ({
+        ...current,
+        valuationsJson: '{}',
+        allowedOptionIds: '',
+      }));
       valuationProfiles.refetch();
     },
   });
@@ -471,15 +485,33 @@ export default function Rewards() {
           if (!options.has(option.id)) options.set(option.id, option);
     return [...options.values()].sort((left, right) => left.id.localeCompare(right.id));
   }, [products.data]);
-  const selectableValuationProfiles = (valuationProfiles.data ?? []).filter((profile) =>
-    selectedIds.includes(profile.accountId) &&
-    profile.validFrom <= projectionFrom &&
-    (!profile.validTo || profile.validTo >= projectionTo),
+  const transferDestinationCurrencies = useMemo(
+    () =>
+      [
+        ...new Set(
+          (products.data ?? []).flatMap((product) =>
+            product.versions.flatMap((version) =>
+              (version.redemptionOptions ?? [])
+                .map((option) => option.transfer?.destinationCurrencyId)
+                .filter((id): id is string => Boolean(id)),
+            ),
+          ),
+        ),
+      ].sort(),
+    [products.data],
+  );
+  const selectableValuationProfiles = (valuationProfiles.data ?? []).filter(
+    (profile) =>
+      selectedIds.includes(profile.accountId) &&
+      profile.validFrom <= projectionFrom &&
+      (!profile.validTo || profile.validTo >= projectionTo),
   );
   useEffect(() => {
     if (
       selectedValuationProfileId &&
-      !selectableValuationProfiles.some((profile) => String(profile.id) === selectedValuationProfileId)
+      !selectableValuationProfiles.some(
+        (profile) => String(profile.id) === selectedValuationProfileId,
+      )
     )
       setSelectedValuationProfileId('');
   }, [selectableValuationProfiles, selectedValuationProfileId]);
@@ -1184,6 +1216,23 @@ export default function Rewards() {
                   spellCheck={false}
                 />
               </Field>
+              <Field label="Allowed redemption option IDs (optional)">
+                <input
+                  className={`${inputClass} mt-1 font-mono text-xs`}
+                  value={valuationProfileForm.allowedOptionIds}
+                  onChange={(event) =>
+                    setValuationProfileForm((current) => ({
+                      ...current,
+                      allowedOptionIds: event.target.value,
+                    }))
+                  }
+                  placeholder="option-a, option-b"
+                  aria-label="Allowed redemption options"
+                />
+                <p className="mt-1 text-xs text-slate-500">
+                  Set this to constrain a run to preferred redemptions; leave blank to allow all.
+                </p>
+              </Field>
               {redemptionOptions.length > 0 && (
                 <div className="mt-3 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
                   <p className="font-medium">Known redemption option IDs</p>
@@ -1196,6 +1245,16 @@ export default function Rewards() {
                       </li>
                     ))}
                   </ul>
+                  {transferDestinationCurrencies.length > 0 && (
+                    <p className="mt-2 text-slate-500">
+                      Transfer destination currency IDs:{' '}
+                      {transferDestinationCurrencies.map((id) => (
+                        <code key={id} className="ml-1">
+                          {id}
+                        </code>
+                      ))}
+                    </p>
+                  )}
                 </div>
               )}
               {saveValuationProfileMutation.isError && (
@@ -1231,6 +1290,9 @@ export default function Rewards() {
                             {Object.entries(profile.valuations)
                               .map(([key, value]) => `${key}: ${formatRewardRatio(value)}`)
                               .join('; ') || 'Catalog defaults'}
+                            {profile.allowedRedemptionOptionIds?.length
+                              ? `; allowed: ${profile.allowedRedemptionOptionIds.join(', ')}`
+                              : ''}
                           </td>
                           <td className="px-3 py-2 text-right">
                             <Button
@@ -1602,6 +1664,23 @@ export default function Rewards() {
                               ? 'profile override'
                               : application.source}
                             )
+                            {application.transferPartnerId && (
+                              <>
+                                {' '}
+                                → {application.transferPartnerId}; transfer ratio{' '}
+                                {formatUnitRatio(
+                                  application.transferRatio ?? { numerator: 1, denominator: 1 },
+                                )}
+                                {application.transferBonusRate &&
+                                  ` plus ${formatUnitRatio(application.transferBonusRate)} bonus`}
+                              </>
+                            )}
+                            {application.minimumRedemptionUnits && (
+                              <>
+                                ; minimum {formatUnitRatio(application.minimumRedemptionUnits)}{' '}
+                                reward units
+                              </>
+                            )}
                           </li>
                         ))}
                       </ul>

@@ -286,6 +286,59 @@ describe('credit-card rewards backend', () => {
     expect(await backend.listRewardValuationProfiles(account.id)).toHaveLength(1);
   });
 
+  it('persists redemption allowlists and reports constrained transfer choices', async () => {
+    const account = await backend.createAccount({
+      name: 'Constrained redemption card',
+      type: 'credit_card',
+    });
+    await backend.setAccountProductLink(account.id, { productId: 'robinhood-gold-card' });
+    const profile = await backend.saveRewardValuationProfile({
+      accountId: account.id,
+      validFrom: '2026-01-01',
+      validTo: '2026-12-31',
+      valuations: {},
+      allowedRedemptionOptionIds: ['cash-only-option'],
+    });
+    expect(profile.allowedRedemptionOptionIds).toEqual(['cash-only-option']);
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-08-10',
+      amount: -10_000,
+      description: 'Constrained purchase',
+    });
+
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-08-01',
+      observationTo: '2026-08-31',
+      projectionFrom: '2026-08-01',
+      projectionTo: '2026-08-31',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      valuationProfileIds: [profile.id],
+      factsByProduct: {
+        'robinhood-gold-card': {
+          robinhoodGoldActive: true,
+          redemptionMethod: 'brokerage_cashback',
+        },
+      },
+      includeCosts: false,
+    });
+    expect(run.result.portfolio.grossRewardMinor).toBe(0);
+    expect(run.result.portfolio.status).toBe('provisional');
+    expect(run.result.portfolio.warnings.map((warning) => warning.code)).toContain(
+      'REDEMPTION_CONSTRAINT',
+    );
+    expect(run.result.cashFloorPortfolio?.grossRewardMinor).toBe(300);
+    expect(run.result.valuationProfiles).toEqual([
+      expect.objectContaining({
+        id: profile.id,
+        allowedRedemptionOptionIds: ['cash-only-option'],
+      }),
+    ]);
+    expect(run.result.valuationApplications).toEqual([]);
+  });
+
   it('persists category overrides, applies precedence, and round-trips them in backups', async () => {
     const merchantOverride = await backend.saveRewardCategoryOverride({
       scope: 'merchant',

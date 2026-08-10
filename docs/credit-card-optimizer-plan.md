@@ -658,6 +658,9 @@ Phase 3 is intentionally delivered as three reviewable manual commits:
 
 3. **Phase 3C â€” transfer-partner strategy**
    - Add transfer ratios, temporary bonuses, redemption constraints, and expiration/forfeiture semantics.
+   - **Core complete:** transfer terms are modeled as dated, exact-rational catalog data; active bonuses are applied at evaluation time; minimum redemption/transfer increments and expiration or account-closure forfeiture produce explicit provisional warnings.
+   - **Core complete:** valuation profiles can allowlist redemption option IDs, selected profiles are snapshotted with runs, and portfolio results expose the transfer partner, ratio, bonus, minimum, and expiration assumptions used.
+   - Follow-up coverage can add issuer-specific transfer catalogs, destination award availability, transfer fees, and optimization that plans around minimum-transfer thresholds rather than reporting a provisional route.
 
 ### Phase 4: acquisition economics
 

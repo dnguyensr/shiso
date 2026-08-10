@@ -28,6 +28,8 @@ export type RewardCatalogIssueCode =
   | 'DUPLICATE_REDEMPTION_OPTION_ID'
   | 'UNKNOWN_REDEMPTION_OPTION'
   | 'INVALID_REDEMPTION_OPTION'
+  | 'DUPLICATE_TRANSFER_BONUS_ID'
+  | 'INVALID_TRANSFER_TERMS'
   | 'INVALID_CAP'
   | 'INVALID_CATEGORY_RULE'
   | 'DUPLICATE_ACTIVATION_WORKFLOW_ID'
@@ -231,6 +233,87 @@ export function validateRewardCatalog(
               versionContext,
             ),
           );
+        if (option.minimumRedemptionUnits) {
+          if (
+            !Number.isInteger(option.minimumRedemptionUnits.numerator) ||
+            option.minimumRedemptionUnits.numerator <= 0 ||
+            !Number.isInteger(option.minimumRedemptionUnits.denominator) ||
+            option.minimumRedemptionUnits.denominator <= 0
+          )
+            issues.push(
+              issue(
+                'INVALID_TRANSFER_TERMS',
+                `Redemption option ${option.id} has an invalid minimum redemption increment`,
+                versionContext,
+              ),
+            );
+        }
+        if (option.transfer) {
+          const transfer = option.transfer;
+          if (
+            !Number.isInteger(transfer.ratio.numerator) ||
+            transfer.ratio.numerator <= 0 ||
+            !Number.isInteger(transfer.ratio.denominator) ||
+            transfer.ratio.denominator <= 0
+          )
+            issues.push(
+              issue(
+                'INVALID_TRANSFER_TERMS',
+                `Transfer option ${option.id} has an invalid transfer ratio`,
+                versionContext,
+              ),
+            );
+          if (
+            transfer.minimumTransferUnits &&
+            (!Number.isInteger(transfer.minimumTransferUnits.numerator) ||
+              transfer.minimumTransferUnits.numerator <= 0 ||
+              !Number.isInteger(transfer.minimumTransferUnits.denominator) ||
+              transfer.minimumTransferUnits.denominator <= 0)
+          )
+            issues.push(
+              issue(
+                'INVALID_TRANSFER_TERMS',
+                `Transfer option ${option.id} has an invalid minimum transfer increment`,
+                versionContext,
+              ),
+            );
+          if (transfer.expirationDays !== undefined && transfer.expirationDays < 0)
+            issues.push(
+              issue(
+                'INVALID_TRANSFER_TERMS',
+                `Transfer option ${option.id} has a negative expiration period`,
+                versionContext,
+              ),
+            );
+          const bonusIds = new Set<string>();
+          for (const bonus of transfer.bonuses ?? []) {
+            if (bonusIds.has(bonus.id))
+              issues.push(
+                issue(
+                  'DUPLICATE_TRANSFER_BONUS_ID',
+                  `Transfer option ${option.id} repeats bonus ${bonus.id}`,
+                  versionContext,
+                ),
+              );
+            bonusIds.add(bonus.id);
+            if (
+              !validIsoDate(bonus.effectiveFrom) ||
+              (bonus.effectiveTo !== undefined && !validIsoDate(bonus.effectiveTo)) ||
+              (bonus.effectiveTo !== undefined && bonus.effectiveTo < bonus.effectiveFrom) ||
+              !Number.isInteger(bonus.bonusRate.numerator) ||
+              bonus.bonusRate.numerator < 0 ||
+              !Number.isInteger(bonus.bonusRate.denominator) ||
+              bonus.bonusRate.denominator <= 0
+            )
+              issues.push(
+                issue(
+                  'INVALID_TRANSFER_TERMS',
+                  `Transfer bonus ${bonus.id} on ${option.id} has invalid dates or rate`,
+                  versionContext,
+                ),
+              );
+          }
+        }
       }
       for (const rule of version.rules) {
         const ruleContext = { ...versionContext, ruleId: rule.id };

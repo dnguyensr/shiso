@@ -1062,13 +1062,37 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (result.changes === 0) throw new Error(`Reward category election not found: ${id}`);
   };
 
+  const storedValuationProfile = (
+    value: unknown,
+  ): { valuations: unknown; allowedRedemptionOptionIds?: string[] } => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { valuations: {} };
+    const record = value as Record<string, unknown>;
+    if (record.schemaVersion === 2 && record.values && typeof record.values === 'object')
+      return {
+        valuations: record.values,
+        ...(Array.isArray(record.allowedRedemptionOptionIds)
+          ? { allowedRedemptionOptionIds: record.allowedRedemptionOptionIds as string[] }
+          : {}),
+      };
+    return {
+      valuations: value,
+      ...(Array.isArray(record.allowedRedemptionOptionIds)
+        ? { allowedRedemptionOptionIds: record.allowedRedemptionOptionIds as string[] }
+        : {}),
+    };
+  };
+
   const toRewardValuationProfileDTO = (
     row: typeof accountRewardProfiles.$inferSelect,
   ): RewardValuationProfileDTO => {
+    const stored = storedValuationProfile(row.valuations);
     const profile = parseRewardValuationProfile({
       id: `account-profile-${row.id}`,
       label: `Account ${row.accountId} valuation`,
-      valuations: row.valuations ?? {},
+      valuations: stored.valuations,
+      ...(stored.allowedRedemptionOptionIds
+        ? { allowedRedemptionOptionIds: stored.allowedRedemptionOptionIds }
+        : {}),
     });
     const facts = (row.facts ?? {}) as Record<string, boolean | string | number | undefined>;
     return {
@@ -1078,6 +1102,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       validTo: row.validTo ?? null,
       facts,
       valuations: { ...profile.valuations },
+      ...(profile.allowedRedemptionOptionIds
+        ? { allowedRedemptionOptionIds: [...profile.allowedRedemptionOptionIds] }
+        : {}),
     };
   };
 
@@ -1111,6 +1138,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       id: `input-${input.accountId}-${input.validFrom}`,
       label: 'User valuation',
       valuations: input.valuations,
+      ...(input.allowedRedemptionOptionIds
+        ? { allowedRedemptionOptionIds: input.allowedRedemptionOptionIds }
+        : {}),
     });
     const existing = input.id
       ? db.select().from(accountRewardProfiles).where(eq(accountRewardProfiles.id, input.id)).get()
@@ -1147,7 +1177,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       validFrom: input.validFrom,
       validTo: input.validTo ?? null,
       facts: input.facts ?? {},
-      valuations: { ...parsed.valuations },
+      valuations: {
+        schemaVersion: 2,
+        values: { ...parsed.valuations },
+        ...(parsed.allowedRedemptionOptionIds
+          ? { allowedRedemptionOptionIds: [...parsed.allowedRedemptionOptionIds] }
+          : {}),
+      },
     };
     const row = existing
       ? db
@@ -1359,9 +1395,16 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         throw new Error(`Valuation profile ${row.id} does not cover the projection period`);
     }
     const valuations: Record<string, RewardRatio> = {};
+    let allowedRedemptionOptionIds: Set<string> | undefined;
     for (const row of rows) {
       const dto = toRewardValuationProfileDTO(row);
       for (const [key, value] of Object.entries(dto.valuations)) valuations[key] = value;
+      if (dto.allowedRedemptionOptionIds) {
+        const current = new Set(dto.allowedRedemptionOptionIds);
+        allowedRedemptionOptionIds = allowedRedemptionOptionIds
+          ? new Set([...allowedRedemptionOptionIds].filter((id) => current.has(id)))
+          : current;
+      }
     }
     return {
       rows,
@@ -1369,6 +1412,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         id: `account-profiles:${ids.join(',')}`,
         label: 'Selected account valuation profiles',
         valuations,
+        ...(allowedRedemptionOptionIds
+          ? { allowedRedemptionOptionIds: [...allowedRedemptionOptionIds].sort() }
+          : {}),
       },
     };
   };

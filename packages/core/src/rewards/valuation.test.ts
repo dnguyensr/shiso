@@ -118,17 +118,190 @@ describe('reward redemption valuation foundation', () => {
   });
 
   it('validates valuation profiles and redemption options through the public schemas', () => {
-    expect(parseRewardProductVersion(pointsProduct())).toEqual(pointsProduct());
+    const transferTerms = {
+      partnerId: 'airline',
+      partnerName: 'Example Airline',
+      destinationCurrencyId: 'airline-miles',
+      ratio: { numerator: 2, denominator: 1 },
+      bonuses: [
+        {
+          id: 'summer-bonus',
+          label: 'Summer transfer bonus',
+          effectiveFrom: '2026-06-01',
+          effectiveTo: '2026-06-30',
+          bonusRate: { numerator: 1, denominator: 4 },
+        },
+      ],
+      minimumTransferUnits: { numerator: 10_000, denominator: 1 },
+      expirationDays: 365,
+      forfeiture: 'on_expiration' as const,
+    };
+    const transferProduct = pointsProduct();
+    transferProduct.redemptionOptions = transferProduct.redemptionOptions!.map((option) =>
+      option.id === 'travel-card-portal' ? { ...option, transfer: transferTerms } : option,
+    );
+    expect(parseRewardProductVersion(transferProduct)).toEqual(transferProduct);
     expect(
       parseRewardValuationProfile({
         id: 'cash-floor',
         label: 'Cash floor',
         valuations: { 'travel-card-cash': { numerator: 1, denominator: 1 } },
+        allowedRedemptionOptionIds: ['travel-card-cash'],
       }),
     ).toEqual({
       id: 'cash-floor',
       label: 'Cash floor',
       valuations: { 'travel-card-cash': { numerator: 1, denominator: 1 } },
+      allowedRedemptionOptionIds: ['travel-card-cash'],
     });
+  });
+
+  it('applies a dated transfer ratio and temporary bonus with exact arithmetic', () => {
+    const product = pointsProduct();
+    product.redemptionOptions = product.redemptionOptions!.map((option) =>
+      option.id === 'travel-card-portal'
+        ? {
+            ...option,
+            value: { numerator: 1, denominator: 1 },
+            transfer: {
+              partnerId: 'airline',
+              partnerName: 'Example Airline',
+              destinationCurrencyId: 'airline-miles',
+              ratio: { numerator: 2, denominator: 1 },
+              bonuses: [
+                {
+                  id: 'summer-bonus',
+                  label: 'Summer transfer bonus',
+                  effectiveFrom: '2026-06-01',
+                  effectiveTo: '2026-06-30',
+                  bonusRate: { numerator: 1, denominator: 4 },
+                },
+              ],
+            },
+          }
+        : option,
+    );
+    const result = evaluateRewardProduct(product, spend, { period });
+
+    expect(result.grossRewardMinor).toBe(25_000);
+    expect(result.valuations[0]).toEqual(
+      expect.objectContaining({
+        transferPartnerId: 'airline',
+        transferRatio: { numerator: 2, denominator: 1 },
+        transferBonusId: 'summer-bonus',
+        transferBonusRate: { numerator: 1, denominator: 4 },
+        value: { numerator: 5, denominator: 2 },
+      }),
+    );
+  });
+
+  it('values a transfer destination currency from the user profile', () => {
+    const product = pointsProduct();
+    product.redemptionOptions = product.redemptionOptions!.map((option) =>
+      option.id === 'travel-card-portal'
+        ? {
+            ...option,
+            value: { numerator: 1, denominator: 1 },
+            transfer: {
+              partnerId: 'airline',
+              partnerName: 'Example Airline',
+              destinationCurrencyId: 'airline-miles',
+              ratio: { numerator: 2, denominator: 1 },
+            },
+          }
+        : option,
+    );
+    const result = evaluateRewardProduct(product, spend, {
+      period,
+      valuationProfile: {
+        id: 'miles-profile',
+        label: 'Miles estimate',
+        valuations: { 'airline-miles': { numerator: 3, denominator: 2 } },
+      },
+    });
+
+    expect(result.grossRewardMinor).toBe(30_000);
+    expect(result.valuations[0]).toEqual(
+      expect.objectContaining({ source: 'profile', value: { numerator: 3, denominator: 1 } }),
+    );
+  });
+
+  it('withholds a redemption below the minimum increment and honors profile constraints', () => {
+    const product = pointsProduct();
+    product.redemptionOptions = product.redemptionOptions!.map((option) =>
+      option.id === 'travel-card-portal'
+        ? { ...option, minimumRedemptionUnits: { numerator: 20_000, denominator: 1 } }
+        : option,
+    );
+    const minimum = evaluateRewardProduct(product, spend, { period });
+    expect(minimum.grossRewardMinor).toBe(0);
+    expect(minimum.status).toBe('provisional');
+    expect(minimum.warnings.map((item) => item.code)).toContain('MINIMUM_REDEMPTION_NOT_MET');
+
+    const constrained = evaluateRewardProduct(product, spend, {
+      period,
+      valuationProfile: {
+        id: 'cash-only',
+        label: 'Cash only',
+        valuations: {},
+        allowedRedemptionOptionIds: ['travel-card-cash'],
+      },
+    });
+    expect(constrained.grossRewardMinor).toBe(0);
+    expect(constrained.warnings.map((item) => item.code)).toContain('REDEMPTION_CONSTRAINT');
+  });
+
+  it('forfeits expired transferred rewards when the option requires it', () => {
+    const product = pointsProduct();
+    product.redemptionOptions = product.redemptionOptions!.map((option) =>
+      option.id === 'travel-card-portal'
+        ? {
+            ...option,
+            transfer: {
+              partnerId: 'airline',
+              partnerName: 'Example Airline',
+              destinationCurrencyId: 'airline-miles',
+              ratio: { numerator: 1, denominator: 1 },
+              expirationDays: 30,
+              forfeiture: 'on_expiration' as const,
+            },
+          }
+        : option,
+    );
+    const result = evaluateRewardProduct(product, [{ ...spend[0]!, date: '2026-06-01' }], {
+      period: { from: '2026-01-01', to: '2026-08-01' },
+    });
+
+    expect(result.grossRewardMinor).toBe(0);
+    expect(result.warnings.map((item) => item.code)).toContain('REWARD_EXPIRATION');
+  });
+
+  it('applies transfer minimums and account-closure forfeiture', () => {
+    const product = pointsProduct();
+    product.redemptionOptions = product.redemptionOptions!.map((option) =>
+      option.id === 'travel-card-portal'
+        ? {
+            ...option,
+            transfer: {
+              partnerId: 'airline',
+              partnerName: 'Example Airline',
+              destinationCurrencyId: 'airline-miles',
+              ratio: { numerator: 1, denominator: 1 },
+              minimumTransferUnits: { numerator: 20_000, denominator: 1 },
+              forfeiture: 'on_account_closure' as const,
+            },
+          }
+        : option,
+    );
+    const minimum = evaluateRewardProduct(product, spend, { period });
+    expect(minimum.grossRewardMinor).toBe(0);
+    expect(minimum.warnings.map((item) => item.code)).toContain('MINIMUM_REDEMPTION_NOT_MET');
+
+    const closed = evaluateRewardProduct(product, spend, {
+      period,
+      accountClosedDate: '2026-07-01',
+    });
+    expect(closed.grossRewardMinor).toBe(0);
+    expect(closed.warnings.map((item) => item.code)).toContain('REWARD_EXPIRATION');
   });
 });

@@ -44,7 +44,10 @@ states; the Alerts feed must show one deduplicated missing-selection reminder pe
 activation workflow and link users back to Rewards setup.
 Valuation-profile backend coverage persists effective-dated ratio assumptions in
 saved runs and records a conservative cash-floor comparison beside the selected
-redemption value.
+redemption value. Transfer-strategy coverage also verifies exact-rational partner
+ratios, dated bonuses, minimum redemption increments, expiration/forfeiture
+warnings, and profile allowlists without changing the catalog's immutable version
+history.
 
 For a direct manual launch with `electron .`, rebuild the native dependency
 for Electron first, then restore the Node build after closing the app:
@@ -69,6 +72,9 @@ rebuild, `better-sqlite3` may report a `NODE_MODULE_VERSION` mismatch at startup
 - For every valuation profile, confirm its effective dates cover the projection,
   option IDs are source-backed, and the result distinguishes selected value from
   the conservative cash floor.
+- For every transfer redemption, confirm the partner ratio and bonus dates are
+  source-backed, minimum/expiration terms are visible, and constrained or
+  forfeited value is marked provisional rather than silently treated as cash.
 - Confirm the UI explains eligibility, prerequisites, caps, fees, source dates,
   and provisional/ambiguous results without using color alone.
 - Capture fixture-based screenshots for the baseline current-card and

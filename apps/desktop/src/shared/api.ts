@@ -156,6 +156,7 @@ export interface RewardValuationProfileDTO {
   validTo: string | null;
   facts: Record<string, RewardFactValue | undefined>;
   valuations: Record<string, RewardRatio>;
+  allowedRedemptionOptionIds?: string[];
 }
 
 export interface SaveRewardValuationProfileInput {
@@ -165,6 +166,7 @@ export interface SaveRewardValuationProfileInput {
   validTo?: string | null;
   facts?: Record<string, RewardFactValue | undefined>;
   valuations: Record<string, RewardRatio>;
+  allowedRedemptionOptionIds?: string[];
 }
 
 export interface RewardSpendPreviewItemDTO {

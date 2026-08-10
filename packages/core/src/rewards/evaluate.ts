@@ -17,6 +17,8 @@ import type {
   PortfolioEvaluation,
   RewardCategoryElection,
   RewardValuationApplication,
+  RewardRedemptionOption,
+  RewardTransferBonus,
 } from './types.js';
 
 type BigFraction = { num: bigint; den: bigint };
@@ -28,6 +30,7 @@ interface InternalSegment {
   ruleId: string;
   amountMinor: number;
   rawReward: BigFraction;
+  rewardUnits: BigFraction;
   valuation: RewardValuationApplication;
   capPoolId?: string;
   reversibleAmount: number;
@@ -110,6 +113,24 @@ function multiplyFraction(a: BigFraction, b: BigFraction): BigFraction {
   return reduceFraction(a.num * b.num, a.den * b.den);
 }
 
+function compareFractions(a: BigFraction, b: BigFraction): number {
+  const left = a.num * b.den;
+  const right = b.num * a.den;
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function ratioFromFraction(value: BigFraction): { numerator: number; denominator: number } {
+  if (value.num < 0n) throw new Error('Reward ratio cannot be negative');
+  return {
+    numerator: toSafeNumber(value.num, 'Reward ratio numerator'),
+    denominator: toSafeNumber(value.den, 'Reward ratio denominator'),
+  };
+}
+
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+}
+
 function fractionFromInteger(value: number): BigFraction {
   return { num: BigInt(value), den: 1n };
 }
@@ -125,11 +146,23 @@ function fractionForRule(
   );
 }
 
+function activeTransferBonus(
+  option: RewardRedemptionOption,
+  date: string,
+): RewardTransferBonus | undefined {
+  return [...(option.transfer?.bonuses ?? [])]
+    .filter(
+      (bonus) => bonus.effectiveFrom <= date && (!bonus.effectiveTo || bonus.effectiveTo >= date),
+    )
+    .sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom))[0];
+}
+
 function resolveRuleValuation(
   product: RewardProductVersion,
   rule: RewardRule,
   context: RewardEvaluationContext,
-): RewardValuationApplication {
+  date: string,
+): RewardValuationApplication | null {
   const option = rule.redemptionOptionId
     ? product.redemptionOptions?.find((candidate) => candidate.id === rule.redemptionOptionId)
     : undefined;
@@ -139,35 +172,71 @@ function resolveRuleValuation(
       value: rule.redemptionValue,
       source: 'rule_default',
     };
+  if (
+    option &&
+    context.valuationProfile?.allowedRedemptionOptionIds &&
+    !context.valuationProfile.allowedRedemptionOptionIds.includes(option.id)
+  )
+    return null;
+  const transfer = option?.transfer;
   const profileValue =
     (option && context.valuationProfile?.valuations[option.id]) ??
+    (transfer?.destinationCurrencyId
+      ? context.valuationProfile?.valuations[transfer.destinationCurrencyId]
+      : undefined) ??
     context.valuationProfile?.valuations[rule.rewardCurrencyId];
-  if (profileValue)
-    return {
-      rewardCurrencyId: rule.rewardCurrencyId,
-      ...(option
-        ? {
-            redemptionOptionId: option.id,
-            label: option.label,
-            kind: option.kind,
-          }
-        : {}),
-      value: profileValue,
-      source: 'profile',
-    };
-  if (option)
-    return {
-      rewardCurrencyId: rule.rewardCurrencyId,
-      redemptionOptionId: option.id,
-      label: option.label,
-      kind: option.kind,
-      value: option.value,
-      source: 'catalog_option',
-    };
+  const source = profileValue ? 'profile' : option ? 'catalog_option' : 'rule_default';
+  const baseValue = profileValue ?? option?.value ?? rule.redemptionValue;
+  const bonus = option ? activeTransferBonus(option, date) : undefined;
+  const transferFactor = transfer
+    ? multiplyFraction(
+        { num: BigInt(transfer.ratio.numerator), den: BigInt(transfer.ratio.denominator) },
+        bonus
+          ? {
+              num: BigInt(bonus.bonusRate.denominator + bonus.bonusRate.numerator),
+              den: BigInt(bonus.bonusRate.denominator),
+            }
+          : { num: 1n, den: 1n },
+      )
+    : { num: 1n, den: 1n };
+  const effectiveValue = ratioFromFraction(
+    multiplyFraction(
+      { num: BigInt(baseValue.numerator), den: BigInt(baseValue.denominator) },
+      transferFactor,
+    ),
+  );
   return {
     rewardCurrencyId: rule.rewardCurrencyId,
-    value: rule.redemptionValue,
-    source: 'rule_default',
+    ...(option
+      ? {
+          redemptionOptionId: option.id,
+          label: option.label,
+          kind: option.kind,
+          ...(transfer
+            ? {
+                transferPartnerId: transfer.partnerId,
+                transferRatio: transfer.ratio,
+                ...(bonus ? { transferBonusId: bonus.id, transferBonusRate: bonus.bonusRate } : {}),
+                ...(transfer.expirationDays === undefined
+                  ? {}
+                  : { expirationDays: transfer.expirationDays }),
+                ...(transfer.forfeiture ? { forfeiture: transfer.forfeiture } : {}),
+              }
+            : {}),
+          ...((option.minimumRedemptionUnits ?? transfer?.minimumTransferUnits)
+            ? {
+                minimumRedemptionUnits:
+                  option.minimumRedemptionUnits ?? transfer?.minimumTransferUnits,
+              }
+            : {}),
+          ...(option.transfer?.expirationDays === undefined
+            ? {}
+            : { expirationDays: option.transfer.expirationDays }),
+          ...(option.transfer?.forfeiture ? { forfeiture: option.transfer.forfeiture } : {}),
+        }
+      : {}),
+    value: effectiveValue,
+    source,
   };
 }
 
@@ -547,8 +616,24 @@ function applyPositiveSpend(
       ruleId = rule.fallbackRuleId;
       continue;
     }
-    const valuation = resolveRuleValuation(product, rule, context);
+    const valuation = resolveRuleValuation(product, rule, context, item.date);
+    if (!valuation) {
+      warnings.push(
+        warning(
+          'REDEMPTION_CONSTRAINT',
+          `Redemption option for ${rule.id} is not allowed by the selected valuation profile; using its fallback when available`,
+          { ruleId: rule.id, spendItemId: item.id },
+        ),
+      );
+      status = 'provisional';
+      ruleId = rule.fallbackRuleId;
+      continue;
+    }
     const rawReward = fractionForRule(allocated, rule, valuation);
+    const rewardUnits = reduceFraction(
+      BigInt(allocated) * BigInt(rule.earnRate.numerator),
+      BigInt(rule.earnRate.denominator),
+    );
     const segment: InternalSegment = {
       spendItemId: item.id,
       date: item.date,
@@ -556,6 +641,7 @@ function applyPositiveSpend(
       ruleId: rule.id,
       amountMinor: allocated,
       rawReward,
+      rewardUnits,
       valuation,
       ...(poolId ? { capPoolId: poolId } : {}),
       reversibleAmount: allocated,
@@ -622,6 +708,7 @@ function applyRefund(item: RewardSpendItem, state: LedgerState): ProcessResult {
     source.reversibleAmount -= amount;
     const ratio = reduceFraction(BigInt(amount), BigInt(source.amountMinor));
     const rawReward = multiplyFraction(source.rawReward, ratio);
+    const rewardUnits = multiplyFraction(source.rewardUnits, ratio);
     const refundSegment: InternalSegment = {
       spendItemId: item.id,
       date: item.date,
@@ -629,6 +716,7 @@ function applyRefund(item: RewardSpendItem, state: LedgerState): ProcessResult {
       ruleId: source.ruleId,
       amountMinor: -amount,
       rawReward: { num: -rawReward.num, den: rawReward.den },
+      rewardUnits: { num: -rewardUnits.num, den: rewardUnits.den },
       valuation: source.valuation,
       ...(source.capPoolId ? { capPoolId: source.capPoolId } : {}),
       reversibleAmount: 0,
@@ -715,6 +803,98 @@ function valuationRows(segments: readonly InternalSegment[]): RewardValuationApp
   );
 }
 
+function applyRedemptionConstraints(
+  segments: readonly InternalSegment[],
+  context: RewardEvaluationContext,
+): { segments: InternalSegment[]; warnings: RewardWarning[]; status: RewardEvaluationStatus } {
+  const constrained = segments.map((segment) => ({ ...segment }));
+  const warnings: RewardWarning[] = [];
+  let status: RewardEvaluationStatus = 'eligible';
+  for (const segment of constrained) {
+    const expirationDays = segment.valuation.expirationDays;
+    const expirationDate =
+      expirationDays === undefined ? undefined : addDays(segment.date, expirationDays);
+    const expired = expirationDate !== undefined && context.period.to > expirationDate;
+    const closed =
+      segment.valuation.forfeiture === 'on_account_closure' &&
+      context.accountClosedDate !== undefined &&
+      context.accountClosedDate <= context.period.to;
+    if (!expired && !closed) continue;
+    warnings.push(
+      warning(
+        'REWARD_EXPIRATION',
+        closed
+          ? `Rewards for ${segment.spendItemId} are forfeited when the account closes`
+          : `Rewards for ${segment.spendItemId} expire on ${expirationDate}`,
+        { spendItemId: segment.spendItemId, ruleId: segment.ruleId },
+      ),
+    );
+    status = 'provisional';
+    if (
+      segment.valuation.forfeiture === 'on_expiration' ||
+      (closed && segment.valuation.forfeiture === 'on_account_closure')
+    )
+      segment.rawReward = { num: 0n, den: 1n };
+  }
+
+  const minimums = new Map<
+    string,
+    {
+      minimum: NonNullable<RewardValuationApplication['minimumRedemptionUnits']>;
+      segments: InternalSegment[];
+    }
+  >();
+  for (const segment of constrained) {
+    const optionId = segment.valuation.redemptionOptionId;
+    const minimum = segment.valuation.minimumRedemptionUnits;
+    if (!optionId || !minimum) continue;
+    const row = minimums.get(optionId);
+    if (row) row.segments.push(segment);
+    else minimums.set(optionId, { minimum, segments: [segment] });
+  }
+  for (const [optionId, row] of minimums) {
+    const units = row.segments.reduce(
+      (sum, segment) => addFraction(sum, segment.rewardUnits),
+      fractionFromInteger(0),
+    );
+    const minimum = {
+      num: BigInt(row.minimum.numerator),
+      den: BigInt(row.minimum.denominator),
+    };
+    if (compareFractions(units, minimum) >= 0) continue;
+    warnings.push(
+      warning(
+        'MINIMUM_REDEMPTION_NOT_MET',
+        `Redemption option ${optionId} requires at least ${row.minimum.numerator}/${row.minimum.denominator} reward units; only ${units.num}/${units.den} were earned`,
+      ),
+    );
+    status = 'provisional';
+    for (const segment of row.segments) segment.rawReward = { num: 0n, den: 1n };
+  }
+  return { segments: constrained, warnings, status };
+}
+
+function reconcileAllocationRewards(
+  allocations: readonly PortfolioAllocation[],
+  evaluations: readonly RewardEvaluation[],
+): PortfolioAllocation[] {
+  const rewards = new Map<string, number>();
+  for (const evaluation of evaluations)
+    for (const segment of evaluation.segments) {
+      // Portfolio routing splits a source item into synthetic `::piece` IDs;
+      // expose the reward against the original allocation row instead.
+      const sourceSpendItemId = segment.spendItemId.split('::', 1)[0]!;
+      const key = `${evaluation.productId}:${sourceSpendItemId}`;
+      rewards.set(key, (rewards.get(key) ?? 0) + segment.rewardValueMinor);
+    }
+  return allocations.map((allocation) => ({
+    ...allocation,
+    rewardValueMinor:
+      rewards.get(`${allocation.productId}:${allocation.spendItemId}`) ??
+      allocation.rewardValueMinor,
+  }));
+}
+
 function evaluateWithState(
   product: RewardProductVersion,
   spend: readonly RewardSpendItem[],
@@ -770,8 +950,11 @@ function evaluateWithState(
   }
 
   eligibleSpendMinor = Math.max(0, eligibleSpendMinor);
+  const constrained = applyRedemptionConstraints(internalSegments, context);
+  warnings.push(...constrained.warnings);
+  if (constrained.status === 'provisional') status = 'provisional';
   const calculation = product.calculation ?? DEFAULT_CALCULATION;
-  const rounded = roundSegments(internalSegments, calculation);
+  const rounded = roundSegments(constrained.segments, calculation);
   const costs = costsFor(product, context);
   const netRewardMinor = rounded.total - costs.total;
   const effectiveRateBps =
@@ -788,7 +971,7 @@ function evaluateWithState(
     segments: rounded.publicSegments,
     capUsage: capUsageRows(state, product),
     costs: costs.lines,
-    valuations: valuationRows(internalSegments),
+    valuations: valuationRows(constrained.segments),
     warnings,
   };
   return { evaluation, state };
@@ -905,6 +1088,7 @@ export function optimizeCatchAllPortfolio(
       });
       const viable = candidates.filter((candidate) => candidate.allocatedAmount > 0);
       if (viable.length === 0) {
+        warnings.push(...candidates.flatMap((candidate) => candidate.processed.warnings));
         warnings.push(
           warning('CAP_OVERFLOW_UNMODELED', `No portfolio card could model spend item ${item.id}`, {
             spendItemId: item.id,
@@ -955,8 +1139,13 @@ export function optimizeCatchAllPortfolio(
   const perProduct = products.map((product, index) =>
     evaluateRewardProduct(product, spendByProduct[index]!, context),
   );
-  const grossRewardMinor = allocations.reduce(
-    (sum, allocation) => sum + allocation.rewardValueMinor,
+  for (const evaluation of perProduct) {
+    warnings.push(...evaluation.warnings);
+    if (evaluation.status === 'provisional') status = 'provisional';
+  }
+  const reconciledAllocations = reconcileAllocationRewards(allocations, perProduct);
+  const grossRewardMinor = perProduct.reduce(
+    (sum, evaluation) => sum + evaluation.grossRewardMinor,
     0,
   );
   const usedProductIds = new Set(allocations.map((allocation) => allocation.productId));
@@ -971,7 +1160,7 @@ export function optimizeCatchAllPortfolio(
     grossRewardMinor,
     costsMinor,
     netRewardMinor: grossRewardMinor - costsMinor,
-    allocations,
+    allocations: reconciledAllocations,
     perProduct,
     warnings,
   };
@@ -1081,6 +1270,7 @@ export function optimizeCatchAllPortfolioTimeline(
       });
       const viable = candidates.filter((candidate) => candidate.allocatedAmount > 0);
       if (viable.length === 0) {
+        warnings.push(...candidates.flatMap((candidate) => candidate.processed.warnings));
         warnings.push(
           warning('CAP_OVERFLOW_UNMODELED', `No portfolio card could model spend item ${item.id}`, {
             spendItemId: item.id,
@@ -1157,8 +1347,9 @@ export function optimizeCatchAllPortfolioTimeline(
       costTreatment: partialVersionPeriod ? 'prorated' : context.costTreatment,
     }).total;
   }
-  const grossRewardMinor = allocations.reduce(
-    (sum, allocation) => sum + allocation.rewardValueMinor,
+  const reconciledAllocations = reconcileAllocationRewards(allocations, perProduct);
+  const grossRewardMinor = perProduct.reduce(
+    (sum, evaluation) => sum + evaluation.grossRewardMinor,
     0,
   );
   return {
@@ -1167,7 +1358,7 @@ export function optimizeCatchAllPortfolioTimeline(
     grossRewardMinor,
     costsMinor,
     netRewardMinor: grossRewardMinor - costsMinor,
-    allocations,
+    allocations: reconciledAllocations,
     perProduct,
     warnings,
   };

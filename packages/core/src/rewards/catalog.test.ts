@@ -172,6 +172,58 @@ describe('reward catalog validation', () => {
     );
   });
 
+  it('validates transfer ratios, dated bonuses, and redemption increments', () => {
+    const product = BUILTIN_REWARD_CATALOG[0]!;
+    const version = product.versions[0]!;
+    const broken = {
+      ...version,
+      id: `${version.id}-transfer-broken`,
+      redemptionOptions: [
+        {
+          id: 'transfer-option',
+          label: 'Transfer option',
+          kind: 'travel_portal' as const,
+          rewardCurrencyId: version.rules[0]!.rewardCurrencyId,
+          value: { numerator: 1, denominator: 1 },
+          minimumRedemptionUnits: { numerator: 1, denominator: 0 },
+          transfer: {
+            partnerId: 'airline',
+            partnerName: 'Example Airline',
+            destinationCurrencyId: 'airline-miles',
+            ratio: { numerator: 0, denominator: 1 },
+            minimumTransferUnits: { numerator: 1, denominator: 0 },
+            expirationDays: -1,
+            bonuses: [
+              {
+                id: 'duplicate',
+                label: 'First',
+                effectiveFrom: '2026-07-01',
+                effectiveTo: '2026-06-30',
+                bonusRate: { numerator: -1, denominator: 1 },
+              },
+              {
+                id: 'duplicate',
+                label: 'Second',
+                effectiveFrom: '2026-07-01',
+                bonusRate: { numerator: 1, denominator: 1 },
+              },
+            ],
+          },
+        },
+      ],
+      rules: [
+        {
+          ...version.rules[0]!,
+          redemptionOptionId: 'transfer-option',
+        },
+      ],
+    };
+    const issues = validateRewardCatalog([{ ...product, versions: [broken] }]);
+    expect(issues.map((item) => item.code)).toEqual(
+      expect.arrayContaining(['INVALID_TRANSFER_TERMS', 'DUPLICATE_TRANSFER_BONUS_ID']),
+    );
+  });
+
   it('lists versions due for review and distinguishes missing sources', () => {
     const product = BUILTIN_REWARD_CATALOG[0]!;
     const version = product.versions[0]!;

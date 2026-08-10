@@ -28,11 +28,34 @@ export interface RewardCurrency {
 }
 
 /** Supported redemption paths in the initial points/valuation foundation. */
-export type RewardRedemptionKind =
-  | 'cash'
-  | 'statement_credit'
-  | 'travel_portal'
-  | 'gift_card';
+export type RewardRedemptionKind = 'cash' | 'statement_credit' | 'travel_portal' | 'gift_card';
+
+/** A dated bonus applied to a transfer ratio, expressed as a fractional rate. */
+export interface RewardTransferBonus {
+  id: string;
+  label: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  /** 25% bonus is represented as 1:4. */
+  bonusRate: RewardRatio;
+}
+
+export type RewardForfeiturePolicy = 'none' | 'on_expiration' | 'on_account_closure';
+
+/** Issuer terms for moving source points/miles to a partner currency. */
+export interface RewardTransferTerms {
+  partnerId: string;
+  partnerName: string;
+  destinationCurrencyId: string;
+  /** Destination reward units per one source reward unit. */
+  ratio: RewardRatio;
+  bonuses?: readonly RewardTransferBonus[];
+  /** Minimum source units that must be transferred in one redemption. */
+  minimumTransferUnits?: RewardRatio;
+  /** Optional lifetime of earned units before they expire. */
+  expirationDays?: number;
+  forfeiture?: RewardForfeiturePolicy;
+}
 
 /**
  * A way to turn one reward unit into local minor currency units. The value is
@@ -48,14 +71,20 @@ export interface RewardRedemptionOption {
   value: RewardRatio;
   /** Marks the issuer's conservative cash-equivalent floor when known. */
   cashFloor?: boolean;
+  /** Optional transfer-partner economics applied before the value ratio. */
+  transfer?: RewardTransferTerms;
+  /** Minimum source reward units required before this redemption realizes value. */
+  minimumRedemptionUnits?: RewardRatio;
 }
 
 /** User assumptions applied to redemption options during an analysis. */
 export interface RewardValuationProfile {
   id: string;
   label: string;
-  /** Keys may be a redemption option ID or a reward currency ID. */
+  /** Keys may be a redemption option ID, transfer destination currency ID, or reward currency ID. */
   valuations: Readonly<Record<string, RewardRatio>>;
+  /** When set, other redemption options are not eligible for this profile. */
+  allowedRedemptionOptionIds?: readonly string[];
 }
 
 export type RewardValuationSource = 'rule_default' | 'catalog_option' | 'profile';
@@ -68,6 +97,13 @@ export interface RewardValuationApplication {
   kind?: RewardRedemptionKind;
   value: RewardRatio;
   source: RewardValuationSource;
+  transferPartnerId?: string;
+  transferRatio?: RewardRatio;
+  transferBonusId?: string;
+  transferBonusRate?: RewardRatio;
+  minimumRedemptionUnits?: RewardRatio;
+  expirationDays?: number;
+  forfeiture?: RewardForfeiturePolicy;
 }
 
 export type RewardProductKind = 'credit_card' | 'debit_card';
@@ -221,6 +257,8 @@ export interface RewardEvaluationContext {
   categoryElections?: readonly RewardCategoryElection[];
   /** Optional user assumptions for product redemption values. */
   valuationProfile?: RewardValuationProfile;
+  /** Account closure date, used by redemption options with closure forfeiture. */
+  accountClosedDate?: string;
 }
 
 export interface RewardCategoryElection {
@@ -282,6 +320,9 @@ export type RewardWarningCode =
   | 'INVALID_SPEND'
   | 'UNKNOWN_REWARD_CURRENCY'
   | 'UNKNOWN_REDEMPTION_OPTION'
+  | 'REDEMPTION_CONSTRAINT'
+  | 'MINIMUM_REDEMPTION_NOT_MET'
+  | 'REWARD_EXPIRATION'
   | 'UNKNOWN_RULE'
   | 'RULE_CYCLE'
   | 'MISSING_CATEGORY'
@@ -467,12 +508,36 @@ const redemptionOptionSchema: z.ZodType<RewardRedemptionOption> = z.object({
   rewardCurrencyId: z.string().min(1),
   value: ratioSchema,
   cashFloor: z.boolean().optional(),
+  transfer: z
+    .object({
+      partnerId: z.string().min(1),
+      partnerName: z.string().min(1),
+      destinationCurrencyId: z.string().min(1),
+      ratio: ratioSchema,
+      bonuses: z
+        .array(
+          z.object({
+            id: z.string().min(1),
+            label: z.string().min(1),
+            effectiveFrom: isoDateSchema,
+            effectiveTo: isoDateSchema.optional(),
+            bonusRate: ratioSchema,
+          }),
+        )
+        .optional(),
+      minimumTransferUnits: ratioSchema.optional(),
+      expirationDays: z.number().int().nonnegative().optional(),
+      forfeiture: z.enum(['none', 'on_expiration', 'on_account_closure']).optional(),
+    })
+    .optional(),
+  minimumRedemptionUnits: ratioSchema.optional(),
 });
 
 export const rewardValuationProfileSchema: z.ZodType<RewardValuationProfile> = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   valuations: z.record(ratioSchema),
+  allowedRedemptionOptionIds: z.array(z.string().min(1)).min(1).optional(),
 });
 
 export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.object({
