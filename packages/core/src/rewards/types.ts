@@ -155,7 +155,7 @@ export interface RewardAcquisitionQualification {
   currencies?: readonly string[];
 }
 
-/** Versioned issuer offer terms; evaluation is intentionally deferred to Phase 4C. */
+/** Versioned issuer offer terms consumed by the deterministic acquisition evaluator. */
 export interface RewardAcquisitionOffer {
   id: string;
   label: string;
@@ -388,7 +388,16 @@ export type RewardWarningCode =
   | 'INVALID_CATEGORY_ELECTION'
   | 'UNSUPPORTED_PRODUCT'
   | 'MISSING_VERSION'
-  | 'UNMODELED_REFUND';
+  | 'UNMODELED_REFUND'
+  | 'ACQUISITION_APPLICATION_DATE_ASSUMED'
+  | 'ACQUISITION_OFFER_UNAVAILABLE'
+  | 'ACQUISITION_REQUIREMENT_UNKNOWN'
+  | 'ACQUISITION_BONUS_ALREADY_RECEIVED'
+  | 'ACQUISITION_HARD_INQUIRY_DECLINED'
+  | 'ACQUISITION_MINIMUM_NOT_MET'
+  | 'ACQUISITION_WINDOW_CATEGORY_UNKNOWN'
+  | 'ACQUISITION_SEARCH_TRUNCATED'
+  | 'ACQUISITION_GOAL_UNSATISFIED';
 
 export interface RewardWarning {
   code: RewardWarningCode;
@@ -459,6 +468,90 @@ export interface PortfolioEvaluation {
   netRewardMinor: number;
   allocations: readonly PortfolioAllocation[];
   perProduct: readonly RewardEvaluation[];
+  warnings: readonly RewardWarning[];
+}
+
+/** User-selectable objective for a bounded acquisition search. */
+export type RewardAcquisitionGoal =
+  | 'maximize_first_year_value'
+  | 'maximize_ongoing_value'
+  | 'no_annual_fee'
+  | 'maximum_new_cards'
+  | 'minimum_meaningful_gain';
+
+/** Inputs needed to value one offer across its introductory and steady-state periods. */
+export interface RewardAcquisitionEvaluationContext {
+  firstYear: RewardEvaluationContext;
+  /** Defaults to firstYear when a separate steady-state horizon is not supplied. */
+  ongoing?: RewardEvaluationContext;
+  applicationDate?: string;
+  profile?: RewardAcquisitionProfile;
+  valuationProfile?: RewardValuationProfile;
+  /** Optional no-fee/downgrade product used after the first year. */
+  downgradeProduct?: RewardProductVersion;
+}
+
+export interface RewardAcquisitionOfferEvaluation {
+  productId: string;
+  productVersionId: string;
+  offerId: string;
+  status: RewardEvaluationStatus;
+  applicationDate: string;
+  qualifyingSpendMinor: number;
+  minimumSpendMinor: number;
+  minimumSpendRemainingMinor: number;
+  bonusValueMinor: number;
+  firstYearRewardMinor: number;
+  firstYearCostsMinor: number;
+  firstYearFeeWaiverMinor: number;
+  grossFirstYearValueMinor: number;
+  netFirstYearValueMinor: number;
+  ongoingRewardMinor: number;
+  ongoingCostsMinor: number;
+  ongoingValueMinor: number;
+  breakEvenSpendMinor: number | null;
+  downgradeProductId?: string;
+  downgradeOngoingValueMinor?: number;
+  downgradeValueDeltaMinor?: number;
+  warnings: readonly RewardWarning[];
+}
+
+/** A product/offer pair considered by the acquisition optimizer. */
+export interface RewardAcquisitionCandidate {
+  product: RewardProductVersion;
+  offer: RewardAcquisitionOffer;
+  profile?: RewardAcquisitionProfile;
+  downgradeProduct?: RewardProductVersion;
+}
+
+export interface RewardAcquisitionOptimizationContext extends RewardAcquisitionEvaluationContext {
+  goal: RewardAcquisitionGoal;
+  /** Existing-card baseline values, in local minor currency units. */
+  baselineFirstYearValueMinor?: number;
+  baselineOngoingValueMinor?: number;
+  maxNewCards?: number;
+  minimumMeaningfulGainMinor?: number;
+  /** Exact-search safety bound. Defaults to twelve candidates. */
+  maxCandidates?: number;
+}
+
+export interface RewardAcquisitionSelection {
+  candidate: RewardAcquisitionCandidate;
+  evaluation: RewardAcquisitionOfferEvaluation;
+  allocatedSpendItemIds: readonly string[];
+}
+
+export interface RewardAcquisitionOptimizationResult {
+  status: RewardEvaluationStatus;
+  goal: RewardAcquisitionGoal;
+  selected: readonly RewardAcquisitionSelection[];
+  firstYearValueMinor: number;
+  ongoingValueMinor: number;
+  baselineFirstYearValueMinor: number;
+  baselineOngoingValueMinor: number;
+  firstYearGainMinor: number;
+  ongoingGainMinor: number;
+  totalAnnualFeesMinor: number;
   warnings: readonly RewardWarning[];
 }
 

@@ -1,14 +1,20 @@
 # On-demand card optimizer plan
 
-Status: Phase 1 engineering complete; Phase 2 foundation in progress; manual reviewer gate pending
+Status: Phase 4D engineering complete; Phase 4E workflow and manual reviewer gate pending
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
 
+Phase 4C/4D is now implemented in the shared rewards core: deterministic
+first-year/ongoing offer economics, minimum-spend and fee-waiver accounting,
+downgrade comparisons, and bounded exact-search goals. Backend/UI wiring remains
+Phase 4E so these results are not exposed as recommendations until candidate
+facts and assumptions can be snapshotted with the run.
+
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
-Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, backup version 11 compatibility, PayPal Debit and U.S. Bank Cash+ selectable-category templates, debit-card account mapping, category-aware routing explanations, and local alerts for upcoming/expiring category selections. The shipped category terms remain deliberately partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
+Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, backup version 11 compatibility, PayPal Debit and U.S. Bank Cash+ selectable-category templates, debit-card account mapping, category-aware routing explanations, and local alerts for upcoming/expiring category selections. Phase 4A/4B adds versioned acquisition offers, eligibility profiles, migration 16, and backup version 12 snapshots. The shipped category terms remain deliberately partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
 
 ## Decision summary
 
@@ -703,6 +709,10 @@ started by silently changing the meaning of earlier saved analyses.
      break-even spend, and explicit provisional reasons. Add chronological,
      refund, cap, window-boundary, and partial-period fixtures.
    - **Manual commit boundary:** `feat: evaluate acquisition offer economics`.
+   - **Core complete:** acquisition windows include dated refunds and boundary
+     spend once; bonus valuations reuse product redemption terms or an explicit
+     valuation profile; first-year fee waivers, ongoing fees, downgrade deltas,
+     and break-even spend are returned with provisional reasons.
 
 4. **Phase 4D - goal constraints and optimizer**
    - Add acquisition goals for first-year value, ongoing value, no annual fee,
@@ -712,6 +722,13 @@ started by silently changing the meaning of earlier saved analyses.
      required state transitions; preserve the catch-all optimizer for baseline
      comparisons.
    - **Manual commit boundary:** `feat: optimize acquisition goals`.
+   - **Core complete:** first-year, ongoing, no-annual-fee, maximum-new-card,
+     and minimum-meaningful-gain goals use a deterministic exact subset search
+     bounded to twelve candidates by default. Spend is routed through the
+     existing cap-aware catch-all optimizer before each offer is evaluated, so
+     a transaction cannot be allocated twice. Ineligible offers are excluded;
+     unknown eligibility, valuation, and search-bound conditions remain visible
+     as warnings.
 
 5. **Phase 4E - backend and UI vertical slice**
    - Expose candidate-offer review, eligibility inputs, goal controls, and

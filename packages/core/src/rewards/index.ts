@@ -3,6 +3,12 @@ export {
   optimizeCatchAllPortfolio,
   optimizeCatchAllPortfolioTimeline,
 } from './evaluate.js';
+export {
+  evaluateAcquisitionOffer,
+  evaluateRewardAcquisitionOffer,
+  optimizeAcquisitionGoals,
+  optimizeRewardAcquisition,
+} from './acquisition.js';
 export { buildRewardSelectionRequirements } from './activation.js';
 export {
   assertValidRewardCatalog,
@@ -61,6 +67,13 @@ export {
   type RewardAcquisitionOwnershipStatus,
   type RewardAcquisitionBonusStatus,
   type RewardAcquisitionQualification,
+  type RewardAcquisitionCandidate,
+  type RewardAcquisitionEvaluationContext,
+  type RewardAcquisitionGoal,
+  type RewardAcquisitionOfferEvaluation,
+  type RewardAcquisitionOptimizationContext,
+  type RewardAcquisitionOptimizationResult,
+  type RewardAcquisitionSelection,
   type RewardActivationCadence,
   type RewardActivationWorkflow,
   type RewardCap,
