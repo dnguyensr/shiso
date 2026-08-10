@@ -10,6 +10,7 @@ export const ALERT_TARGET: Record<AlertKind, View> = {
   'budget-near': 'budgets',
   'goal-off-track': 'goals',
   'low-balance': 'accounts',
+  'reward-election-due': 'rewards',
 };
 
 /** A one-line human summary shared by the feed, dashboard, and notifications. */
@@ -31,5 +32,7 @@ export function alertMessage(a: AlertDTO): string {
       return `${a.title} is behind pace${a.date ? ` for ${a.date}` : ''} — ${money} to go.`;
     case 'low-balance':
       return `${a.title} balance is ${a.amount < 0 ? '−' : ''}${money}.`;
+    case 'reward-election-due':
+      return `${a.title}${a.date ? ` for ${a.date}` : ''}${when ? ` (${when})` : ''}.`;
   }
 }

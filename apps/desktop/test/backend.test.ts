@@ -1734,6 +1734,20 @@ describe('alerts', () => {
     expect(low[0]).toMatchObject({ title: 'Overdrawn', amount: -2500 });
   });
 
+  it('surfaces an upcoming reward-category activation reminder', async () => {
+    await backend.saveRewardCategoryElection({
+      key: 'paypal-monthly-category',
+      effectiveFrom: iso(3),
+      effectiveTo: iso(30),
+      categoryIds: ['groceries'],
+      maxSelections: 1,
+    });
+    const reminder = (await backend.listAlerts()).find(
+      (alert) => alert.kind === 'reward-election-due',
+    );
+    expect(reminder).toMatchObject({ severity: 'warning', days: 3 });
+  });
+
   it('returns nothing when all is well', async () => {
     await backend.createAccount({ name: 'Chk', type: 'checking', startingBalance: 500000 });
     expect(await backend.listAlerts()).toEqual([]);

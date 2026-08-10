@@ -3384,6 +3384,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       listGoals(),
     ]);
     const accountRows = db.select().from(accounts).all();
+    const electionRows = db.select().from(rewardCategoryElections).all();
 
     return buildAlerts(
       {
@@ -3418,6 +3419,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           name: a.name,
           type: a.type,
           balance: combinedBalance([a.id], today),
+        })),
+        rewardElections: electionRows.map((election) => ({
+          id: election.id,
+          key: election.electionKey,
+          effectiveFrom: election.effectiveFrom,
+          effectiveTo: election.effectiveTo,
         })),
       },
       { today },

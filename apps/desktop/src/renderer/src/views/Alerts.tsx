@@ -26,13 +26,19 @@ export default function Alerts() {
 
   return (
     <div className="p-6">
-      <PageHeader title="Alerts" subtitle="Overdue bills, budget overruns, off-track goals, and low balances — from your own ledger" />
+      <PageHeader
+        title="Alerts"
+        subtitle="Bills, budgets, goals, balances, and reward-category activations from your local data"
+      />
 
       <div className="max-w-2xl">
         <Card>
           {queryState(alerts) ??
             (rows.length === 0 ? (
-              <Empty title="All clear" hint="No overdue bills, budget overruns, or low balances right now." />
+              <Empty
+                title="All clear"
+                hint="No overdue bills, budget overruns, reward-category activations, or low balances right now."
+              />
             ) : (
               <ul className="space-y-2" data-testid="alert-list">
                 {rows.map((a) => (
@@ -46,8 +52,12 @@ export default function Alerts() {
                         {ICON[a.severity]}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block text-sm text-slate-800 dark:text-slate-100">{alertMessage(a)}</span>
-                        <span className="text-xs uppercase tracking-wide text-slate-400">{SEVERITY_LABEL[a.severity]}</span>
+                        <span className="block text-sm text-slate-800 dark:text-slate-100">
+                          {alertMessage(a)}
+                        </span>
+                        <span className="text-xs uppercase tracking-wide text-slate-400">
+                          {SEVERITY_LABEL[a.severity]}
+                        </span>
                       </span>
                       <span aria-hidden className="mt-0.5 text-xs text-slate-400">
                         →

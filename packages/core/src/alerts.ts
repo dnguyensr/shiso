@@ -16,7 +16,8 @@ export type AlertKind =
   | 'budget-over'
   | 'budget-near'
   | 'goal-off-track'
-  | 'low-balance';
+  | 'low-balance'
+  | 'reward-election-due';
 
 /**
  * One actionable notice. `amount`'s meaning depends on `kind` (documented per
@@ -75,11 +76,19 @@ export interface AlertAccountInput {
   balance: number;
 }
 
+export interface AlertRewardElectionInput {
+  id: number;
+  key: string;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+}
+
 export interface AlertInputs {
   bills: AlertBillInput[];
   budgets: AlertBudgetInput[];
   goals: AlertGoalInput[];
   accounts: AlertAccountInput[];
+  rewardElections?: AlertRewardElectionInput[];
 }
 
 export interface AlertOptions {
@@ -90,6 +99,8 @@ export interface AlertOptions {
   budgetNearFraction?: number;
   /** A spendable account strictly below this balance warns. Default 0. */
   lowBalanceThreshold?: number;
+  /** A reward-category election starting or ending within this window warns. Default 14. */
+  rewardElectionDueDays?: number;
 }
 
 /** Account types where a negative balance is normal (you owe), so it never warns. */
@@ -110,6 +121,7 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
   const dueSoonDays = options.billDueSoonDays ?? 7;
   const nearFraction = options.budgetNearFraction ?? 0.9;
   const lowBalance = options.lowBalanceThreshold ?? 0;
+  const rewardElectionDueDays = options.rewardElectionDueDays ?? 14;
 
   const alerts: Alert[] = [];
 
@@ -117,20 +129,52 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
     const days = daysBetween(today, b.dueDate);
     if (b.overdue) {
       // amount = the expected charge that's now late.
-      alerts.push({ id: `bill-overdue:${b.id}`, kind: 'bill-overdue', severity: 'critical', title: b.name, amount: b.amount, date: b.dueDate, days });
+      alerts.push({
+        id: `bill-overdue:${b.id}`,
+        kind: 'bill-overdue',
+        severity: 'critical',
+        title: b.name,
+        amount: b.amount,
+        date: b.dueDate,
+        days,
+      });
     } else if (b.paid !== true && days >= 0 && days <= dueSoonDays) {
       // Not yet due but close and not covered (paid false or unknown).
-      alerts.push({ id: `bill-due-soon:${b.id}`, kind: 'bill-due-soon', severity: 'warning', title: b.name, amount: b.amount, date: b.dueDate, days });
+      alerts.push({
+        id: `bill-due-soon:${b.id}`,
+        kind: 'bill-due-soon',
+        severity: 'warning',
+        title: b.name,
+        amount: b.amount,
+        date: b.dueDate,
+        days,
+      });
     }
   }
 
   for (const g of inputs.budgets) {
     if (g.over) {
       // amount = how far over (positive).
-      alerts.push({ id: `budget-over:${g.categoryId}`, kind: 'budget-over', severity: 'warning', title: g.categoryName, amount: g.actual - g.budget, date: null, days: null });
+      alerts.push({
+        id: `budget-over:${g.categoryId}`,
+        kind: 'budget-over',
+        severity: 'warning',
+        title: g.categoryName,
+        amount: g.actual - g.budget,
+        date: null,
+        days: null,
+      });
     } else if (g.budget > 0 && g.actual / g.budget >= nearFraction) {
       // amount = remaining before the cap (positive).
-      alerts.push({ id: `budget-near:${g.categoryId}`, kind: 'budget-near', severity: 'info', title: g.categoryName, amount: g.budget - g.actual, date: null, days: null });
+      alerts.push({
+        id: `budget-near:${g.categoryId}`,
+        kind: 'budget-near',
+        severity: 'info',
+        title: g.categoryName,
+        amount: g.budget - g.actual,
+        date: null,
+        days: null,
+      });
     }
   }
 
@@ -152,7 +196,43 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
   for (const a of inputs.accounts) {
     if (!NO_LOW_BALANCE.has(a.type) && a.balance < lowBalance) {
       // amount = the (negative) balance itself.
-      alerts.push({ id: `low-balance:${a.id}`, kind: 'low-balance', severity: 'warning', title: a.name, amount: a.balance, date: null, days: null });
+      alerts.push({
+        id: `low-balance:${a.id}`,
+        kind: 'low-balance',
+        severity: 'warning',
+        title: a.name,
+        amount: a.balance,
+        date: null,
+        days: null,
+      });
+    }
+  }
+
+  for (const election of inputs.rewardElections ?? []) {
+    const startsIn = daysBetween(today, election.effectiveFrom);
+    if (startsIn >= 0 && startsIn <= rewardElectionDueDays) {
+      alerts.push({
+        id: `reward-election-start:${election.id}`,
+        kind: 'reward-election-due',
+        severity: 'warning',
+        title: `Activate reward categories (${election.key})`,
+        amount: 0,
+        date: election.effectiveFrom,
+        days: startsIn,
+      });
+    } else if (election.effectiveFrom <= today && election.effectiveTo) {
+      const expiresIn = daysBetween(today, election.effectiveTo);
+      if (expiresIn >= 0 && expiresIn <= rewardElectionDueDays) {
+        alerts.push({
+          id: `reward-election-expiry:${election.id}`,
+          kind: 'reward-election-due',
+          severity: 'warning',
+          title: `Renew reward categories (${election.key})`,
+          amount: 0,
+          date: election.effectiveTo,
+          days: expiresIn,
+        });
+      }
     }
   }
 

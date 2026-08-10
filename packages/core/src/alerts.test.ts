@@ -7,17 +7,42 @@ const TODAY = '2026-07-12';
 describe('buildAlerts — bills', () => {
   it('flags an overdue bill as critical', () => {
     const alerts = buildAlerts(
-      { ...EMPTY, bills: [{ id: 1, name: 'Rent', amount: 150000, dueDate: '2026-07-08', overdue: true, paid: false }] },
+      {
+        ...EMPTY,
+        bills: [
+          {
+            id: 1,
+            name: 'Rent',
+            amount: 150000,
+            dueDate: '2026-07-08',
+            overdue: true,
+            paid: false,
+          },
+        ],
+      },
       { today: TODAY },
     );
     expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toMatchObject({ kind: 'bill-overdue', severity: 'critical', title: 'Rent', amount: 150000, days: -4 });
+    expect(alerts[0]).toMatchObject({
+      kind: 'bill-overdue',
+      severity: 'critical',
+      title: 'Rent',
+      amount: 150000,
+      days: -4,
+    });
   });
 
   it('warns about a bill due within the window, unpaid or unknown', () => {
     const bills = [
       { id: 1, name: 'Soon', amount: 1000, dueDate: '2026-07-15', overdue: false, paid: false },
-      { id: 2, name: 'NoMerchant', amount: 2000, dueDate: '2026-07-14', overdue: false, paid: null },
+      {
+        id: 2,
+        name: 'NoMerchant',
+        amount: 2000,
+        dueDate: '2026-07-14',
+        overdue: false,
+        paid: null,
+      },
     ];
     const alerts = buildAlerts({ ...EMPTY, bills }, { today: TODAY });
     expect(alerts.map((a) => a.kind)).toEqual(['bill-due-soon', 'bill-due-soon']);
@@ -32,7 +57,9 @@ describe('buildAlerts — bills', () => {
   });
 
   it('respects a custom due-soon window', () => {
-    const bills = [{ id: 1, name: 'Bill', amount: 1000, dueDate: '2026-07-20', overdue: false, paid: false }];
+    const bills = [
+      { id: 1, name: 'Bill', amount: 1000, dueDate: '2026-07-20', overdue: false, paid: false },
+    ];
     expect(buildAlerts({ ...EMPTY, bills }, { today: TODAY, billDueSoonDays: 7 })).toHaveLength(0);
     expect(buildAlerts({ ...EMPTY, bills }, { today: TODAY, billDueSoonDays: 10 })).toHaveLength(1);
   });
@@ -40,19 +67,25 @@ describe('buildAlerts — bills', () => {
 
 describe('buildAlerts — budgets', () => {
   it('warns when over budget and reports the overage', () => {
-    const budgets = [{ categoryId: 5, categoryName: 'Dining', budget: 20000, actual: 26000, over: true }];
+    const budgets = [
+      { categoryId: 5, categoryName: 'Dining', budget: 20000, actual: 26000, over: true },
+    ];
     const [a] = buildAlerts({ ...EMPTY, budgets }, { today: TODAY });
     expect(a).toMatchObject({ kind: 'budget-over', severity: 'warning', amount: 6000 });
   });
 
   it('gives an info alert when nearly spent, and remaining as amount', () => {
-    const budgets = [{ categoryId: 5, categoryName: 'Dining', budget: 20000, actual: 19000, over: false }];
+    const budgets = [
+      { categoryId: 5, categoryName: 'Dining', budget: 20000, actual: 19000, over: false },
+    ];
     const [a] = buildAlerts({ ...EMPTY, budgets }, { today: TODAY });
     expect(a).toMatchObject({ kind: 'budget-near', severity: 'info', amount: 1000 });
   });
 
   it('stays quiet below the near threshold', () => {
-    const budgets = [{ categoryId: 5, categoryName: 'Dining', budget: 20000, actual: 15000, over: false }];
+    const budgets = [
+      { categoryId: 5, categoryName: 'Dining', budget: 20000, actual: 15000, over: false },
+    ];
     expect(buildAlerts({ ...EMPTY, budgets }, { today: TODAY })).toHaveLength(0);
   });
 });
@@ -60,9 +93,33 @@ describe('buildAlerts — budgets', () => {
 describe('buildAlerts — goals & balances', () => {
   it('warns only about active, incomplete, off-track goals', () => {
     const goals = [
-      { id: 1, name: 'Behind', targetDate: '2026-12-01', amountRemaining: 50000, onTrack: false, complete: false, archived: false },
-      { id: 2, name: 'Fine', targetDate: '2026-12-01', amountRemaining: 50000, onTrack: true, complete: false, archived: false },
-      { id: 3, name: 'Archived', targetDate: '2026-12-01', amountRemaining: 50000, onTrack: false, complete: false, archived: true },
+      {
+        id: 1,
+        name: 'Behind',
+        targetDate: '2026-12-01',
+        amountRemaining: 50000,
+        onTrack: false,
+        complete: false,
+        archived: false,
+      },
+      {
+        id: 2,
+        name: 'Fine',
+        targetDate: '2026-12-01',
+        amountRemaining: 50000,
+        onTrack: true,
+        complete: false,
+        archived: false,
+      },
+      {
+        id: 3,
+        name: 'Archived',
+        targetDate: '2026-12-01',
+        amountRemaining: 50000,
+        onTrack: false,
+        complete: false,
+        archived: true,
+      },
     ];
     const alerts = buildAlerts({ ...EMPTY, goals }, { today: TODAY });
     expect(alerts).toHaveLength(1);
@@ -82,12 +139,82 @@ describe('buildAlerts — goals & balances', () => {
   });
 });
 
+describe('buildAlerts — reward elections', () => {
+  it('reminds about an election starting soon and an active election expiring soon', () => {
+    const alerts = buildAlerts(
+      {
+        ...EMPTY,
+        rewardElections: [
+          {
+            id: 1,
+            key: 'paypal-monthly-category',
+            effectiveFrom: '2026-07-15',
+            effectiveTo: '2026-07-31',
+          },
+          {
+            id: 2,
+            key: 'cash-plus-quarterly',
+            effectiveFrom: '2026-06-01',
+            effectiveTo: '2026-07-20',
+          },
+        ],
+      },
+      { today: TODAY, rewardElectionDueDays: 14 },
+    );
+    expect(alerts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'reward-election-start:1',
+          title: 'Activate reward categories (paypal-monthly-category)',
+          days: 3,
+        }),
+        expect.objectContaining({
+          id: 'reward-election-expiry:2',
+          title: 'Renew reward categories (cash-plus-quarterly)',
+          days: 8,
+        }),
+      ]),
+    );
+  });
+
+  it('stays quiet for distant and open-ended elections', () => {
+    const alerts = buildAlerts(
+      {
+        ...EMPTY,
+        rewardElections: [
+          {
+            id: 1,
+            key: 'later',
+            effectiveFrom: '2026-08-01',
+            effectiveTo: null,
+          },
+          {
+            id: 2,
+            key: 'expired',
+            effectiveFrom: '2026-01-01',
+            effectiveTo: '2026-06-30',
+          },
+        ],
+      },
+      { today: TODAY },
+    );
+    expect(alerts).toEqual([]);
+  });
+});
+
 describe('buildAlerts — ranking', () => {
   it('orders by severity, then soonest date, dateless last, then name', () => {
     const alerts = buildAlerts(
       {
         bills: [
-          { id: 1, name: 'Overdue', amount: 1000, dueDate: '2026-07-05', overdue: true, paid: false },
+          {
+            id: 1,
+            name: 'Overdue',
+            amount: 1000,
+            dueDate: '2026-07-05',
+            overdue: true,
+            paid: false,
+          },
           { id: 2, name: 'Due', amount: 1000, dueDate: '2026-07-13', overdue: false, paid: false },
         ],
         budgets: [{ categoryId: 9, categoryName: 'Zzz', budget: 100, actual: 200, over: true }],
@@ -98,6 +225,11 @@ describe('buildAlerts — ranking', () => {
     );
     // critical first; among warnings the dated bill leads the dateless ones,
     // which then tie-break by title ('Aaa checking' < 'Zzz').
-    expect(alerts.map((a) => a.kind)).toEqual(['bill-overdue', 'bill-due-soon', 'low-balance', 'budget-over']);
+    expect(alerts.map((a) => a.kind)).toEqual([
+      'bill-overdue',
+      'bill-due-soon',
+      'low-balance',
+      'budget-over',
+    ]);
   });
 });

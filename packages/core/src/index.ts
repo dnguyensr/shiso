@@ -62,6 +62,7 @@ export {
   type AlertBudgetInput,
   type AlertGoalInput,
   type AlertAccountInput,
+  type AlertRewardElectionInput,
 } from './alerts.js';
 // Domain types
 export type {
