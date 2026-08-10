@@ -50,6 +50,12 @@ ratios, dated bonuses, minimum redemption increments, expiration/forfeiture
 warnings, and profile allowlists without changing the catalog's immutable version
 history.
 
+Acquisition workflow coverage runs a source-backed Chase welcome offer through
+the backend, snapshots the selected offer and eligibility profile, and verifies
+reruns still work after the live profile is deleted. The Rewards view exposes
+first-year/ongoing goals, offer selection, eligibility facts, and explicit
+economic-estimate copy.
+
 For a direct manual launch with `electron .`, rebuild the native dependency
 for Electron first, then restore the Node build after closing the app:
 
@@ -79,6 +85,9 @@ rebuild, `better-sqlite3` may report a `NODE_MODULE_VERSION` mismatch at startup
 - For every acquisition offer, confirm the spend window, qualifying exclusions,
   bonus payout timing, annual-fee treatment, downgrade path, and issuer
   eligibility facts are effective-dated and source-backed.
+- Re-review the Chase Freedom Unlimited and Wells Fargo Active Cash offer pages
+  before release; these promotions can vary by channel and date. Treat the
+  catalog terms as a reviewed snapshot, not a live application quote.
 - Confirm first-year and ongoing values are shown separately, unknown
   application facts remain provisional, and no result implies approval odds,
   credit-score impact, or personalized credit advice.

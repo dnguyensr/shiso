@@ -576,7 +576,7 @@ export const optimizerRuns = sqliteTable(
   'optimizer_runs',
   {
     id: integer('id').primaryKey({ autoIncrement: true }),
-    goal: text('goal', { enum: ['current_cards', 'one_other_card'] }).notNull(),
+    goal: text('goal', { enum: ['current_cards', 'one_other_card', 'acquisition'] }).notNull(),
     observationFrom: text('observation_from').notNull(),
     observationTo: text('observation_to').notNull(),
     projectionFrom: text('projection_from').notNull(),

@@ -27,6 +27,8 @@ import type {
   RewardAcquisitionApplicationStatus,
   RewardAcquisitionOwnershipStatus,
   RewardAcquisitionBonusStatus,
+  RewardAcquisitionGoal,
+  RewardAcquisitionOfferEvaluation,
 } from '@shiso/core';
 
 export type {
@@ -232,7 +234,7 @@ export interface RewardSpendPreviewDTO {
 }
 
 export interface RewardOptimizerRunInput {
-  goal: 'current_cards' | 'one_other_card';
+  goal: 'current_cards' | 'one_other_card' | 'acquisition';
   observationFrom: string;
   observationTo: string;
   projectionFrom: string;
@@ -247,7 +249,39 @@ export interface RewardOptimizerRunInput {
   categoryElections?: RewardCategoryElection[];
   /** Optional persisted effective-dated valuation profile IDs to apply. */
   valuationProfileIds?: number[];
+  /** Acquisition candidates use the same product IDs plus one offer per product. */
+  acquisitionGoal?: RewardAcquisitionGoal;
+  acquisitionOfferIds?: Record<string, string>;
+  acquisitionProfileIds?: number[];
+  acquisitionProfilesSnapshot?: RewardAcquisitionProfileDTO[];
+  acquisitionApplicationDate?: string;
+  acquisitionMaxNewCards?: number;
+  acquisitionMinimumMeaningfulGainMinor?: number;
   label?: string;
+}
+
+export interface RewardAcquisitionRunSelection {
+  productId: string;
+  productVersionId: string;
+  offerId: string;
+  evaluation: RewardAcquisitionOfferEvaluation;
+  allocatedSpendItemIds: string[];
+}
+
+export interface RewardAcquisitionRunResult {
+  goal: RewardAcquisitionGoal;
+  selected: RewardAcquisitionRunSelection[];
+  firstYearValueMinor: number;
+  ongoingValueMinor: number;
+  baselineFirstYearValueMinor: number;
+  baselineOngoingValueMinor: number;
+  firstYearGainMinor: number;
+  ongoingGainMinor: number;
+  totalAnnualFeesMinor: number;
+  candidateProductIds: string[];
+  candidateOfferIds: Record<string, string>;
+  profiles: RewardAcquisitionProfileDTO[];
+  warnings: RewardAcquisitionOfferEvaluation['warnings'];
 }
 
 export interface RewardOptimizerRunResult {
@@ -272,6 +306,8 @@ export interface RewardOptimizerRunResult {
   cashFloorBaselinePortfolio?: PortfolioEvaluation;
   /** Valuation records used by each selected product evaluation. */
   valuationApplications?: RewardValuationApplication[];
+  /** Acquisition economics and eligibility facts captured with this run. */
+  acquisition?: RewardAcquisitionRunResult;
 }
 
 export interface RewardOptimizerRunDTO {

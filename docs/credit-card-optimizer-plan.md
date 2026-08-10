@@ -1,20 +1,21 @@
 # On-demand card optimizer plan
 
-Status: Phase 4D engineering complete; Phase 4E workflow and manual reviewer gate pending
+Status: Phase 4F engineering complete; manual reviewer gate pending
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
 
-Phase 4C/4D is now implemented in the shared rewards core: deterministic
+Phase 4C/4D is implemented in the shared rewards core: deterministic
 first-year/ongoing offer economics, minimum-spend and fee-waiver accounting,
-downgrade comparisons, and bounded exact-search goals. Backend/UI wiring remains
-Phase 4E so these results are not exposed as recommendations until candidate
-facts and assumptions can be snapshotted with the run.
+downgrade comparisons, and bounded exact-search goals. Phase 4E now wires those
+results through typed IPC, saved runs, reruns, candidate offers, and persisted
+eligibility profiles. Phase 4F adds reviewed catalog fixtures and release
+validation; only the manual reviewer gate remains.
 
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
-Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, backup version 11 compatibility, PayPal Debit and U.S. Bank Cash+ selectable-category templates, debit-card account mapping, category-aware routing explanations, and local alerts for upcoming/expiring category selections. Phase 4A/4B adds versioned acquisition offers, eligibility profiles, migration 16, and backup version 12 snapshots. The shipped category terms remain deliberately partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
+Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, backup version 11 compatibility, PayPal Debit and U.S. Bank Cash+ selectable-category templates, debit-card account mapping, category-aware routing explanations, and local alerts for upcoming/expiring category selections. Phase 4 adds versioned acquisition offers, durable eligibility profiles, deterministic first-year/ongoing evaluation, bounded goal optimization, typed backend/UI workflow wiring, immutable run snapshots, migration 16, backup version 12 compatibility, reviewed catalog fixtures, and release validation. The shipped category terms remain deliberately partial; automated source monitoring and broader catalog expansion remain follow-on work.
 
 ## Decision summary
 
@@ -738,6 +739,11 @@ started by silently changing the meaning of earlier saved analyses.
      warnings, and engine version in each run. Clearly separate an economic
      estimate from approval likelihood or credit advice.
    - **Manual commit boundary:** `feat: add acquisition optimizer workflow`.
+   - **Core complete:** the `acquisition` run goal is exposed through typed IPC,
+     saved-run history, reruns, and the Rewards view. Candidate offers and
+     eligibility profiles are selectable, profile facts are persisted locally,
+     and each run stores the selected offer IDs, profile snapshots, warnings,
+     assumptions, and acquisition engine version.
 
 6. **Phase 4F - verified catalog coverage and release hardening**
    - Add a small source-backed set of acquisition offers, downgrade examples,
@@ -748,6 +754,10 @@ started by silently changing the meaning of earlier saved analyses.
      manual-review notes. Broader catalog expansion and remote updates remain
      separate from this phase.
    - **Manual commit boundary:** `feat: add verified acquisition offer coverage`.
+   - **Core complete:** Chase Freedom Unlimited and Wells Fargo Active Cash
+     carry reviewed, effective-dated welcome offers with issuer eligibility
+     facts. Catalog validation and backend fixtures cover source-backed offer
+     terms; custom and legacy offers remain explicitly user-supplied.
 
 ### Phase 5: relationship and account-specific programs
 

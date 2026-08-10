@@ -207,6 +207,61 @@ describe('credit-card rewards backend', () => {
     );
   });
 
+  it('runs and snapshots an acquisition goal with offer and eligibility facts', async () => {
+    const account = await backend.createAccount({ name: 'Current cash card', type: 'credit_card' });
+    await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-08-10',
+      amount: -60_000,
+      description: 'Acquisition test purchase',
+    });
+    const offerId = 'chase-freedom-unlimited-welcome-2026-08-09';
+    const profile = await backend.saveRewardAcquisitionProfile({
+      accountId: account.id,
+      productId: 'chase-freedom-unlimited',
+      offerId,
+      applicationStatus: 'planned',
+      ownershipStatus: 'not_owned',
+      applicationDate: '2026-08-10',
+      issuerFacts: { chaseFreedomUnlimitedBonusWithin24Months: false },
+      bonusStatus: 'unknown',
+      hardInquiryAccepted: true,
+    });
+    const run = await backend.runRewardOptimizer({
+      goal: 'acquisition',
+      acquisitionGoal: 'maximize_first_year_value',
+      observationFrom: '2026-08-01',
+      observationTo: '2026-08-31',
+      projectionFrom: '2026-08-01',
+      projectionTo: '2026-08-31',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      candidateProductIds: ['chase-freedom-unlimited'],
+      acquisitionOfferIds: { 'chase-freedom-unlimited': offerId },
+      acquisitionProfileIds: [profile.id],
+      acquisitionApplicationDate: '2026-08-10',
+      includeCosts: false,
+    });
+    expect(run.engineVersion).toBe('rewards-acquisition-v1');
+    expect(run.result.acquisition).toMatchObject({
+      goal: 'maximize_first_year_value',
+      candidateProductIds: ['chase-freedom-unlimited'],
+      candidateOfferIds: { 'chase-freedom-unlimited': offerId },
+      profiles: [expect.objectContaining({ id: profile.id, offerId })],
+    });
+    expect(run.result.acquisition?.selected[0]?.evaluation).toMatchObject({
+      offerId,
+      qualifyingSpendMinor: 60_000,
+      minimumSpendRemainingMinor: 0,
+      bonusValueMinor: 20_000,
+    });
+    expect(run.result.acquisition?.firstYearGainMinor).toBeGreaterThan(0);
+    await backend.deleteRewardAcquisitionProfile(profile.id);
+    const rerun = await backend.rerunRewardOptimizerRun(run.id, '2026-08-10');
+    expect(rerun.result.acquisition?.profiles[0]?.id).toBe(profile.id);
+  });
+
   it('persists effective-dated valuation profiles and snapshots selected versus cash-floor value', async () => {
     const account = await backend.createAccount({
       name: 'Travel valuation card',

@@ -739,6 +739,27 @@ const chaseFreedomUnlimited: RewardCatalogProduct = {
           redemptionValue: { numerator: 1, denominator: 1 },
         },
       ],
+      acquisitionOffers: [
+        {
+          id: 'chase-freedom-unlimited-welcome-2026-08-09',
+          label: '$200 after $500 in the first 3 months',
+          status: 'available',
+          effectiveFrom: catalogDate,
+          minimumSpendMinor: 50_000,
+          spendWindowDays: 90,
+          bonus: {
+            rewardCurrencyId: 'cash-usd',
+            units: { numerator: 20_000, denominator: 1 },
+          },
+          requirements: [
+            {
+              key: 'chaseFreedomUnlimitedBonusWithin24Months',
+              label: 'No new cardmember bonus for this card in the past 24 months',
+              expected: false,
+            },
+          ],
+        },
+      ],
       sources: [
         {
           id: 'chase-freedom-unlimited-page-2026-08-09',
@@ -779,6 +800,27 @@ const wellsFargoActiveCash: RewardCatalogProduct = {
           earnRate: { numerator: 2, denominator: 100 },
           rewardCurrencyId: 'cash-usd',
           redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+      acquisitionOffers: [
+        {
+          id: 'wells-fargo-active-cash-welcome-2026-08-09',
+          label: '$200 after $500 in the first 3 months',
+          status: 'available',
+          effectiveFrom: catalogDate,
+          minimumSpendMinor: 50_000,
+          spendWindowDays: 90,
+          bonus: {
+            rewardCurrencyId: 'cash-usd',
+            units: { numerator: 20_000, denominator: 1 },
+          },
+          requirements: [
+            {
+              key: 'wellsFargoBonusEligible',
+              label: 'Issuer confirms the account is eligible for the current bonus',
+              expected: true,
+            },
+          ],
         },
       ],
       sources: [

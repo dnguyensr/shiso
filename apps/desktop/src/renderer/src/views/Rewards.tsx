@@ -7,8 +7,13 @@ import type {
   AccountDTO,
   RewardCategoryOverrideScope,
   RewardProductDTO,
+  RewardAcquisitionProfileDTO,
 } from '../../../shared/api';
 import type {
+  RewardAcquisitionApplicationStatus,
+  RewardAcquisitionBonusStatus,
+  RewardAcquisitionGoal,
+  RewardAcquisitionOwnershipStatus,
   RewardFactValue,
   RewardRatio,
   RewardSelectionStatus,
@@ -144,6 +149,10 @@ export default function Rewards() {
     queryKey: ['rewardValuationProfiles'],
     queryFn: () => api.listRewardValuationProfiles(),
   });
+  const acquisitionProfiles = useQuery({
+    queryKey: ['rewardAcquisitionProfiles'],
+    queryFn: () => api.listRewardAcquisitionProfiles(),
+  });
   const cardAccounts = useMemo(
     () =>
       (accounts.data ?? []).filter(
@@ -157,7 +166,27 @@ export default function Rewards() {
   const [projectionTo, setProjectionTo] = useState(() =>
     new Date(Date.parse(`${isoToday()}T00:00:00Z`) + 365 * 86_400_000).toISOString().slice(0, 10),
   );
-  const [goal, setGoal] = useState<'current_cards' | 'one_other_card'>('current_cards');
+  const [goal, setGoal] = useState<'current_cards' | 'one_other_card' | 'acquisition'>(
+    'current_cards',
+  );
+  const [acquisitionGoal, setAcquisitionGoal] = useState<RewardAcquisitionGoal>(
+    'maximize_first_year_value',
+  );
+  const [acquisitionApplicationDate, setAcquisitionApplicationDate] = useState(isoToday);
+  const [acquisitionMaxNewCards, setAcquisitionMaxNewCards] = useState('1');
+  const [acquisitionMinimumGain, setAcquisitionMinimumGain] = useState('');
+  const [acquisitionOfferIds, setAcquisitionOfferIds] = useState<Record<string, string>>({});
+  const [selectedAcquisitionProfileIds, setSelectedAcquisitionProfileIds] = useState<number[]>([]);
+  const [acquisitionProfileForm, setAcquisitionProfileForm] = useState({
+    productId: '',
+    offerId: '',
+    applicationStatus: 'planned' as RewardAcquisitionApplicationStatus,
+    ownershipStatus: 'not_owned' as RewardAcquisitionOwnershipStatus,
+    applicationDate: isoToday(),
+    bonusStatus: 'unknown' as RewardAcquisitionBonusStatus,
+    hardInquiryAccepted: 'unknown',
+    issuerFactsJson: '{}',
+  });
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [candidateIds, setCandidateIds] = useState<string[]>([]);
   const [eligibilityOverrides, setEligibilityOverrides] = useState<
@@ -221,6 +250,22 @@ export default function Rewards() {
     () => (products.data ?? []).filter((product) => product.origin === 'user_custom'),
     [products.data],
   );
+  const acquisitionProducts = useMemo(
+    () =>
+      (products.data ?? []).filter((product) =>
+        product.versions.some((version) => (version.acquisitionOffers ?? []).length > 0),
+      ),
+    [products.data],
+  );
+  const acquisitionOfferOptions = useMemo(
+    () =>
+      acquisitionProducts.flatMap((product) =>
+        product.versions.flatMap((version) =>
+          (version.acquisitionOffers ?? []).map((offer) => ({ product, version, offer })),
+        ),
+      ),
+    [acquisitionProducts],
+  );
   const prerequisiteProducts = useMemo(
     () =>
       (products.data ?? [])
@@ -277,6 +322,34 @@ export default function Rewards() {
       setCandidatesInitialized(true);
     }
   }, [candidatesInitialized, products.data]);
+  useEffect(() => {
+    if (goal !== 'acquisition' || acquisitionProducts.length === 0) return;
+    setCandidateIds((current) => {
+      const valid = new Set(acquisitionProducts.map((product) => product.id));
+      const filtered = current.filter((id) => valid.has(id));
+      return filtered.length > 0 ? filtered : [...valid];
+    });
+    setAcquisitionOfferIds((current) => {
+      const next = { ...current };
+      for (const product of acquisitionProducts) {
+        if (next[product.id]) continue;
+        const offer = product.versions
+          .flatMap((version) => version.acquisitionOffers ?? [])
+          .find((candidate) => candidate.status !== 'expired');
+        if (offer) next[product.id] = offer.id;
+      }
+      return next;
+    });
+    if (!acquisitionProfileForm.productId && acquisitionProducts[0]) {
+      const product = acquisitionProducts[0];
+      const offer = product.versions.flatMap((version) => version.acquisitionOffers ?? [])[0];
+      setAcquisitionProfileForm((current) => ({
+        ...current,
+        productId: product.id,
+        offerId: offer?.id ?? '',
+      }));
+    }
+  }, [acquisitionProducts, acquisitionProfileForm.productId, goal]);
 
   const previewMutation = useMutation({
     mutationFn: () =>
@@ -299,6 +372,24 @@ export default function Rewards() {
         termsAsOf: isoToday(),
         accountIds: selectedIds,
         candidateProductIds: goal === 'one_other_card' ? candidateIds : undefined,
+        ...(goal === 'acquisition'
+          ? {
+              candidateProductIds: candidateIds,
+              acquisitionGoal,
+              acquisitionOfferIds,
+              acquisitionProfileIds: selectedAcquisitionProfileIds,
+              acquisitionApplicationDate,
+              ...(acquisitionGoal === 'maximum_new_cards'
+                ? { acquisitionMaxNewCards: Number(acquisitionMaxNewCards) }
+                : {}),
+              ...(acquisitionGoal === 'minimum_meaningful_gain' && acquisitionMinimumGain
+                ? {
+                    acquisitionMinimumMeaningfulGainMinor:
+                      parseAmountToMinor(acquisitionMinimumGain) ?? 0,
+                  }
+                : {}),
+            }
+          : {}),
         valuationProfileIds: selectedValuationProfileId
           ? [Number(selectedValuationProfileId)]
           : undefined,
@@ -397,6 +488,41 @@ export default function Rewards() {
     onSuccess: () => {
       setSelectedValuationProfileId('');
       valuationProfiles.refetch();
+    },
+  });
+  const saveAcquisitionProfileMutation = useMutation({
+    mutationFn: () => {
+      let issuerFacts: Record<string, RewardFactValue | undefined>;
+      try {
+        const parsed: unknown = JSON.parse(acquisitionProfileForm.issuerFactsJson);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          throw new Error('Issuer facts must be a JSON object');
+        issuerFacts = parsed as Record<string, RewardFactValue | undefined>;
+      } catch (error) {
+        throw new Error(
+          `Issuer facts JSON is invalid: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      return api.saveRewardAcquisitionProfile({
+        productId: acquisitionProfileForm.productId,
+        offerId: acquisitionProfileForm.offerId || undefined,
+        applicationStatus: acquisitionProfileForm.applicationStatus,
+        ownershipStatus: acquisitionProfileForm.ownershipStatus,
+        applicationDate: acquisitionProfileForm.applicationDate || undefined,
+        bonusStatus: acquisitionProfileForm.bonusStatus,
+        hardInquiryAccepted:
+          acquisitionProfileForm.hardInquiryAccepted === 'unknown'
+            ? null
+            : acquisitionProfileForm.hardInquiryAccepted === 'yes',
+        issuerFacts,
+      });
+    },
+    onSuccess: (profile: RewardAcquisitionProfileDTO) => {
+      setSelectedAcquisitionProfileIds((current) =>
+        current.includes(profile.id) ? current : [...current, profile.id],
+      );
+      acquisitionProfiles.refetch();
     },
   });
   const customMutation = useMutation({
@@ -1391,7 +1517,327 @@ export default function Rewards() {
               />{' '}
               Compare another catalog card
             </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                checked={goal === 'acquisition'}
+                onChange={() => setGoal('acquisition')}
+              />{' '}
+              Optimize an acquisition offer
+            </label>
           </div>
+          {goal === 'acquisition' && (
+            <div className="mt-5 rounded-lg border border-sky-200 bg-sky-50/50 p-4 dark:border-sky-900 dark:bg-sky-950/20">
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <p className="text-sm font-semibold">Acquisition goal and offer terms</p>
+                <p className="text-xs text-slate-500">
+                  This is an economic estimate, not approval or credit advice.
+                </p>
+              </div>
+              <div className="mt-3 grid gap-3 md:grid-cols-4">
+                <Field label="Goal">
+                  <select
+                    className={inputClass}
+                    value={acquisitionGoal}
+                    onChange={(event) =>
+                      setAcquisitionGoal(event.target.value as RewardAcquisitionGoal)
+                    }
+                    aria-label="Acquisition optimizer goal"
+                  >
+                    <option value="maximize_first_year_value">Maximize first-year value</option>
+                    <option value="maximize_ongoing_value">Maximize ongoing value</option>
+                    <option value="no_annual_fee">No annual fee</option>
+                    <option value="maximum_new_cards">At most N new cards</option>
+                    <option value="minimum_meaningful_gain">Minimum meaningful gain</option>
+                  </select>
+                </Field>
+                <Field label="Application date">
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={acquisitionApplicationDate}
+                    onChange={(event) => setAcquisitionApplicationDate(event.target.value)}
+                  />
+                </Field>
+                {acquisitionGoal === 'maximum_new_cards' && (
+                  <Field label="Maximum new cards">
+                    <input
+                      className={inputClass}
+                      type="number"
+                      min="1"
+                      value={acquisitionMaxNewCards}
+                      onChange={(event) => setAcquisitionMaxNewCards(event.target.value)}
+                    />
+                  </Field>
+                )}
+                {acquisitionGoal === 'minimum_meaningful_gain' && (
+                  <Field label="Minimum gain ($)">
+                    <input
+                      className={inputClass}
+                      inputMode="decimal"
+                      value={acquisitionMinimumGain}
+                      onChange={(event) => setAcquisitionMinimumGain(event.target.value)}
+                      placeholder="e.g. 100"
+                    />
+                  </Field>
+                )}
+              </div>
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                <div>
+                  <p className="mb-2 text-xs font-medium text-slate-500">Candidate offers</p>
+                  <div className="space-y-2">
+                    {acquisitionProducts.map((product) => {
+                      const offers = product.versions.flatMap((version) =>
+                        (version.acquisitionOffers ?? []).map((offer) => ({ version, offer })),
+                      );
+                      return (
+                        <label key={product.id} className="block text-sm">
+                          <span className="mb-1 block text-xs text-slate-500">
+                            {product.issuer} ·{' '}
+                            {product.versions.at(-1)?.displayName ?? product.slug}
+                          </span>
+                          <span className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={candidateIds.includes(product.id)}
+                              onChange={() => toggleCandidate(product.id)}
+                            />
+                            <select
+                              className={inputClass}
+                              value={acquisitionOfferIds[product.id] ?? ''}
+                              onChange={(event) =>
+                                setAcquisitionOfferIds((current) => ({
+                                  ...current,
+                                  [product.id]: event.target.value,
+                                }))
+                              }
+                              aria-label={`Acquisition offer for ${product.issuer}`}
+                            >
+                              {offers.map(({ version, offer }) => (
+                                <option key={`${version.id}:${offer.id}`} value={offer.id}>
+                                  {offer.label} ({offer.status})
+                                </option>
+                              ))}
+                            </select>
+                          </span>
+                        </label>
+                      );
+                    })}
+                    {acquisitionProducts.length === 0 && (
+                      <p className="text-xs text-amber-700">
+                        No reviewed acquisition offers are currently in the catalog. Add a custom
+                        offer in the product editor or wait for catalog coverage.
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <p className="mb-2 text-xs font-medium text-slate-500">
+                    Saved eligibility profiles
+                  </p>
+                  <div className="max-h-36 space-y-2 overflow-auto">
+                    {(acquisitionProfiles.data ?? []).map((profile) => (
+                      <label key={profile.id} className="flex items-center gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={selectedAcquisitionProfileIds.includes(profile.id)}
+                          onChange={() =>
+                            setSelectedAcquisitionProfileIds((current) =>
+                              current.includes(profile.id)
+                                ? current.filter((id) => id !== profile.id)
+                                : [...current, profile.id],
+                            )
+                          }
+                        />
+                        <span>
+                          {profile.productId} · {profile.offerId ?? 'all offers'} ·{' '}
+                          {profile.applicationStatus}/{profile.bonusStatus}
+                        </span>
+                      </label>
+                    ))}
+                    {(acquisitionProfiles.data?.length ?? 0) === 0 && (
+                      <p className="text-xs text-slate-500">No saved profiles yet.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-4 border-t border-sky-200 pt-4 dark:border-sky-900">
+                <p className="text-xs font-medium text-slate-500">Save an eligibility profile</p>
+                <div className="mt-2 grid gap-3 md:grid-cols-4">
+                  <Field label="Product">
+                    <select
+                      className={inputClass}
+                      value={acquisitionProfileForm.productId}
+                      onChange={(event) => {
+                        const product = acquisitionProducts.find(
+                          (item) => item.id === event.target.value,
+                        );
+                        const offer = product?.versions.flatMap(
+                          (version) => version.acquisitionOffers ?? [],
+                        )[0];
+                        setAcquisitionProfileForm((current) => ({
+                          ...current,
+                          productId: event.target.value,
+                          offerId: offer?.id ?? '',
+                        }));
+                      }}
+                    >
+                      <option value="">Choose product</option>
+                      {acquisitionProducts.map((product) => (
+                        <option key={product.id} value={product.id}>
+                          {product.issuer} · {product.slug}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Offer">
+                    <select
+                      className={inputClass}
+                      value={acquisitionProfileForm.offerId}
+                      onChange={(event) =>
+                        setAcquisitionProfileForm((current) => ({
+                          ...current,
+                          offerId: event.target.value,
+                        }))
+                      }
+                    >
+                      <option value="">All offers</option>
+                      {acquisitionOfferOptions
+                        .filter(({ product }) => product.id === acquisitionProfileForm.productId)
+                        .map(({ version, offer }) => (
+                          <option key={`${version.id}:${offer.id}`} value={offer.id}>
+                            {offer.label}
+                          </option>
+                        ))}
+                    </select>
+                  </Field>
+                  <Field label="Application status">
+                    <select
+                      className={inputClass}
+                      value={acquisitionProfileForm.applicationStatus}
+                      onChange={(event) =>
+                        setAcquisitionProfileForm((current) => ({
+                          ...current,
+                          applicationStatus: event.target
+                            .value as RewardAcquisitionApplicationStatus,
+                        }))
+                      }
+                    >
+                      {(
+                        [
+                          'unknown',
+                          'not_applied',
+                          'planned',
+                          'applied',
+                          'approved',
+                          'declined',
+                        ] as const
+                      ).map((status) => (
+                        <option key={status} value={status}>
+                          {status}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Ownership status">
+                    <select
+                      className={inputClass}
+                      value={acquisitionProfileForm.ownershipStatus}
+                      onChange={(event) =>
+                        setAcquisitionProfileForm((current) => ({
+                          ...current,
+                          ownershipStatus: event.target.value as RewardAcquisitionOwnershipStatus,
+                        }))
+                      }
+                    >
+                      {(['unknown', 'not_owned', 'owned', 'closed'] as const).map((status) => (
+                        <option key={status} value={status}>
+                          {status}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Application date">
+                    <input
+                      className={inputClass}
+                      type="date"
+                      value={acquisitionProfileForm.applicationDate}
+                      onChange={(event) =>
+                        setAcquisitionProfileForm((current) => ({
+                          ...current,
+                          applicationDate: event.target.value,
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Field label="Bonus status">
+                    <select
+                      className={inputClass}
+                      value={acquisitionProfileForm.bonusStatus}
+                      onChange={(event) =>
+                        setAcquisitionProfileForm((current) => ({
+                          ...current,
+                          bonusStatus: event.target.value as RewardAcquisitionBonusStatus,
+                        }))
+                      }
+                    >
+                      {(['unknown', 'not_received', 'received'] as const).map((status) => (
+                        <option key={status} value={status}>
+                          {status}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Hard inquiry accepted">
+                    <select
+                      className={inputClass}
+                      value={acquisitionProfileForm.hardInquiryAccepted}
+                      onChange={(event) =>
+                        setAcquisitionProfileForm((current) => ({
+                          ...current,
+                          hardInquiryAccepted: event.target.value,
+                        }))
+                      }
+                    >
+                      <option value="unknown">Unknown</option>
+                      <option value="yes">Yes</option>
+                      <option value="no">No</option>
+                    </select>
+                  </Field>
+                  <Field label="Issuer facts JSON">
+                    <input
+                      className={`${inputClass} font-mono text-xs`}
+                      value={acquisitionProfileForm.issuerFactsJson}
+                      onChange={(event) =>
+                        setAcquisitionProfileForm((current) => ({
+                          ...current,
+                          issuerFactsJson: event.target.value,
+                        }))
+                      }
+                      placeholder='{"chaseFreedomUnlimitedBonusWithin24Months":false}'
+                    />
+                  </Field>
+                </div>
+                <div className="mt-3">
+                  <Button
+                    disabled={
+                      saveAcquisitionProfileMutation.isPending || !acquisitionProfileForm.productId
+                    }
+                    onClick={() => saveAcquisitionProfileMutation.mutate()}
+                  >
+                    {saveAcquisitionProfileMutation.isPending
+                      ? 'Saving…'
+                      : 'Save eligibility profile'}
+                  </Button>
+                </div>
+                {saveAcquisitionProfileMutation.isError && (
+                  <p className="mt-2 text-xs text-rose-600">
+                    {String(saveAcquisitionProfileMutation.error)}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
           <div className="mt-4 grid gap-4 md:grid-cols-2">
             <div>
               <p className="mb-2 text-xs font-medium text-slate-500">Accounts included</p>
@@ -1504,7 +1950,7 @@ export default function Rewards() {
               disabled={
                 runMutation.isPending ||
                 selectedIds.length === 0 ||
-                (goal === 'one_other_card' && candidateIds.length === 0)
+                ((goal === 'one_other_card' || goal === 'acquisition') && candidateIds.length === 0)
               }
               onClick={() => runMutation.mutate()}
             >
@@ -1624,6 +2070,79 @@ export default function Rewards() {
                   Candidate {formatCurrency(runResult.result.portfolio.netRewardMinor)} vs current
                   baseline {formatCurrency(runResult.result.baselinePortfolio.netRewardMinor)}.
                 </p>
+              )}
+              {runResult.result.acquisition && (
+                <div
+                  className="mt-4 rounded-lg border border-sky-200 bg-white/70 p-3 dark:border-sky-900 dark:bg-slate-900/50"
+                  data-testid="reward-acquisition-summary"
+                >
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Acquisition result: {runResult.result.acquisition.goal.replaceAll('_', ' ')}
+                  </p>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-4">
+                    <Metric
+                      label="First-year value"
+                      value={formatCurrency(runResult.result.acquisition.firstYearValueMinor)}
+                    />
+                    <Metric
+                      label="Ongoing value"
+                      value={formatCurrency(runResult.result.acquisition.ongoingValueMinor)}
+                    />
+                    <Metric
+                      label="First-year gain"
+                      value={formatCurrency(runResult.result.acquisition.firstYearGainMinor)}
+                    />
+                    <Metric
+                      label="Annual fees"
+                      value={formatCurrency(runResult.result.acquisition.totalAnnualFeesMinor)}
+                    />
+                  </div>
+                  {runResult.result.acquisition.selected.length > 0 ? (
+                    <div className="mt-3 space-y-2 text-xs">
+                      {runResult.result.acquisition.selected.map((selection) => (
+                        <div
+                          key={`${selection.productId}:${selection.offerId}`}
+                          className="rounded border border-slate-200 p-2 dark:border-slate-700"
+                        >
+                          <p className="font-medium">
+                            {selection.productId} · {selection.evaluation.offerId}
+                          </p>
+                          <p className="mt-1 text-slate-500">
+                            Qualifying spend{' '}
+                            {formatCurrency(selection.evaluation.qualifyingSpendMinor)}; remaining
+                            minimum{' '}
+                            {formatCurrency(selection.evaluation.minimumSpendRemainingMinor)}; bonus
+                            value {formatCurrency(selection.evaluation.bonusValueMinor)}.
+                          </p>
+                          <p className="mt-1 text-slate-500">
+                            First-year net{' '}
+                            {formatCurrency(selection.evaluation.netFirstYearValueMinor)}; ongoing{' '}
+                            {formatCurrency(selection.evaluation.ongoingValueMinor)}; break-even{' '}
+                            {selection.evaluation.breakEvenSpendMinor == null
+                              ? 'unknown'
+                              : formatCurrency(selection.evaluation.breakEvenSpendMinor)}
+                            .
+                          </p>
+                          {selection.evaluation.warnings.length > 0 && (
+                            <p className="mt-1 text-amber-700">
+                              {selection.evaluation.warnings[0]?.message}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-xs text-amber-700">
+                      No offer satisfied the selected constraints; the current-card baseline is
+                      retained.
+                    </p>
+                  )}
+                  {runResult.result.acquisition.warnings.length > 0 && (
+                    <p className="mt-2 text-xs text-amber-700">
+                      {runResult.result.acquisition.warnings[0]?.message}
+                    </p>
+                  )}
+                </div>
               )}
               {runResult.result.cashFloorPortfolio && (
                 <div

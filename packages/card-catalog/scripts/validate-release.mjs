@@ -17,6 +17,7 @@ const due = findRewardCatalogReviewDue(BUILTIN_REWARD_CATALOG, {
 const report = { issues, due };
 const errors = report.issues.filter((issue) => issue.severity === 'error');
 const warnings = report.issues.filter((issue) => issue.severity === 'warning');
+const releaseReady = errors.length === 0 && due.length === 0;
 
 console.log(`Card catalog release review (${asOf})`);
 console.log(
@@ -30,4 +31,4 @@ for (const due of report.due)
       `last reviewed ${due.lastReviewedAt?.slice(0, 10) ?? 'never'}`,
   );
 
-if (!report.releaseReady) process.exitCode = 1;
+if (!releaseReady) process.exitCode = 1;

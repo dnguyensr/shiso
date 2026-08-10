@@ -33,6 +33,7 @@ import {
   BUILTIN_REWARD_CATALOG,
   REWARD_CATEGORIES,
   optimizeCatchAllPortfolioTimeline,
+  optimizeRewardAcquisition,
   parseRewardCategoryElection,
   parseRewardAcquisitionProfile,
   parseRewardAcquisitionOffer,
@@ -58,6 +59,8 @@ import {
   type RewardRatio,
   type RewardValuationProfile,
   type RewardValuationApplication,
+  type RewardAcquisitionCandidate,
+  type RewardAcquisitionProfile,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -167,6 +170,7 @@ import type {
   RewardValuationProfileDTO,
   SaveRewardValuationProfileInput,
   RewardAcquisitionProfileDTO,
+  RewardAcquisitionRunResult,
   SaveRewardAcquisitionProfileInput,
 } from '../shared/api.js';
 
@@ -1571,6 +1575,61 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     };
   };
 
+  const acquisitionProfilesForRun = (
+    input: RewardOptimizerRunInput,
+  ): { rows: RewardAcquisitionProfileDTO[]; profiles: Map<string, RewardAcquisitionProfile> } => {
+    const snapshot = input.acquisitionProfilesSnapshot;
+    const rows = snapshot
+      ? snapshot.map((profile) => ({ ...profile }))
+      : (() => {
+          const ids = [...new Set(input.acquisitionProfileIds ?? [])];
+          if (ids.some((id) => !Number.isInteger(id) || id <= 0))
+            throw new Error('Acquisition profile IDs must be positive integers');
+          if (ids.length === 0) return [];
+          const selectedAccounts = new Set(input.accountIds);
+          const dbRows = db
+            .select()
+            .from(accountAcquisitionProfiles)
+            .where(inArray(accountAcquisitionProfiles.id, ids))
+            .all();
+          if (dbRows.length !== ids.length)
+            throw new Error('One or more selected acquisition profiles no longer exist');
+          return dbRows
+            .sort((left, right) => ids.indexOf(left.id) - ids.indexOf(right.id))
+            .map(toRewardAcquisitionProfileDTO)
+            .map((profile) => {
+              if (profile.accountId !== null && !selectedAccounts.has(profile.accountId))
+                throw new Error(
+                  'Acquisition profiles must belong to an account included in the run',
+                );
+              return profile;
+            });
+        })();
+    const profiles = new Map<string, RewardAcquisitionProfile>();
+    for (const row of rows) {
+      const parsed = parseRewardAcquisitionProfile({
+        productId: row.productId,
+        ...(row.offerId ? { offerId: row.offerId } : {}),
+        applicationStatus: row.applicationStatus,
+        ownershipStatus: row.ownershipStatus,
+        ...(row.applicationDate ? { applicationDate: row.applicationDate } : {}),
+        ...(row.decisionDate ? { decisionDate: row.decisionDate } : {}),
+        ...(row.accountOpenedDate ? { accountOpenedDate: row.accountOpenedDate } : {}),
+        issuerFacts: row.issuerFacts,
+        bonusStatus: row.bonusStatus,
+        ...(row.bonusReceivedDate ? { bonusReceivedDate: row.bonusReceivedDate } : {}),
+        ...(row.hardInquiryAccepted === null
+          ? {}
+          : { hardInquiryAccepted: row.hardInquiryAccepted }),
+        notes: row.notes,
+      });
+      const key = `${parsed.productId}:${parsed.offerId ?? ''}`;
+      if (profiles.has(key)) throw new Error(`Duplicate acquisition profile for ${key}`);
+      profiles.set(key, parsed);
+    }
+    return { rows, profiles };
+  };
+
   const cashFloorProfileForTimelines = (
     timelines: readonly RewardProductTimeline[],
   ): RewardValuationProfile | undefined => {
@@ -1648,10 +1707,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           .get(),
       )
       .filter((link): link is typeof accountProductLinks.$inferSelect => Boolean(link));
-    if (input.goal === 'one_other_card') {
+    if (input.goal === 'one_other_card' || input.goal === 'acquisition') {
       productIds = [...new Set(input.candidateProductIds ?? [])];
       if (productIds.length === 0) throw new Error('Choose at least one candidate card');
-      if (currentLinks.length === 0)
+      if (input.goal === 'one_other_card' && currentLinks.length === 0)
         throw new Error('Map at least one current card before comparing another card');
     } else {
       productIds = [...new Set(currentLinks.map((link) => link.productId))];
@@ -1681,7 +1740,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         currentPinnedVersions.set(link.productId, link.pinnedVersionId);
     }
     const currentProductTimelines: RewardProductTimeline[] =
-      input.goal === 'one_other_card'
+      input.goal !== 'current_cards'
         ? [...new Set(currentLinks.map((link) => link.productId))].map((productId) => {
             const product = loadRewardProduct(productId);
             if (!product) throw new Error(`Unknown reward product: ${productId}`);
@@ -1736,7 +1795,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     };
     const portfolio = optimizeCatchAllPortfolioTimeline(productTimelines, spend, evaluationContext);
     const baselinePortfolio =
-      input.goal === 'one_other_card'
+      input.goal !== 'current_cards' && currentProductTimelines.length > 0
         ? optimizeCatchAllPortfolioTimeline(currentProductTimelines, spend, evaluationContext)
         : undefined;
     const cashFloorPortfolio = optimizeCatchAllPortfolioTimeline(
@@ -1745,9 +1804,94 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       cashFloorContext,
     );
     const cashFloorBaselinePortfolio =
-      input.goal === 'one_other_card'
+      input.goal !== 'current_cards' && currentProductTimelines.length > 0
         ? optimizeCatchAllPortfolioTimeline(currentProductTimelines, spend, cashFloorContext)
         : undefined;
+    let acquisition: RewardAcquisitionRunResult | undefined;
+    if (input.goal === 'acquisition') {
+      const acquisitionProfiles = acquisitionProfilesForRun(input);
+      const candidateRows: RewardAcquisitionCandidate[] = [];
+      const selectedOfferIds: Record<string, string> = {};
+      for (const product of productRecords) {
+        const timeline = productTimelines.find((candidate) => candidate.productId === product.id);
+        if (!timeline) throw new Error(`Missing acquisition timeline for ${product.id}`);
+        const requestedOfferId = input.acquisitionOfferIds?.[product.id];
+        const version = requestedOfferId
+          ? timeline.versions.find((candidate) =>
+              (candidate.acquisitionOffers ?? []).some((offer) => offer.id === requestedOfferId),
+            )
+          : ([...timeline.versions]
+              .filter(
+                (candidate) =>
+                  candidate.effectiveFrom <= input.projectionFrom &&
+                  (!candidate.effectiveTo || candidate.effectiveTo >= input.projectionFrom),
+              )
+              .sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom))[0] ??
+            timeline.versions.at(-1));
+        const offer = version?.acquisitionOffers?.find(
+          (candidate) =>
+            candidate.id === requestedOfferId ||
+            (!requestedOfferId && candidate.status !== 'expired'),
+        );
+        if (!version || !offer)
+          throw new Error(
+            requestedOfferId
+              ? `Acquisition offer ${requestedOfferId} is not in the selected catalog snapshot`
+              : `No acquisition offer is configured for ${product.id}`,
+          );
+        selectedOfferIds[product.id] = offer.id;
+        const profile = acquisitionProfiles.profiles.get(`${product.id}:${offer.id}`);
+        const downgradeProduct = offer.downgradeProductId
+          ? loadRewardProduct(offer.downgradeProductId)?.versions.at(-1)
+          : undefined;
+        candidateRows.push({
+          product: version,
+          offer,
+          ...(profile ? { profile } : {}),
+          ...(downgradeProduct ? { downgradeProduct } : {}),
+        });
+      }
+      const optimized = optimizeRewardAcquisition(candidateRows, spend, {
+        goal: input.acquisitionGoal ?? 'maximize_first_year_value',
+        firstYear: evaluationContext,
+        ongoing: evaluationContext,
+        baselineFirstYearValueMinor: baselinePortfolio?.netRewardMinor ?? 0,
+        baselineOngoingValueMinor: baselinePortfolio?.netRewardMinor ?? 0,
+        ...(input.acquisitionApplicationDate
+          ? { applicationDate: input.acquisitionApplicationDate }
+          : {}),
+        ...(selectedValuationProfiles.profile
+          ? { valuationProfile: selectedValuationProfiles.profile }
+          : {}),
+        ...(input.acquisitionMaxNewCards === undefined
+          ? {}
+          : { maxNewCards: input.acquisitionMaxNewCards }),
+        ...(input.acquisitionMinimumMeaningfulGainMinor === undefined
+          ? {}
+          : { minimumMeaningfulGainMinor: input.acquisitionMinimumMeaningfulGainMinor }),
+      });
+      acquisition = {
+        goal: optimized.goal,
+        selected: optimized.selected.map((selection) => ({
+          productId: selection.candidate.product.productId,
+          productVersionId: selection.candidate.product.id,
+          offerId: selection.candidate.offer.id,
+          evaluation: selection.evaluation,
+          allocatedSpendItemIds: [...selection.allocatedSpendItemIds],
+        })),
+        firstYearValueMinor: optimized.firstYearValueMinor,
+        ongoingValueMinor: optimized.ongoingValueMinor,
+        baselineFirstYearValueMinor: optimized.baselineFirstYearValueMinor,
+        baselineOngoingValueMinor: optimized.baselineOngoingValueMinor,
+        firstYearGainMinor: optimized.firstYearGainMinor,
+        ongoingGainMinor: optimized.ongoingGainMinor,
+        totalAnnualFeesMinor: optimized.totalAnnualFeesMinor,
+        candidateProductIds: productRecords.map((product) => product.id),
+        candidateOfferIds: selectedOfferIds,
+        profiles: acquisitionProfiles.rows,
+        warnings: optimized.warnings,
+      };
+    }
     const result: RewardOptimizerRunResult = {
       preview,
       products: productRecords.map((product) => rewardProductDTO(product)),
@@ -1757,6 +1901,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       baselinePortfolio,
       cashFloorPortfolio,
       cashFloorBaselinePortfolio,
+      acquisition,
       valuationApplications: valuationApplicationsForPortfolio(portfolio),
       valuationProfiles: selectedValuationProfiles.rows.map(toRewardValuationProfileDTO),
       selectionRequirements: selectionRequirementsForTimelines(
@@ -1765,9 +1910,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         { from: input.projectionFrom, to: input.projectionTo },
         todayISO(),
       ),
-      incrementalNetRewardMinor: baselinePortfolio
-        ? portfolio.netRewardMinor - baselinePortfolio.netRewardMinor
-        : undefined,
+      incrementalNetRewardMinor: acquisition
+        ? acquisition.firstYearGainMinor
+        : baselinePortfolio
+          ? portfolio.netRewardMinor - baselinePortfolio.netRewardMinor
+          : undefined,
     };
     const [row] = db
       .insert(optimizerRuns)
@@ -1778,8 +1925,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         projectionFrom: input.projectionFrom,
         projectionTo: input.projectionTo,
         termsAsOf: input.termsAsOf,
-        engineVersion: 'rewards-valuation-v1',
-        catalogHash: fnv1a64(JSON.stringify({ productTimelines, currentProductTimelines })),
+        engineVersion:
+          input.goal === 'acquisition' ? 'rewards-acquisition-v1' : 'rewards-valuation-v1',
+        catalogHash: fnv1a64(
+          JSON.stringify({ productTimelines, currentProductTimelines, acquisition }),
+        ),
         // Persist the exact election context used by this immutable analysis.
         request: { ...input, categoryElections },
         result,
@@ -1834,6 +1984,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const request = existing.request as RewardOptimizerRunInput;
     const rerunRequest = { ...request };
     delete rerunRequest.categoryElections;
+    const priorResult = existing.result as RewardOptimizerRunResult;
+    if (priorResult.acquisition?.profiles?.length) {
+      rerunRequest.acquisitionProfilesSnapshot = priorResult.acquisition.profiles;
+      delete rerunRequest.acquisitionProfileIds;
+    }
     return runRewardOptimizer({
       ...rerunRequest,
       termsAsOf,

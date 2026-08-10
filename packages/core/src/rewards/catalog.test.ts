@@ -21,6 +21,18 @@ describe('reward catalog validation', () => {
       'us-bank-cash-plus-quarterly-five-percent',
       'us-bank-cash-plus-quarterly-two-percent',
     ]);
+    expect(
+      BUILTIN_REWARD_CATALOG.find((product) => product.id === 'chase-freedom-unlimited')
+        ?.versions[0]?.acquisitionOffers,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          minimumSpendMinor: 50_000,
+          spendWindowDays: 90,
+          bonus: { rewardCurrencyId: 'cash-usd', units: { numerator: 20_000, denominator: 1 } },
+        }),
+      ]),
+    );
   });
 
   it('flags overlapping versions and broken rule links', () => {
