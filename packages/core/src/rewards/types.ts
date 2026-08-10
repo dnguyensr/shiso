@@ -27,6 +27,49 @@ export interface RewardCurrency {
   name: string;
 }
 
+/** Supported redemption paths in the initial points/valuation foundation. */
+export type RewardRedemptionKind =
+  | 'cash'
+  | 'statement_credit'
+  | 'travel_portal'
+  | 'gift_card';
+
+/**
+ * A way to turn one reward unit into local minor currency units. The value is
+ * catalog-owned by default, while a valuation profile may override it without
+ * mutating the immutable product terms.
+ */
+export interface RewardRedemptionOption {
+  id: string;
+  label: string;
+  kind: RewardRedemptionKind;
+  rewardCurrencyId: string;
+  /** Local minor currency units per one reward unit. */
+  value: RewardRatio;
+  /** Marks the issuer's conservative cash-equivalent floor when known. */
+  cashFloor?: boolean;
+}
+
+/** User assumptions applied to redemption options during an analysis. */
+export interface RewardValuationProfile {
+  id: string;
+  label: string;
+  /** Keys may be a redemption option ID or a reward currency ID. */
+  valuations: Readonly<Record<string, RewardRatio>>;
+}
+
+export type RewardValuationSource = 'rule_default' | 'catalog_option' | 'profile';
+
+/** The value actually used for one reward currency during an evaluation. */
+export interface RewardValuationApplication {
+  rewardCurrencyId: string;
+  redemptionOptionId?: string;
+  label?: string;
+  kind?: RewardRedemptionKind;
+  value: RewardRatio;
+  source: RewardValuationSource;
+}
+
 export type RewardProductKind = 'credit_card' | 'debit_card';
 export type RewardProductStatus = 'active' | 'discontinued' | 'invite_only' | 'unknown';
 
@@ -80,6 +123,8 @@ export interface RewardRule {
   rewardCurrencyId: string;
   /** Minor currency value per one reward unit. */
   redemptionValue: RewardRatio;
+  /** Optional product-version redemption path whose value can be overridden. */
+  redemptionOptionId?: string;
   cap?: RewardCap;
   requirements?: readonly RewardRequirement[];
   /** Rule applied when this rule is capped or otherwise has overflow. */
@@ -122,6 +167,7 @@ export interface RewardProductVersion {
   supersedesVersionId?: string;
   baseRuleId: string;
   rules: readonly RewardRule[];
+  redemptionOptions?: readonly RewardRedemptionOption[];
   activationWorkflows?: readonly RewardActivationWorkflow[];
   costs?: readonly ProductCost[];
   calculation?: RewardCalculation;
@@ -173,6 +219,8 @@ export interface RewardEvaluationContext {
   costTreatment?: 'full' | 'prorated';
   /** Effective-dated category elections supplied by the user for this run. */
   categoryElections?: readonly RewardCategoryElection[];
+  /** Optional user assumptions for product redemption values. */
+  valuationProfile?: RewardValuationProfile;
 }
 
 export interface RewardCategoryElection {
@@ -233,6 +281,7 @@ export type RewardWarningCode =
   | 'CURRENCY_MISMATCH'
   | 'INVALID_SPEND'
   | 'UNKNOWN_REWARD_CURRENCY'
+  | 'UNKNOWN_REDEMPTION_OPTION'
   | 'UNKNOWN_RULE'
   | 'RULE_CYCLE'
   | 'MISSING_CATEGORY'
@@ -256,6 +305,7 @@ export interface RewardSegment {
   ruleId: string;
   amountMinor: number;
   rewardValueMinor: number;
+  redemptionOptionId?: string;
   /** The cap pool state after this segment, when the rule is capped. */
   capPoolId?: string;
 }
@@ -287,6 +337,7 @@ export interface RewardEvaluation {
   segments: readonly RewardSegment[];
   capUsage: readonly RewardCapUsage[];
   costs: readonly RewardCostLine[];
+  valuations: readonly RewardValuationApplication[];
   warnings: readonly RewardWarning[];
 }
 
@@ -348,6 +399,7 @@ const ruleSchema: z.ZodType<RewardRule> = z.object({
   earnRate: ratioSchema,
   rewardCurrencyId: z.string().min(1),
   redemptionValue: ratioSchema,
+  redemptionOptionId: z.string().min(1).optional(),
   cap: capSchema.optional(),
   requirements: z.array(requirementSchema).optional(),
   fallbackRuleId: z.string().min(1).optional(),
@@ -408,6 +460,21 @@ const activationWorkflowSchema: z.ZodType<RewardActivationWorkflow> = z.object({
   helpUrl: z.string().url().optional(),
 });
 
+const redemptionOptionSchema: z.ZodType<RewardRedemptionOption> = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  kind: z.enum(['cash', 'statement_credit', 'travel_portal', 'gift_card']),
+  rewardCurrencyId: z.string().min(1),
+  value: ratioSchema,
+  cashFloor: z.boolean().optional(),
+});
+
+export const rewardValuationProfileSchema: z.ZodType<RewardValuationProfile> = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  valuations: z.record(ratioSchema),
+});
+
 export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.object({
   id: z.string().min(1),
   productId: z.string().min(1),
@@ -422,6 +489,7 @@ export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.obj
   supersedesVersionId: z.string().min(1).optional(),
   baseRuleId: z.string().min(1),
   rules: z.array(ruleSchema),
+  redemptionOptions: z.array(redemptionOptionSchema).optional(),
   activationWorkflows: z.array(activationWorkflowSchema).optional(),
   costs: z.array(costSchema).optional(),
   calculation: z
@@ -442,4 +510,9 @@ export function parseRewardProductVersion(value: unknown): RewardProductVersion 
 /** Validate a user-supplied effective-dated category election. */
 export function parseRewardCategoryElection(value: unknown): RewardCategoryElection {
   return rewardCategoryElectionSchema.parse(value);
+}
+
+/** Validate a user valuation profile before it reaches the evaluator. */
+export function parseRewardValuationProfile(value: unknown): RewardValuationProfile {
+  return rewardValuationProfileSchema.parse(value);
 }

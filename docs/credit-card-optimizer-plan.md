@@ -644,6 +644,20 @@ The remaining work is intentionally divided into two independently reviewable co
 - Transfer ratios, limited-time bonuses, minimum redemption increments, expiration/forfeiture, and user-preferred redemption constraints.
 - Separate conservative cash floor from subjective travel value in every result.
 
+Phase 3 is intentionally delivered as three reviewable manual commits:
+
+1. **Phase 3A â€” redemption and valuation foundation (core complete)**
+   - Add versioned redemption options without replacing the existing cashback rule ratio.
+   - Add exact-rational user valuation profiles and evaluator overrides.
+   - Preserve the catalog default when no profile is supplied and fail closed when an option reference is invalid.
+
+2. **Phase 3B â€” backend and UI integration**
+   - Persist effective-dated valuation profiles and include selected assumptions in saved runs.
+   - Show conservative cash-floor and selected-value explanations in optimizer results.
+
+3. **Phase 3C â€” transfer-partner strategy**
+   - Add transfer ratios, temporary bonuses, redemption constraints, and expiration/forfeiture semantics.
+
 ### Phase 4: acquisition economics
 
 - Sign-up bonuses, minimum-spend windows, first-year fee waivers, downgrade paths, and issuer eligibility/application rules.

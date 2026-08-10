@@ -16,6 +16,7 @@ import type {
   PortfolioAllocation,
   PortfolioEvaluation,
   RewardCategoryElection,
+  RewardValuationApplication,
 } from './types.js';
 
 type BigFraction = { num: bigint; den: bigint };
@@ -27,6 +28,7 @@ interface InternalSegment {
   ruleId: string;
   amountMinor: number;
   rawReward: BigFraction;
+  valuation: RewardValuationApplication;
   capPoolId?: string;
   reversibleAmount: number;
 }
@@ -112,11 +114,61 @@ function fractionFromInteger(value: number): BigFraction {
   return { num: BigInt(value), den: 1n };
 }
 
-function fractionForRule(amountMinor: number, rule: RewardRule): BigFraction {
+function fractionForRule(
+  amountMinor: number,
+  rule: RewardRule,
+  valuation: RewardValuationApplication,
+): BigFraction {
   return reduceFraction(
-    BigInt(amountMinor) * BigInt(rule.earnRate.numerator) * BigInt(rule.redemptionValue.numerator),
-    BigInt(rule.earnRate.denominator) * BigInt(rule.redemptionValue.denominator),
+    BigInt(amountMinor) * BigInt(rule.earnRate.numerator) * BigInt(valuation.value.numerator),
+    BigInt(rule.earnRate.denominator) * BigInt(valuation.value.denominator),
   );
+}
+
+function resolveRuleValuation(
+  product: RewardProductVersion,
+  rule: RewardRule,
+  context: RewardEvaluationContext,
+): RewardValuationApplication {
+  const option = rule.redemptionOptionId
+    ? product.redemptionOptions?.find((candidate) => candidate.id === rule.redemptionOptionId)
+    : undefined;
+  if (rule.redemptionOptionId && !option)
+    return {
+      rewardCurrencyId: rule.rewardCurrencyId,
+      value: rule.redemptionValue,
+      source: 'rule_default',
+    };
+  const profileValue =
+    (option && context.valuationProfile?.valuations[option.id]) ??
+    context.valuationProfile?.valuations[rule.rewardCurrencyId];
+  if (profileValue)
+    return {
+      rewardCurrencyId: rule.rewardCurrencyId,
+      ...(option
+        ? {
+            redemptionOptionId: option.id,
+            label: option.label,
+            kind: option.kind,
+          }
+        : {}),
+      value: profileValue,
+      source: 'profile',
+    };
+  if (option)
+    return {
+      rewardCurrencyId: rule.rewardCurrencyId,
+      redemptionOptionId: option.id,
+      label: option.label,
+      kind: option.kind,
+      value: option.value,
+      source: 'catalog_option',
+    };
+  return {
+    rewardCurrencyId: rule.rewardCurrencyId,
+    value: rule.redemptionValue,
+    source: 'rule_default',
+  };
 }
 
 function floorDiv(num: bigint, den: bigint): bigint {
@@ -285,6 +337,17 @@ function validateRules(product: RewardProductVersion): RewardWarning[] {
         warning('INVALID_CATEGORY_ELECTION', `Category rule ${rule.id} has no categories`, {
           ruleId: rule.id,
         }),
+      );
+    if (
+      rule.redemptionOptionId &&
+      !product.redemptionOptions?.some((option) => option.id === rule.redemptionOptionId)
+    )
+      warnings.push(
+        warning(
+          'UNKNOWN_REDEMPTION_OPTION',
+          `Reward rule ${rule.id} references missing redemption option ${rule.redemptionOptionId}`,
+          { ruleId: rule.id },
+        ),
       );
     if (rule.electionKey && rule.scope !== 'reward_categories')
       warnings.push(
@@ -484,7 +547,8 @@ function applyPositiveSpend(
       ruleId = rule.fallbackRuleId;
       continue;
     }
-    const rawReward = fractionForRule(allocated, rule);
+    const valuation = resolveRuleValuation(product, rule, context);
+    const rawReward = fractionForRule(allocated, rule, valuation);
     const segment: InternalSegment = {
       spendItemId: item.id,
       date: item.date,
@@ -492,6 +556,7 @@ function applyPositiveSpend(
       ruleId: rule.id,
       amountMinor: allocated,
       rawReward,
+      valuation,
       ...(poolId ? { capPoolId: poolId } : {}),
       reversibleAmount: allocated,
     };
@@ -564,6 +629,7 @@ function applyRefund(item: RewardSpendItem, state: LedgerState): ProcessResult {
       ruleId: source.ruleId,
       amountMinor: -amount,
       rawReward: { num: -rawReward.num, den: rawReward.den },
+      valuation: source.valuation,
       ...(source.capPoolId ? { capPoolId: source.capPoolId } : {}),
       reversibleAmount: 0,
     };
@@ -624,12 +690,29 @@ function roundSegments(
         ruleId: segment.ruleId,
         amountMinor: segment.amountMinor,
         rewardValueMinor: value,
+        ...(segment.valuation.redemptionOptionId
+          ? { redemptionOptionId: segment.valuation.redemptionOptionId }
+          : {}),
         ...(segment.capPoolId ? { capPoolId: segment.capPoolId } : {}),
       });
     });
     total += roundedGroup;
   }
   return { publicSegments, total };
+}
+
+function valuationRows(segments: readonly InternalSegment[]): RewardValuationApplication[] {
+  const values = new Map<string, RewardValuationApplication>();
+  for (const segment of segments) {
+    const valuation = segment.valuation;
+    const key = `${valuation.rewardCurrencyId}:${valuation.redemptionOptionId ?? 'rule'}:${valuation.value.numerator}/${valuation.value.denominator}`;
+    if (!values.has(key)) values.set(key, valuation);
+  }
+  return [...values.values()].sort((left, right) =>
+    `${left.rewardCurrencyId}:${left.redemptionOptionId ?? ''}`.localeCompare(
+      `${right.rewardCurrencyId}:${right.redemptionOptionId ?? ''}`,
+    ),
+  );
 }
 
 function evaluateWithState(
@@ -705,6 +788,7 @@ function evaluateWithState(
     segments: rounded.publicSegments,
     capUsage: capUsageRows(state, product),
     costs: costs.lines,
+    valuations: valuationRows(internalSegments),
     warnings,
   };
   return { evaluation, state };

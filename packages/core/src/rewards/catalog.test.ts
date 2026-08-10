@@ -133,6 +133,45 @@ describe('reward catalog validation', () => {
     );
   });
 
+  it('validates redemption option references and currency alignment', () => {
+    const product = BUILTIN_REWARD_CATALOG[0]!;
+    const version = product.versions[0]!;
+    const broken = {
+      ...version,
+      id: `${version.id}-redemption-broken`,
+      redemptionOptions: [
+        {
+          id: 'cash-option',
+          label: 'Cash',
+          kind: 'cash' as const,
+          rewardCurrencyId: 'cash-usd',
+          value: { numerator: 1, denominator: 0 },
+        },
+        {
+          id: 'cash-option',
+          label: 'Duplicate cash',
+          kind: 'cash' as const,
+          rewardCurrencyId: 'cash-usd',
+          value: { numerator: 1, denominator: 1 },
+        },
+      ],
+      rules: [
+        {
+          ...version.rules[0]!,
+          redemptionOptionId: 'missing-option',
+        },
+      ],
+    };
+    const issues = validateRewardCatalog([{ ...product, versions: [broken] }]);
+    expect(issues.map((item) => item.code)).toEqual(
+      expect.arrayContaining([
+        'INVALID_REDEMPTION_OPTION',
+        'DUPLICATE_REDEMPTION_OPTION_ID',
+        'UNKNOWN_REDEMPTION_OPTION',
+      ]),
+    );
+  });
+
   it('lists versions due for review and distinguishes missing sources', () => {
     const product = BUILTIN_REWARD_CATALOG[0]!;
     const version = product.versions[0]!;

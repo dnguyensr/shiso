@@ -25,6 +25,9 @@ export type RewardCatalogIssueCode =
   | 'UNKNOWN_FALLBACK_RULE'
   | 'RULE_CYCLE'
   | 'INVALID_RATIO'
+  | 'DUPLICATE_REDEMPTION_OPTION_ID'
+  | 'UNKNOWN_REDEMPTION_OPTION'
+  | 'INVALID_REDEMPTION_OPTION'
   | 'INVALID_CAP'
   | 'INVALID_CATEGORY_RULE'
   | 'DUPLICATE_ACTIVATION_WORKFLOW_ID'
@@ -204,6 +207,31 @@ export function validateRewardCatalog(
         );
 
       const ruleIds = new Set<string>();
+      const redemptionOptionIds = new Set<string>();
+      for (const option of version.redemptionOptions ?? []) {
+        if (redemptionOptionIds.has(option.id))
+          issues.push(
+            issue(
+              'DUPLICATE_REDEMPTION_OPTION_ID',
+              `Duplicate redemption option id: ${option.id}`,
+              versionContext,
+            ),
+          );
+        redemptionOptionIds.add(option.id);
+        if (
+          !Number.isInteger(option.value.numerator) ||
+          option.value.numerator < 0 ||
+          !Number.isInteger(option.value.denominator) ||
+          option.value.denominator <= 0
+        )
+          issues.push(
+            issue(
+              'INVALID_REDEMPTION_OPTION',
+              `Redemption option ${option.id} has an invalid value ratio`,
+              versionContext,
+            ),
+          );
+      }
       for (const rule of version.rules) {
         const ruleContext = { ...versionContext, ruleId: rule.id };
         if (ruleIds.has(rule.id))
@@ -226,6 +254,27 @@ export function validateRewardCatalog(
               ruleContext,
             ),
           );
+        if (rule.redemptionOptionId) {
+          const option = (version.redemptionOptions ?? []).find(
+            (candidate) => candidate.id === rule.redemptionOptionId,
+          );
+          if (!option)
+            issues.push(
+              issue(
+                'UNKNOWN_REDEMPTION_OPTION',
+                `Rule ${rule.id} references missing redemption option ${rule.redemptionOptionId}`,
+                ruleContext,
+              ),
+            );
+          else if (option.rewardCurrencyId !== rule.rewardCurrencyId)
+            issues.push(
+              issue(
+                'INVALID_REDEMPTION_OPTION',
+                `Redemption option ${option.id} uses ${option.rewardCurrencyId}, but rule ${rule.id} earns ${rule.rewardCurrencyId}`,
+                ruleContext,
+              ),
+            );
+        }
         if (rule.scope === 'reward_categories') {
           if (!rule.categoryIds || rule.categoryIds.length === 0)
             issues.push(
@@ -589,6 +638,16 @@ const robinhoodGold: RewardCatalogProduct = {
       effectiveFrom: catalogDate,
       recordedAt: reviewDate,
       baseRuleId: 'robinhood-gold-card-v2026-08-09-gold',
+      redemptionOptions: [
+        {
+          id: 'robinhood-gold-card-v2026-08-09-brokerage-cashback',
+          label: 'Brokerage cash back',
+          kind: 'cash',
+          rewardCurrencyId: 'robinhood-points',
+          value: { numerator: 1, denominator: 1 },
+          cashFloor: true,
+        },
+      ],
       rules: [
         {
           id: 'robinhood-gold-card-v2026-08-09-gold',
@@ -597,6 +656,7 @@ const robinhoodGold: RewardCatalogProduct = {
           earnRate: { numerator: 3, denominator: 100 },
           rewardCurrencyId: 'robinhood-points',
           redemptionValue: { numerator: 1, denominator: 1 },
+          redemptionOptionId: 'robinhood-gold-card-v2026-08-09-brokerage-cashback',
           requirements: [
             {
               key: 'robinhoodGoldActive',
@@ -618,6 +678,7 @@ const robinhoodGold: RewardCatalogProduct = {
           earnRate: { numerator: 3, denominator: 200 },
           rewardCurrencyId: 'robinhood-points',
           redemptionValue: { numerator: 1, denominator: 1 },
+          redemptionOptionId: 'robinhood-gold-card-v2026-08-09-brokerage-cashback',
         },
       ],
       costs: [
