@@ -126,6 +126,87 @@ describe('credit-card rewards backend', () => {
     );
   });
 
+  it('persists category overrides, applies precedence, and round-trips them in backups', async () => {
+    const merchantOverride = await backend.saveRewardCategoryOverride({
+      scope: 'merchant',
+      matchValue: ' Amazon Grocery Delivery ',
+      rewardCategoryId: 'online_retail',
+      confidenceBps: 8_700,
+    });
+    expect(merchantOverride).toMatchObject({
+      scope: 'merchant',
+      matchValue: 'amazon grocery delivery',
+      rewardCategoryId: 'online_retail',
+      confidenceBps: 8_700,
+      enabled: true,
+    });
+
+    const updated = await backend.saveRewardCategoryOverride({
+      scope: 'merchant',
+      matchValue: 'amazon grocery delivery',
+      rewardCategoryId: 'groceries',
+    });
+    expect(updated.id).toBe(merchantOverride.id);
+    expect(updated.rewardCategoryId).toBe('groceries');
+    expect(updated.confidenceBps).toBe(10_000);
+
+    // Persisted MCC mappings have higher precedence than merchant mappings.
+    await backend.saveRewardCategoryOverride({
+      scope: 'mcc',
+      matchValue: '5411',
+      rewardCategoryId: 'travel',
+    });
+    const resolved = await backend.resolveRewardCategory({
+      merchant: 'Amazon Grocery Delivery',
+      mcc: '5411-00',
+    });
+    expect(resolved).toMatchObject({
+      categoryId: 'travel',
+      source: 'override',
+      confidenceBps: 10_000,
+      ambiguous: false,
+    });
+
+    const listed = await backend.listRewardCategoryOverrides();
+    expect(listed).toHaveLength(2);
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(10);
+    expect(bundle.rewardCategoryOverrides).toHaveLength(2);
+
+    await backend.deleteRewardCategoryOverride(updated.id);
+    expect(await backend.listRewardCategoryOverrides()).toHaveLength(1);
+    await backend.importData(bundle);
+    expect(await backend.listRewardCategoryOverrides()).toHaveLength(2);
+    expect(
+      (await backend.resolveRewardCategory({ merchant: 'Amazon Grocery Delivery' })).categoryId,
+    ).toBe('groceries');
+  });
+
+  it('rejects invalid category override input before writing it', async () => {
+    await expect(
+      backend.saveRewardCategoryOverride({
+        scope: 'merchant',
+        matchValue: 'Whole Foods',
+        rewardCategoryId: 'not-a-category' as never,
+      }),
+    ).rejects.toThrow(/unknown reward category/i);
+    await expect(
+      backend.saveRewardCategoryOverride({
+        scope: 'merchant',
+        matchValue: 'Whole Foods',
+        rewardCategoryId: 'groceries',
+        confidenceBps: 10_001,
+      }),
+    ).rejects.toThrow(/confidence/i);
+    await expect(
+      backend.saveRewardCategoryOverride({
+        scope: 'merchant',
+        matchValue: '   ',
+        rewardCategoryId: 'groceries',
+      }),
+    ).rejects.toThrow(/match value/i);
+  });
+
   it('can archive, rerun, and delete an immutable saved run', async () => {
     const account = await backend.createAccount({ name: 'History card', type: 'credit_card' });
     await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });

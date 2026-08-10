@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { parseAmountToMinor } from '@shiso/core';
+import { parseAmountToMinor, REWARD_CATEGORIES, type RewardCategoryId } from '@shiso/core';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Empty, Field, PageHeader, inputClass, queryState } from '../components/ui';
-import type { AccountDTO, RewardProductDTO } from '../../../shared/api';
+import type {
+  AccountDTO,
+  RewardCategoryOverrideScope,
+  RewardProductDTO,
+} from '../../../shared/api';
 import type { RewardFactValue, RewardSpendEligibility } from '@shiso/core';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
@@ -15,6 +19,20 @@ function sourceAgeDays(reviewedAt: string, asOf: string): number | null {
   const termsDate = Date.parse(`${asOf}T00:00:00Z`);
   if (Number.isNaN(reviewed) || Number.isNaN(termsDate)) return null;
   return Math.floor((termsDate - reviewed) / 86_400_000);
+}
+
+const REWARD_CATEGORY_OVERRIDE_SCOPES: readonly {
+  value: RewardCategoryOverrideScope;
+  label: string;
+}[] = [
+  { value: 'merchant', label: 'Merchant' },
+  { value: 'description', label: 'Description' },
+  { value: 'budget_category', label: 'Budget category' },
+  { value: 'mcc', label: 'MCC' },
+];
+
+function rewardCategoryLabel(categoryId: RewardCategoryId): string {
+  return REWARD_CATEGORIES.find((category) => category.id === categoryId)?.label ?? categoryId;
 }
 
 function AccountProductRow({
@@ -88,6 +106,10 @@ export default function Rewards() {
     queryKey: ['rewardOptimizerRuns'],
     queryFn: () => api.listRewardOptimizerRuns(),
   });
+  const categoryOverrides = useQuery({
+    queryKey: ['rewardCategoryOverrides'],
+    queryFn: () => api.listRewardCategoryOverrides(),
+  });
   const cardAccounts = useMemo(
     () => (accounts.data ?? []).filter((account) => account.type === 'credit_card'),
     [accounts.data],
@@ -109,6 +131,15 @@ export default function Rewards() {
   >({});
   const [accountsInitialized, setAccountsInitialized] = useState(false);
   const [candidatesInitialized, setCandidatesInitialized] = useState(false);
+  const [categoryOverrideForm, setCategoryOverrideForm] = useState<{
+    scope: RewardCategoryOverrideScope;
+    matchValue: string;
+    rewardCategoryId: RewardCategoryId;
+  }>({
+    scope: 'merchant',
+    matchValue: '',
+    rewardCategoryId: 'other',
+  });
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewRewardSpend>> | null>(
     null,
   );
@@ -227,6 +258,17 @@ export default function Rewards() {
   const archiveMutation = useMutation({
     mutationFn: (runId: number) => api.updateRewardOptimizerRun(runId, { archived: true }),
     onSuccess: () => runs.refetch(),
+  });
+  const saveCategoryOverrideMutation = useMutation({
+    mutationFn: () => api.saveRewardCategoryOverride(categoryOverrideForm),
+    onSuccess: () => {
+      setCategoryOverrideForm((current) => ({ ...current, matchValue: '' }));
+      categoryOverrides.refetch();
+    },
+  });
+  const deleteCategoryOverrideMutation = useMutation({
+    mutationFn: (id: number) => api.deleteRewardCategoryOverride(id),
+    onSuccess: () => categoryOverrides.refetch(),
   });
   const customMutation = useMutation({
     mutationFn: () => {
@@ -604,6 +646,137 @@ export default function Rewards() {
                 </div>
               </>
             ))}
+        </Card>
+
+        <Card title="Reward-category mapping overrides">
+          <p className="mb-4 max-w-3xl text-xs text-slate-500">
+            Reward categories are separate from editable budget categories. Add a merchant,
+            description, MCC, or budget-category exception when issuer treatment differs from the
+            automatic mapping. Overrides are saved locally and take precedence when category rules
+            are evaluated.
+          </p>
+          {queryState(categoryOverrides) ?? (
+            <>
+              <div className="grid gap-3 md:grid-cols-4">
+                <Field label="Match scope">
+                  <select
+                    className={inputClass}
+                    value={categoryOverrideForm.scope}
+                    onChange={(event) =>
+                      setCategoryOverrideForm((current) => ({
+                        ...current,
+                        scope: event.target.value as RewardCategoryOverrideScope,
+                      }))
+                    }
+                    aria-label="Reward category override scope"
+                  >
+                    {REWARD_CATEGORY_OVERRIDE_SCOPES.map((scope) => (
+                      <option key={scope.value} value={scope.value}>
+                        {scope.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Match value">
+                  <input
+                    className={inputClass}
+                    value={categoryOverrideForm.matchValue}
+                    onChange={(event) =>
+                      setCategoryOverrideForm((current) => ({
+                        ...current,
+                        matchValue: event.target.value,
+                      }))
+                    }
+                    placeholder={categoryOverrideForm.scope === 'mcc' ? '5411' : 'Whole Foods'}
+                    aria-label="Reward category override match value"
+                  />
+                </Field>
+                <Field label="Reward category">
+                  <select
+                    className={inputClass}
+                    value={categoryOverrideForm.rewardCategoryId}
+                    onChange={(event) =>
+                      setCategoryOverrideForm((current) => ({
+                        ...current,
+                        rewardCategoryId: event.target.value as RewardCategoryId,
+                      }))
+                    }
+                    aria-label="Reward category override category"
+                  >
+                    {REWARD_CATEGORIES.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <div className="flex items-end">
+                  <Button
+                    disabled={
+                      saveCategoryOverrideMutation.isPending ||
+                      !categoryOverrideForm.matchValue.trim()
+                    }
+                    onClick={() => saveCategoryOverrideMutation.mutate()}
+                  >
+                    {saveCategoryOverrideMutation.isPending ? 'Saving…' : 'Save override'}
+                  </Button>
+                </div>
+              </div>
+              {saveCategoryOverrideMutation.isError && (
+                <p className="mt-2 text-xs text-rose-600">
+                  {String(saveCategoryOverrideMutation.error)}
+                </p>
+              )}
+              {categoryOverrides.data?.length ? (
+                <div className="mt-5 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-xs uppercase text-slate-400">
+                        <th className="px-3 py-2">Scope</th>
+                        <th>Match</th>
+                        <th>Category</th>
+                        <th>Confidence</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {categoryOverrides.data.map((override) => (
+                        <tr
+                          key={override.id}
+                          className="border-t border-slate-100 dark:border-slate-800"
+                        >
+                          <td className="px-3 py-2 text-slate-500">
+                            {REWARD_CATEGORY_OVERRIDE_SCOPES.find(
+                              (scope) => scope.value === override.scope,
+                            )?.label ?? override.scope}
+                          </td>
+                          <td className="py-2 font-medium">{override.matchValue}</td>
+                          <td className="py-2">{rewardCategoryLabel(override.rewardCategoryId)}</td>
+                          <td className="py-2 text-slate-500">
+                            {(override.confidenceBps / 100).toFixed(2)}%
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <Button
+                              variant="danger"
+                              disabled={deleteCategoryOverrideMutation.isPending}
+                              onClick={() => deleteCategoryOverrideMutation.mutate(override.id)}
+                            >
+                              Delete
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="mt-4 text-xs text-slate-500">
+                  No overrides yet. Automatic mappings will remain explainable and ambiguous
+                  transactions will be held for review.
+                </p>
+              )}
+            </>
+          )}
         </Card>
 
         <Card title="Run a baseline optimizer">

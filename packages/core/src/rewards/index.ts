@@ -23,6 +23,16 @@ export {
 } from './catalogDiff.js';
 export { GOLDEN_REWARD_FIXTURES, type RewardGoldenFixture } from './fixtures.js';
 export {
+  REWARD_CATEGORIES,
+  resolveRewardCategory,
+  type RewardCategoryCandidate,
+  type RewardCategoryDefinition,
+  type RewardCategoryId,
+  type RewardCategoryMapping,
+  type RewardCategoryMappingInput,
+  type RewardCategoryMappingSource,
+} from './categories.js';
+export {
   parseRewardProductVersion,
   rewardProductVersionSchema,
   type PortfolioAllocation,

@@ -122,7 +122,7 @@ test('maps a credit card and exposes the accessible baseline optimizer workflow'
 
   const product = win.getByLabel('Reward product for E2E Cash Card');
   await product.selectOption('wells-fargo-active-cash');
-  await win.getByRole('button', { name: 'Save' }).click();
+  await win.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(product).toHaveValue('wells-fargo-active-cash');
 });
 
@@ -157,6 +157,18 @@ test('adds a capped custom legacy card from the optimizer UI', async () => {
   await win.getByRole('button', { name: 'Add custom card' }).click();
   await expect(win.getByText('Add a future terms version')).toBeVisible();
   await expect(win.getByLabel(/Custom card/)).toHaveValue(/custom-/);
+});
+
+test('creates and removes a reward-category mapping override', async () => {
+  await win.getByTestId('nav-rewards').click();
+  await expect(win.getByText('Reward-category mapping overrides')).toBeVisible();
+  await win.getByLabel('Reward category override match value').fill('Amazon grocery delivery');
+  await win.getByLabel('Reward category override category').selectOption('groceries');
+  await win.getByRole('button', { name: 'Save override' }).click();
+  await expect(win.getByText('amazon grocery delivery')).toBeVisible();
+  await expect(win.getByRole('cell', { name: 'Groceries', exact: true })).toBeVisible();
+  await win.getByRole('button', { name: 'Delete' }).click();
+  await expect(win.getByText('No overrides yet.')).toBeVisible();
 });
 
 test('previews spend, compares another card, and reruns a saved analysis', async () => {
@@ -318,7 +330,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(9);
+  expect(bundle.version).toBe(10);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

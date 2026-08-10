@@ -195,7 +195,14 @@ export {
   type RewardWarning,
   type RewardWarningCode,
   type RewardCapUsage,
+  type RewardCategoryCandidate,
+  type RewardCategoryDefinition,
+  type RewardCategoryId,
+  type RewardCategoryMapping,
+  type RewardCategoryMappingInput,
+  type RewardCategoryMappingSource,
 } from './rewards/index.js';
+export { REWARD_CATEGORIES, resolveRewardCategory } from './rewards/index.js';
 // Categories
 export { DEFAULT_CATEGORIES, type SeedCategory } from './categories.js';
 export {

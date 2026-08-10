@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { REWARD_CATEGORIES, resolveRewardCategory } from './categories.js';
+
+describe('reward category taxonomy', () => {
+  it('keeps stable unique IDs distinct from budgeting categories', () => {
+    const ids = REWARD_CATEGORIES.map((category) => category.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain('groceries');
+    expect(ids).toContain('other');
+  });
+
+  it('prefers an explicit user override over every inferred signal', () => {
+    expect(
+      resolveRewardCategory({
+        override: 'travel',
+        categoryName: 'Groceries',
+        merchant: 'Whole Foods',
+        mcc: '5411',
+      }),
+    ).toMatchObject({
+      categoryId: 'travel',
+      confidenceBps: 10_000,
+      source: 'override',
+      ambiguous: false,
+    });
+  });
+
+  it('uses MCC evidence when a transaction has no useful text', () => {
+    expect(resolveRewardCategory({ mcc: '5812' })).toMatchObject({
+      categoryId: 'dining',
+      source: 'mcc',
+      confidenceBps: 9_700,
+      ambiguous: false,
+    });
+  });
+
+  it('combines budget category, merchant, and description evidence deterministically', () => {
+    const result = resolveRewardCategory({
+      categoryName: 'Dining out',
+      merchant: 'Local Restaurant',
+      description: 'Dinner',
+    });
+    expect(result.categoryId).toBe('dining');
+    expect(result.source).toBe('budget_category');
+    expect(result.evidence[0]).toContain('merchant');
+    expect(result.ambiguous).toBe(false);
+  });
+
+  it('maps recurring digital providers to streaming from merchant text', () => {
+    expect(resolveRewardCategory({ merchant: 'NETFLIX.COM' })).toMatchObject({
+      categoryId: 'streaming',
+      source: 'merchant',
+      ambiguous: false,
+    });
+  });
+
+  it('fails closed as ambiguous when no signal is available', () => {
+    expect(resolveRewardCategory({ description: 'UNKNOWN XYZ 123' })).toMatchObject({
+      categoryId: 'other',
+      source: 'unknown',
+      confidenceBps: 0,
+      ambiguous: true,
+    });
+  });
+
+  it('marks close competing signals for review instead of inventing certainty', () => {
+    const result = resolveRewardCategory({ merchant: 'Amazon grocery delivery' });
+    expect(result.categoryId).toBe('groceries');
+    expect(result.candidates.map((candidate) => candidate.categoryId)).toEqual(
+      expect.arrayContaining(['groceries', 'online_retail']),
+    );
+    expect(result.ambiguous).toBe(true);
+  });
+});

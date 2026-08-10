@@ -452,6 +452,20 @@ CREATE TABLE optimizer_runs (
 CREATE INDEX idx_optimizer_runs_created ON optimizer_runs(created_at);
 `;
 
+const REWARD_CATEGORY_MAPPING = /* sql */ `
+CREATE TABLE reward_category_overrides (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope TEXT NOT NULL,
+  match_value TEXT NOT NULL,
+  reward_category_id TEXT NOT NULL,
+  confidence_bps INTEGER NOT NULL DEFAULT 10000,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX uniq_reward_category_override_scope_value
+  ON reward_category_overrides(scope, match_value);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -466,4 +480,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 11, name: 'holding-snapshots', sql: HOLDING_SNAPSHOTS },
   { version: 12, name: 'immutable-import-identity', sql: IMMUTABLE_IMPORT_IDENTITY },
   { version: 13, name: 'card-optimizer', sql: CARD_OPTIMIZER },
+  { version: 14, name: 'reward-category-mapping', sql: REWARD_CATEGORY_MAPPING },
 ];

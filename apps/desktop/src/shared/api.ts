@@ -16,6 +16,9 @@ import type {
   RewardFactValue,
   RewardSpendEligibility,
   PortfolioEvaluation,
+  RewardCategoryId,
+  RewardCategoryMapping,
+  RewardCategoryMappingInput,
 } from '@shiso/core';
 
 export type {
@@ -110,6 +113,29 @@ export interface RewardSpendPreviewRequest {
   accountIds?: number[];
   eligibilityOverrides?: Record<string, RewardSpendEligibility>;
 }
+
+export type RewardCategoryOverrideScope = 'merchant' | 'description' | 'budget_category' | 'mcc';
+
+export interface RewardCategoryOverrideDTO {
+  id: number;
+  scope: RewardCategoryOverrideScope;
+  matchValue: string;
+  rewardCategoryId: RewardCategoryId;
+  confidenceBps: number;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface SaveRewardCategoryOverrideInput {
+  scope: RewardCategoryOverrideScope;
+  matchValue: string;
+  rewardCategoryId: RewardCategoryId;
+  confidenceBps?: number;
+  enabled?: boolean;
+}
+
+export type RewardCategoryMappingRequest = RewardCategoryMappingInput;
+export type RewardCategoryMappingDTO = RewardCategoryMapping;
 
 export interface RewardSpendPreviewItemDTO {
   id: string;
@@ -673,6 +699,7 @@ export interface ExportBundle {
   accountProductLinks?: unknown[];
   accountRewardProfiles?: unknown[];
   optimizerRuns?: unknown[];
+  rewardCategoryOverrides?: unknown[];
 }
 
 export interface ShisoApi {
@@ -702,6 +729,12 @@ export interface ShisoApi {
   deleteAccountProductLink(accountId: number): Promise<void>;
   /** Classify ledger purchases for a baseline rewards run without persisting a run. */
   previewRewardSpend(request: RewardSpendPreviewRequest): Promise<RewardSpendPreviewDTO>;
+  listRewardCategoryOverrides(): Promise<RewardCategoryOverrideDTO[]>;
+  saveRewardCategoryOverride(
+    input: SaveRewardCategoryOverrideInput,
+  ): Promise<RewardCategoryOverrideDTO>;
+  deleteRewardCategoryOverride(id: number): Promise<void>;
+  resolveRewardCategory(input: RewardCategoryMappingRequest): Promise<RewardCategoryMappingDTO>;
   /** Evaluate and persist a versioned baseline optimizer run. */
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
@@ -873,6 +906,10 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'setAccountProductLink',
   'deleteAccountProductLink',
   'previewRewardSpend',
+  'listRewardCategoryOverrides',
+  'saveRewardCategoryOverride',
+  'deleteRewardCategoryOverride',
+  'resolveRewardCategory',
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',

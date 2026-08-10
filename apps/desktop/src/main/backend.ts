@@ -30,7 +30,9 @@ import {
   investmentIncome,
   QUANTITY_SCALE,
   BUILTIN_REWARD_CATALOG,
+  REWARD_CATEGORIES,
   optimizeCatchAllPortfolioTimeline,
+  resolveRewardCategory,
   fnv1a64,
   type Rule,
   type RuleMatcher,
@@ -44,6 +46,8 @@ import {
   type RewardProductVersion,
   type RewardProductTimeline,
   type RewardSpendItem,
+  type RewardCategoryId,
+  type RewardCategoryMappingInput,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -68,6 +72,7 @@ import {
   productVersionSources,
   rewardCaps,
   rewardCurrencies,
+  rewardCategoryOverrides,
   rewardRules,
   rules,
   securities,
@@ -136,6 +141,9 @@ import type {
   RewardOptimizerRunDTO,
   RewardOptimizerRunInput,
   RewardOptimizerRunResult,
+  RewardCategoryOverrideDTO,
+  RewardCategoryOverrideScope,
+  SaveRewardCategoryOverrideInput,
   UpdateRewardOptimizerRunInput,
   RewardProductDTO,
   RewardSpendPreviewDTO,
@@ -821,6 +829,129 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       eligibility,
       reason,
     };
+  };
+
+  const normalizeRewardCategoryMatch = (
+    scope: RewardCategoryOverrideScope,
+    value: string,
+  ): string =>
+    scope === 'mcc'
+      ? value.replace(/\D/g, '').slice(0, 4)
+      : value
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9+]+/g, ' ')
+          .trim();
+
+  const rewardCategoryIds = new Set(REWARD_CATEGORIES.map((category) => category.id));
+  const rewardCategoryOverrideScopes = new Set<RewardCategoryOverrideScope>([
+    'merchant',
+    'description',
+    'budget_category',
+    'mcc',
+  ]);
+
+  const toRewardCategoryOverrideDTO = (
+    row: typeof rewardCategoryOverrides.$inferSelect,
+  ): RewardCategoryOverrideDTO => ({
+    id: row.id,
+    scope: row.scope as RewardCategoryOverrideScope,
+    matchValue: row.matchValue,
+    rewardCategoryId: row.rewardCategoryId as RewardCategoryId,
+    confidenceBps: row.confidenceBps,
+    enabled: row.enabled,
+    createdAt: row.createdAt,
+  });
+
+  const listRewardCategoryOverrides = async (): Promise<RewardCategoryOverrideDTO[]> =>
+    db
+      .select()
+      .from(rewardCategoryOverrides)
+      .orderBy(asc(rewardCategoryOverrides.scope), asc(rewardCategoryOverrides.matchValue))
+      .all()
+      .map(toRewardCategoryOverrideDTO);
+
+  const saveRewardCategoryOverride = async (
+    input: SaveRewardCategoryOverrideInput,
+  ): Promise<RewardCategoryOverrideDTO> => {
+    if (!rewardCategoryOverrideScopes.has(input.scope))
+      throw new Error(`Unknown reward category override scope: ${input.scope}`);
+    if (!rewardCategoryIds.has(input.rewardCategoryId))
+      throw new Error(`Unknown reward category: ${input.rewardCategoryId}`);
+    const matchValue = normalizeRewardCategoryMatch(input.scope, input.matchValue);
+    if (!matchValue) throw new Error('A category override match value is required');
+    const confidenceBps = input.confidenceBps ?? 10_000;
+    if (!Number.isInteger(confidenceBps) || confidenceBps < 0 || confidenceBps > 10_000)
+      throw new Error('Category override confidence must be an integer from 0 to 10000');
+    const existing = db
+      .select()
+      .from(rewardCategoryOverrides)
+      .where(
+        and(
+          eq(rewardCategoryOverrides.scope, input.scope),
+          eq(rewardCategoryOverrides.matchValue, matchValue),
+        ),
+      )
+      .get();
+    const row = existing
+      ? db
+          .update(rewardCategoryOverrides)
+          .set({
+            rewardCategoryId: input.rewardCategoryId,
+            confidenceBps,
+            enabled: input.enabled ?? true,
+          })
+          .where(eq(rewardCategoryOverrides.id, existing.id))
+          .returning()
+          .get()
+      : db
+          .insert(rewardCategoryOverrides)
+          .values({
+            scope: input.scope,
+            matchValue,
+            rewardCategoryId: input.rewardCategoryId,
+            confidenceBps,
+            enabled: input.enabled ?? true,
+          })
+          .returning()
+          .get();
+    if (!row) throw new Error('Failed to save reward category override');
+    return toRewardCategoryOverrideDTO(row);
+  };
+
+  const deleteRewardCategoryOverride = async (id: number): Promise<void> => {
+    const result = db
+      .delete(rewardCategoryOverrides)
+      .where(eq(rewardCategoryOverrides.id, id))
+      .run();
+    if (result.changes === 0) throw new Error(`Reward category override not found: ${id}`);
+  };
+
+  const resolveRewardCategoryForTransaction = async (input: RewardCategoryMappingInput) => {
+    if (input.override) return resolveRewardCategory(input);
+    const fields: [RewardCategoryOverrideScope, string | undefined][] = [
+      ['mcc', input.mcc],
+      ['merchant', input.merchant],
+      ['description', input.description],
+      ['budget_category', input.categoryName],
+    ];
+    const activeOverrides = db
+      .select()
+      .from(rewardCategoryOverrides)
+      .where(eq(rewardCategoryOverrides.enabled, true))
+      .all();
+    for (const [scope, value] of fields) {
+      const normalizedValue = value ? normalizeRewardCategoryMatch(scope, value) : '';
+      const override = activeOverrides.find(
+        (candidate) => candidate.scope === scope && candidate.matchValue === normalizedValue,
+      );
+      if (override)
+        return resolveRewardCategory({
+          ...input,
+          override: override.rewardCategoryId as RewardCategoryId,
+        });
+    }
+    return resolveRewardCategory(input);
   };
 
   const previewRewardSpend = async (
@@ -3130,13 +3261,14 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 9;
+  const EXPORT_VERSION = 10;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
   // `securities`/`investmentTransactions` (each defaults to empty); v6 predates
   // positions snapshots; v7 predates immutable import fingerprints; v9 adds
-  // the card optimizer catalog, mappings, and saved runs.
+  // the card optimizer catalog, mappings, and saved runs; v10 adds category
+  // mapping overrides.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -3169,6 +3301,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     accountProductLinks: db.select().from(accountProductLinks).all(),
     accountRewardProfiles: db.select().from(accountRewardProfiles).all(),
     optimizerRuns: db.select().from(optimizerRuns).all(),
+    rewardCategoryOverrides: db.select().from(rewardCategoryOverrides).all(),
   });
 
   const importData = async (bundle: ExportBundle): Promise<void> => {
@@ -3178,6 +3311,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     db.transaction(() => {
       db.delete(transactionTags).run();
       db.delete(optimizerRuns).run();
+      db.delete(rewardCategoryOverrides).run();
       db.delete(accountRewardProfiles).run();
       db.delete(accountProductLinks).run();
       db.delete(productVersionSources).run();
@@ -3278,8 +3412,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       for (const r of rows<typeof tags.$inferInsert>(bundle.tags)) db.insert(tags).values(r).run();
       for (const r of rows<typeof transactionTags.$inferInsert>(bundle.transactionTags))
         db.insert(transactionTags).values(r).run();
-      // Card optimizer catalog/mappings/runs were introduced in v9; older
-      // bundles omit these arrays and restore them as empty.
+      // Card optimizer catalog/mappings/runs were introduced in v9; category
+      // overrides were introduced in v10. Older bundles omit these arrays and
+      // restore them as empty.
       for (const r of rows<typeof paymentProducts.$inferInsert>(bundle.paymentProducts))
         db.insert(paymentProducts).values(r).run();
       for (const r of rows<typeof rewardCurrencies.$inferInsert>(bundle.rewardCurrencies))
@@ -3304,6 +3439,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         db.insert(accountRewardProfiles).values(r).run();
       for (const r of rows<typeof optimizerRuns.$inferInsert>(bundle.optimizerRuns))
         db.insert(optimizerRuns).values(r).run();
+      for (const r of rows<typeof rewardCategoryOverrides.$inferInsert>(
+        bundle.rewardCategoryOverrides,
+      ))
+        db.insert(rewardCategoryOverrides).values(r).run();
 
       const foreignKeyFailures = db.all(sql`PRAGMA foreign_key_check`) as unknown[];
       if (foreignKeyFailures.length > 0)
@@ -3327,6 +3466,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     setAccountProductLink,
     deleteAccountProductLink,
     previewRewardSpend,
+    listRewardCategoryOverrides,
+    saveRewardCategoryOverride,
+    deleteRewardCategoryOverride,
+    resolveRewardCategory: resolveRewardCategoryForTransaction,
     runRewardOptimizer,
     listRewardOptimizerRuns,
     getRewardOptimizerRun,

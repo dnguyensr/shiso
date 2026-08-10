@@ -543,6 +543,28 @@ export const optimizerRuns = sqliteTable(
   (t) => ({ byCreated: index('idx_optimizer_runs_created').on(t.createdAt) }),
 );
 
+/** User-owned reward-category mappings, kept separate from budgeting categories. */
+export const rewardCategoryOverrides = sqliteTable(
+  'reward_category_overrides',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    scope: text('scope', { enum: ['merchant', 'description', 'budget_category', 'mcc'] }).notNull(),
+    matchValue: text('match_value').notNull(),
+    rewardCategoryId: text('reward_category_id').notNull(),
+    confidenceBps: integer('confidence_bps').notNull().default(10_000),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    uniqueScopeValue: uniqueIndex('uniq_reward_category_override_scope_value').on(
+      t.scope,
+      t.matchValue,
+    ),
+  }),
+);
+
 /**
  * Investment leg of a brokerage transaction: hangs off the cash-leg `transactions`
  * row 1:1 (unique transactionId, cascades on delete). The cash impact lives on the
