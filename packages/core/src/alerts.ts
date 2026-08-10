@@ -8,6 +8,8 @@
  * (so no currency/locale formatting leaks in here). No I/O.
  */
 
+import type { RewardSelectionRequirement } from './rewards/types.js';
+
 export type AlertSeverity = 'critical' | 'warning' | 'info';
 
 export type AlertKind =
@@ -17,7 +19,8 @@ export type AlertKind =
   | 'budget-near'
   | 'goal-off-track'
   | 'low-balance'
-  | 'reward-election-due';
+  | 'reward-election-due'
+  | 'reward-selection-missing';
 
 /**
  * One actionable notice. `amount`'s meaning depends on `kind` (documented per
@@ -83,12 +86,15 @@ export interface AlertRewardElectionInput {
   effectiveTo: string | null;
 }
 
+export type AlertRewardSelectionInput = RewardSelectionRequirement;
+
 export interface AlertInputs {
   bills: AlertBillInput[];
   budgets: AlertBudgetInput[];
   goals: AlertGoalInput[];
   accounts: AlertAccountInput[];
   rewardElections?: AlertRewardElectionInput[];
+  rewardSelections?: AlertRewardSelectionInput[];
 }
 
 export interface AlertOptions {
@@ -234,6 +240,31 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
         });
       }
     }
+  }
+
+  const surfacedSelections = new Set<string>();
+  for (const selection of inputs.rewardSelections ?? []) {
+    const startsIn = daysBetween(today, selection.effectiveFrom);
+    const hasSelection = selection.selectedCategoryIds !== undefined;
+    const missingNow = selection.status === 'missing' && !hasSelection;
+    const missingSoon =
+      selection.status === 'upcoming' &&
+      !hasSelection &&
+      startsIn >= 0 &&
+      startsIn <= selection.activationWindowDays;
+    if (!missingNow && !missingSoon) continue;
+    const id = `reward-selection-missing:${selection.productId}:${selection.productVersionId}:${selection.workflowId}:${selection.effectiveFrom}`;
+    if (surfacedSelections.has(id)) continue;
+    surfacedSelections.add(id);
+    alerts.push({
+      id,
+      kind: 'reward-selection-missing',
+      severity: 'warning',
+      title: `${selection.productName}: ${selection.workflowLabel}`,
+      amount: 0,
+      date: selection.effectiveFrom,
+      days: startsIn,
+    });
   }
 
   return alerts.sort(

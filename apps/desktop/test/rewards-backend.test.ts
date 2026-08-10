@@ -103,6 +103,16 @@ describe('credit-card rewards backend', () => {
       productId: 'paypal-debit-card',
       rewardCategoryId: 'groceries',
     });
+    expect(run.result.selectionRequirements).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          electionKey: 'paypal-monthly-category',
+          effectiveFrom: '2026-08-01',
+          status: 'active',
+          selectedCategoryIds: ['groceries'],
+        }),
+      ]),
+    );
   });
 
   it('previews ledger spend and persists a current-card optimizer run', async () => {

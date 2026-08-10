@@ -3,6 +3,7 @@ export {
   optimizeCatchAllPortfolio,
   optimizeCatchAllPortfolioTimeline,
 } from './evaluate.js';
+export { buildRewardSelectionRequirements } from './activation.js';
 export {
   assertValidRewardCatalog,
   BUILTIN_REWARD_CATALOG,
@@ -46,6 +47,8 @@ export {
   type RewardCalculation,
   type RewardCalculationGranularity,
   type RewardCategoryElection,
+  type RewardActivationCadence,
+  type RewardActivationWorkflow,
   type RewardCap,
   type RewardCapMetric,
   type RewardCapPeriod,
@@ -60,6 +63,8 @@ export {
   type RewardProductTimeline,
   type RewardProductStatus,
   type RewardProductVersion,
+  type RewardSelectionRequirement,
+  type RewardSelectionStatus,
   type RewardRatio,
   type RewardRequirement,
   type RewardRule,

@@ -27,6 +27,10 @@ export type RewardCatalogIssueCode =
   | 'INVALID_RATIO'
   | 'INVALID_CAP'
   | 'INVALID_CATEGORY_RULE'
+  | 'DUPLICATE_ACTIVATION_WORKFLOW_ID'
+  | 'UNKNOWN_ACTIVATION_ELECTION'
+  | 'INVALID_ACTIVATION_WORKFLOW'
+  | 'UNSAFE_ACTIVATION_URL'
   | 'DUPLICATE_COST_ID'
   | 'MISSING_SOURCE'
   | 'DUPLICATE_SOURCE_ID'
@@ -322,6 +326,62 @@ export function validateRewardCatalog(
           visited.add(next);
           next = version.rules.find((candidate) => candidate.id === next)?.fallbackRuleId;
         }
+      }
+      const electionKeys = new Set(
+        version.rules.map((rule) => rule.electionKey).filter((key): key is string => Boolean(key)),
+      );
+      const workflowIds = new Set<string>();
+      for (const workflow of version.activationWorkflows ?? []) {
+        if (workflowIds.has(workflow.id))
+          issues.push(
+            issue(
+              'DUPLICATE_ACTIVATION_WORKFLOW_ID',
+              `Duplicate activation workflow id: ${workflow.id}`,
+              versionContext,
+            ),
+          );
+        workflowIds.add(workflow.id);
+        if (
+          !workflow.label.trim() ||
+          workflow.electionKeys.length === 0 ||
+          !Number.isInteger(workflow.activationWindowDays) ||
+          workflow.activationWindowDays < 0
+        )
+          issues.push(
+            issue(
+              'INVALID_ACTIVATION_WORKFLOW',
+              `Activation workflow ${workflow.id} has invalid metadata`,
+              versionContext,
+            ),
+          );
+        const seenElectionKeys = new Set<string>();
+        for (const electionKey of workflow.electionKeys) {
+          if (seenElectionKeys.has(electionKey))
+            issues.push(
+              issue(
+                'INVALID_ACTIVATION_WORKFLOW',
+                `Activation workflow ${workflow.id} repeats election ${electionKey}`,
+                versionContext,
+              ),
+            );
+          seenElectionKeys.add(electionKey);
+          if (!electionKeys.has(electionKey))
+            issues.push(
+              issue(
+                'UNKNOWN_ACTIVATION_ELECTION',
+                `Activation workflow ${workflow.id} references unknown election ${electionKey}`,
+                versionContext,
+              ),
+            );
+        }
+        if (workflow.helpUrl && !workflow.helpUrl.startsWith('https://'))
+          issues.push(
+            issue(
+              'UNSAFE_ACTIVATION_URL',
+              `Activation workflow ${workflow.id} help URL must use HTTPS`,
+              versionContext,
+            ),
+          );
       }
       const costIds = new Set<string>();
       for (const cost of version.costs ?? []) {
@@ -732,6 +792,16 @@ const paypalDebitCard: RewardCatalogProduct = {
           redemptionValue: { numerator: 1, denominator: 1 },
         },
       ],
+      activationWorkflows: [
+        {
+          id: 'paypal-monthly-category-activation',
+          label: 'PayPal monthly category selection',
+          electionKeys: ['paypal-monthly-category'],
+          cadence: 'monthly',
+          activationWindowDays: 14,
+          helpUrl: 'https://www.paypal.com/us/digital-wallet/rewards/rewards-categories',
+        },
+      ],
       sources: [
         {
           id: 'paypal-debit-card-rewards-categories-2026-08-09',
@@ -824,6 +894,20 @@ const usBankCashPlus: RewardCatalogProduct = {
           earnRate: { numerator: 1, denominator: 100 },
           rewardCurrencyId: 'cash-usd',
           redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+      activationWorkflows: [
+        {
+          id: 'us-bank-cash-plus-quarterly-activation',
+          label: 'U.S. Bank Cash+ quarterly category selection',
+          electionKeys: [
+            'us-bank-cash-plus-quarterly-five-percent',
+            'us-bank-cash-plus-quarterly-two-percent',
+          ],
+          cadence: 'quarterly',
+          activationWindowDays: 21,
+          helpUrl:
+            'https://cashplus.usbank.com/content/dam/usbankrewards/pdf/USR-16476_Cash_plus_Categories_CM_V1.pdf',
         },
       ],
       sources: [

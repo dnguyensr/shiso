@@ -1748,6 +1748,18 @@ describe('alerts', () => {
     expect(reminder).toMatchObject({ severity: 'warning', days: 3 });
   });
 
+  it('surfaces a missing current selectable-card election', async () => {
+    const account = await backend.createAccount({ name: 'Cash+', type: 'credit_card' });
+    await backend.setAccountProductLink(account.id, { productId: 'us-bank-cash-plus' });
+    const missing = (await backend.listAlerts()).find(
+      (alert) => alert.kind === 'reward-selection-missing',
+    );
+    expect(missing).toMatchObject({
+      severity: 'warning',
+      title: 'U.S. Bank Cash+: U.S. Bank Cash+ quarterly category selection',
+    });
+  });
+
   it('returns nothing when all is well', async () => {
     await backend.createAccount({ name: 'Chk', type: 'checking', startingBalance: 500000 });
     expect(await backend.listAlerts()).toEqual([]);

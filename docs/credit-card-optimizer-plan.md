@@ -605,7 +605,7 @@ Exit: all acceptance criteria below pass and every catalog entry has been reveri
 
 ### Phase 2: category and selectable-category optimizer
 
-The foundation slice is implemented: stable category IDs are separate from editable budgeting labels; MCC, merchant, description, and budget evidence produce deterministic confidence/candidate explanations; user overrides are normalized, upserted, validated, and backed up; category-scoped rules support shared caps and effective-dated elections; PayPal Debit and U.S. Bank Cash+ templates exercise monthly/quarterly enrollment and shared caps; debit-card mappings are supported; portfolio allocations expose category evidence; and the Alerts feed surfaces upcoming or expiring saved selections. The first Phase 2A expansion now also includes a sourced, independently capped American Express Blue Cash Everyday template plus broader MCC and merchant evidence. Remaining Phase 2 work adds more issuer templates, richer issuer-specific activation semantics, and reminders for missing selections or activation workflows.
+The foundation slice is implemented: stable category IDs are separate from editable budgeting labels; MCC, merchant, description, and budget evidence produce deterministic confidence/candidate explanations; user overrides are normalized, upserted, validated, and backed up; category-scoped rules support shared caps and effective-dated elections; PayPal Debit and U.S. Bank Cash+ templates exercise monthly/quarterly enrollment and shared caps; debit-card mappings are supported; portfolio allocations expose category evidence; and the Alerts feed surfaces upcoming, expiring, and missing saved selections. The Phase 2A expansion includes a sourced, independently capped American Express Blue Cash Everyday template plus broader MCC and merchant evidence. Phase 2B now adds issuer activation metadata, deterministic per-period selection requirements, actionable missing-selection alerts, and saved-run/routing status; remaining work adds more issuer templates and richer issuer-specific activation semantics.
 
 #### Remaining Phase 2 manual commit split
 
@@ -633,9 +633,9 @@ The remaining work is intentionally divided into two independently reviewable co
 - Add confidence-scored mappings from Shiso category, merchant, and available description evidence to reward category/MCC behavior. **Foundation complete.**
 - Allow user overrides and merchant-specific exceptions. **Foundation complete.**
 - Add category-scoped rules, shared-cap behavior, and effective-dated election context. **Foundation complete.**
-- Enable rotating categories, quarterly enrollment, monthly elections, “choose N” rules, effective-dated selections, shared caps, and activation reminders. **Core election/cap semantics and saved-selection reminders complete; missing-selection and issuer activation workflows remain.**
-- Add PayPal Debit and U.S. Bank-style selectable rules only after their election/cap semantics pass fixtures. **Initial PayPal Debit, U.S. Bank Cash+, and Amex Blue Cash Everyday templates complete; broader issuer/category coverage remains.**
-- Optimize routing per category while retaining the catch-all fallback engine. **Initial category-aware routing and explanations complete.**
+- Enable rotating categories, quarterly enrollment, monthly elections, “choose N” rules, effective-dated selections, shared caps, and activation reminders. **Core election/cap semantics, saved-selection reminders, missing-selection detection, and activation workflow metadata complete.**
+- Add PayPal Debit and U.S. Bank-style selectable rules only after their election/cap semantics pass fixtures. **Initial PayPal Debit, U.S. Bank Cash+, and Amex Blue Cash Everyday templates plus source-linked activation workflows complete; broader issuer/category coverage remains.**
+- Optimize routing per category while retaining the catch-all fallback engine. **Category-aware routing now reports active, missing, upcoming, and expired selection states while retaining the catch-all fallback.**
 
 ### Phase 3: points, portals, and redemption strategy
 

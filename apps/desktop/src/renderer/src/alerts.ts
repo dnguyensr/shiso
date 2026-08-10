@@ -11,6 +11,7 @@ export const ALERT_TARGET: Record<AlertKind, View> = {
   'goal-off-track': 'goals',
   'low-balance': 'accounts',
   'reward-election-due': 'rewards',
+  'reward-selection-missing': 'rewards',
 };
 
 /** A one-line human summary shared by the feed, dashboard, and notifications. */
@@ -34,5 +35,7 @@ export function alertMessage(a: AlertDTO): string {
       return `${a.title} balance is ${a.amount < 0 ? '−' : ''}${money}.`;
     case 'reward-election-due':
       return `${a.title}${a.date ? ` for ${a.date}` : ''}${when ? ` (${when})` : ''}.`;
+    case 'reward-selection-missing':
+      return `Select reward categories for ${a.title}${when ? ` (${when})` : ' for the current period'}.`;
   }
 }

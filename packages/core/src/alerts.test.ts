@@ -202,6 +202,81 @@ describe('buildAlerts — reward elections', () => {
   });
 });
 
+describe('buildAlerts — missing reward selections', () => {
+  it('surfaces a missing current selection and deduplicates coordinated keys', () => {
+    const alerts = buildAlerts(
+      {
+        ...EMPTY,
+        rewardSelections: [
+          {
+            productId: 'us-bank-cash-plus',
+            productVersionId: 'us-bank-cash-plus-v2024-11-01',
+            productName: 'U.S. Bank Cash+',
+            workflowId: 'us-bank-quarterly',
+            workflowLabel: 'Quarterly category selection',
+            electionKey: 'five-percent',
+            cadence: 'quarterly',
+            activationWindowDays: 21,
+            effectiveFrom: '2026-07-01',
+            effectiveTo: '2026-09-30',
+            status: 'missing',
+          },
+          {
+            productId: 'us-bank-cash-plus',
+            productVersionId: 'us-bank-cash-plus-v2024-11-01',
+            productName: 'U.S. Bank Cash+',
+            workflowId: 'us-bank-quarterly',
+            workflowLabel: 'Quarterly category selection',
+            electionKey: 'two-percent',
+            cadence: 'quarterly',
+            activationWindowDays: 21,
+            effectiveFrom: '2026-07-01',
+            effectiveTo: '2026-09-30',
+            status: 'missing',
+          },
+        ],
+      },
+      { today: TODAY },
+    );
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      id: 'reward-selection-missing:us-bank-cash-plus:us-bank-cash-plus-v2024-11-01:us-bank-quarterly:2026-07-01',
+      kind: 'reward-selection-missing',
+      title: 'U.S. Bank Cash+: Quarterly category selection',
+      days: -11,
+    });
+  });
+
+  it('only warns about a missing upcoming period inside its activation window', () => {
+    const base = {
+      productId: 'paypal-debit-card',
+      productVersionId: 'paypal-debit-card-v2026-08-09',
+      productName: 'PayPal Debit Card',
+      workflowId: 'paypal-monthly',
+      workflowLabel: 'Monthly category selection',
+      electionKey: 'monthly',
+      cadence: 'monthly' as const,
+      activationWindowDays: 14,
+      effectiveTo: '2026-08-31',
+      status: 'upcoming' as const,
+    };
+    expect(
+      buildAlerts(
+        {
+          ...EMPTY,
+          rewardSelections: [
+            { ...base, effectiveFrom: '2026-07-15' },
+            { ...base, effectiveFrom: '2026-08-01' },
+            { ...base, effectiveFrom: '2026-09-01' },
+            { ...base, effectiveFrom: '2026-10-01' },
+          ],
+        },
+        { today: TODAY },
+      ).filter((alert) => alert.kind === 'reward-selection-missing'),
+    ).toHaveLength(1);
+  });
+});
+
 describe('buildAlerts — ranking', () => {
   it('orders by severity, then soonest date, dateless last, then name', () => {
     const alerts = buildAlerts(

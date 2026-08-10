@@ -3,7 +3,7 @@ import { api } from '../api';
 import { Card, Empty, PageHeader, queryState } from '../components/ui';
 import { useAppStore } from '../store';
 import { ALERT_TARGET, alertMessage } from '../alerts';
-import type { AlertSeverity } from '../../../shared/api';
+import type { AlertDTO, AlertSeverity } from '../../../shared/api';
 
 const ICON: Record<AlertSeverity, string> = { critical: '🔴', warning: '🟠', info: '🔵' };
 
@@ -23,12 +23,21 @@ export default function Alerts() {
   const setView = useAppStore((s) => s.setView);
   const alerts = useQuery({ queryKey: ['alerts'], queryFn: () => api.listAlerts() });
   const rows = alerts.data ?? [];
+  const openAlertTarget = (kind: AlertDTO['kind']) => {
+    setView(ALERT_TARGET[kind]);
+    if (kind === 'reward-election-due' || kind === 'reward-selection-missing') {
+      window.setTimeout(
+        () => document.getElementById('reward-election-setup')?.scrollIntoView({ block: 'start' }),
+        50,
+      );
+    }
+  };
 
   return (
     <div className="p-6">
       <PageHeader
         title="Alerts"
-        subtitle="Bills, budgets, goals, balances, and reward-category activations from your local data"
+        subtitle="Bills, budgets, goals, balances, and reward-category activation status from your local data"
       />
 
       <div className="max-w-2xl">
@@ -37,7 +46,7 @@ export default function Alerts() {
             (rows.length === 0 ? (
               <Empty
                 title="All clear"
-                hint="No overdue bills, budget overruns, reward-category activations, or low balances right now."
+                hint="No overdue bills, budget overruns, missing reward selections, or low balances right now."
               />
             ) : (
               <ul className="space-y-2" data-testid="alert-list">
@@ -45,7 +54,7 @@ export default function Alerts() {
                   <li key={a.id}>
                     <button
                       data-testid={`alert-${a.id}`}
-                      onClick={() => setView(ALERT_TARGET[a.kind])}
+                      onClick={() => openAlertTarget(a.kind)}
                       className={`flex w-full items-start gap-3 rounded-lg border px-4 py-3 text-left transition hover:brightness-[0.98] dark:hover:brightness-125 ${SEVERITY_STYLE[a.severity]}`}
                     >
                       <span aria-hidden className="mt-0.5 text-sm">

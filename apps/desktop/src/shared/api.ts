@@ -20,6 +20,7 @@ import type {
   RewardCategoryMapping,
   RewardCategoryMappingInput,
   RewardCategoryElection,
+  RewardSelectionRequirement,
 } from '@shiso/core';
 
 export type {
@@ -195,6 +196,8 @@ export interface RewardOptimizerRunResult {
   baselinePortfolio?: PortfolioEvaluation;
   /** Candidate net value minus the current-card baseline net value. */
   incrementalNetRewardMinor?: number;
+  /** Activation state for selectable-category rules in the immutable run snapshot. */
+  selectionRequirements?: RewardSelectionRequirement[];
 }
 
 export interface RewardOptimizerRunDTO {

@@ -122,6 +122,7 @@ export interface RewardProductVersion {
   supersedesVersionId?: string;
   baseRuleId: string;
   rules: readonly RewardRule[];
+  activationWorkflows?: readonly RewardActivationWorkflow[];
   costs?: readonly ProductCost[];
   calculation?: RewardCalculation;
   sources?: readonly ProductSource[];
@@ -182,6 +183,41 @@ export interface RewardCategoryElection {
   categoryIds: readonly RewardCategoryId[];
   /** Optional issuer limit used to validate a selection before evaluation. */
   maxSelections?: number;
+}
+
+export type RewardActivationCadence = 'monthly' | 'quarterly' | 'annual';
+
+/** Issuer-specific metadata describing how a selectable reward rule is activated. */
+export interface RewardActivationWorkflow {
+  /** Stable workflow key within a product version. */
+  id: string;
+  label: string;
+  /** One workflow may activate several coordinated election keys. */
+  electionKeys: readonly string[];
+  cadence: RewardActivationCadence;
+  /** Number of days before a period starts when activation should be surfaced. */
+  activationWindowDays: number;
+  /** Optional issuer help page for the activation step. */
+  helpUrl?: string;
+}
+
+export type RewardSelectionStatus = 'active' | 'missing' | 'upcoming' | 'expired';
+
+/** Selection state captured with an optimizer run or generated for Alerts. */
+export interface RewardSelectionRequirement {
+  productId: string;
+  productVersionId: string;
+  productName: string;
+  workflowId: string;
+  workflowLabel: string;
+  electionKey: string;
+  cadence: RewardActivationCadence;
+  activationWindowDays: number;
+  effectiveFrom: string;
+  effectiveTo: string;
+  status: RewardSelectionStatus;
+  selectedCategoryIds?: readonly RewardCategoryId[];
+  helpUrl?: string;
 }
 
 export type RewardEvaluationStatus = 'eligible' | 'provisional' | 'ineligible';
@@ -363,6 +399,15 @@ const sourceSchema: z.ZodType<ProductSource> = z.object({
   notes: z.string().optional(),
 });
 
+const activationWorkflowSchema: z.ZodType<RewardActivationWorkflow> = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  electionKeys: z.array(z.string().min(1)).min(1),
+  cadence: z.enum(['monthly', 'quarterly', 'annual']),
+  activationWindowDays: z.number().int().nonnegative(),
+  helpUrl: z.string().url().optional(),
+});
+
 export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.object({
   id: z.string().min(1),
   productId: z.string().min(1),
@@ -377,6 +422,7 @@ export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.obj
   supersedesVersionId: z.string().min(1).optional(),
   baseRuleId: z.string().min(1),
   rules: z.array(ruleSchema),
+  activationWorkflows: z.array(activationWorkflowSchema).optional(),
   costs: z.array(costSchema).optional(),
   calculation: z
     .object({

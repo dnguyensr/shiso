@@ -8,7 +8,7 @@ import type {
   RewardCategoryOverrideScope,
   RewardProductDTO,
 } from '../../../shared/api';
-import type { RewardFactValue, RewardSpendEligibility } from '@shiso/core';
+import type { RewardFactValue, RewardSelectionStatus, RewardSpendEligibility } from '@shiso/core';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
 const isoYearAgo = () =>
@@ -34,6 +34,13 @@ const REWARD_CATEGORY_OVERRIDE_SCOPES: readonly {
 function rewardCategoryLabel(categoryId: RewardCategoryId): string {
   return REWARD_CATEGORIES.find((category) => category.id === categoryId)?.label ?? categoryId;
 }
+
+const REWARD_SELECTION_STATUS: Record<RewardSelectionStatus, string> = {
+  active: 'Selection saved',
+  missing: 'Selection needed',
+  upcoming: 'Upcoming period',
+  expired: 'Selection expired',
+};
 
 function AccountProductRow({
   account,
@@ -845,7 +852,7 @@ export default function Rewards() {
           )}
         </Card>
 
-        <Card title="Effective-dated category elections">
+        <Card id="reward-election-setup" title="Effective-dated category elections">
           <p className="mb-4 max-w-3xl text-xs text-slate-500">
             Record the categories selected for a rotating or selectable reward rule. Dates are
             inclusive, and overlapping elections for the same rule key are rejected.
@@ -1290,6 +1297,57 @@ export default function Rewards() {
                   baseline {formatCurrency(runResult.result.baselinePortfolio.netRewardMinor)}.
                 </p>
               )}
+              {(runResult.result.selectionRequirements?.length ?? 0) > 0 && (
+                <div
+                  className="mt-4 rounded-lg border border-amber-200 bg-white/70 p-3 dark:border-amber-900 dark:bg-slate-900/50"
+                  data-testid="reward-selection-status"
+                >
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Category activation status
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Missing selections use the product's catch-all fallback until you save the
+                    issuer's categories.
+                  </p>
+                  <div className="mt-2 max-h-48 overflow-auto">
+                    <ul className="space-y-2 text-xs">
+                      {runResult.result.selectionRequirements!.map((selection) => (
+                        <li
+                          key={`${selection.productVersionId}-${selection.workflowId}-${selection.electionKey}-${selection.effectiveFrom}`}
+                          className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 first:border-t-0 first:pt-0 dark:border-slate-700"
+                        >
+                          <span>
+                            <span className="font-medium">{selection.productName}</span>{' '}
+                            <span className="text-slate-500">{selection.workflowLabel}</span>
+                            <span className="ml-1 text-slate-400">
+                              ({selection.effectiveFrom} → {selection.effectiveTo})
+                            </span>
+                          </span>
+                          <span
+                            className={
+                              selection.status === 'missing'
+                                ? 'font-semibold text-amber-700'
+                                : 'text-slate-500'
+                            }
+                          >
+                            {REWARD_SELECTION_STATUS[selection.status]}
+                            {selection.helpUrl && (
+                              <a
+                                className="ml-2 text-sky-700 hover:underline dark:text-sky-400"
+                                href={selection.helpUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                issuer guide
+                              </a>
+                            )}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
               {runResult.result.portfolio.warnings.length > 0 && (
                 <p className="mt-2 text-xs text-amber-700">
                   Some results are provisional: {runResult.result.portfolio.warnings[0]?.message}
@@ -1324,6 +1382,17 @@ export default function Rewards() {
                       );
                       const categoryId =
                         allocation.rewardCategoryId ?? previewItem?.rewardCategory?.categoryId;
+                      const selection = (runResult.result.selectionRequirements ?? [])
+                        .filter((requirement) => requirement.productId === allocation.productId)
+                        .sort((left, right) => {
+                          const rank: Record<RewardSelectionStatus, number> = {
+                            missing: 0,
+                            upcoming: 1,
+                            active: 2,
+                            expired: 3,
+                          };
+                          return rank[left.status] - rank[right.status];
+                        })[0];
                       return (
                         <tr
                           key={`${allocation.spendItemId}-${allocation.productId}-${index}`}
@@ -1342,6 +1411,13 @@ export default function Rewards() {
                             {product
                               ? `${product.issuer} · ${product.versions[0]?.displayName ?? product.slug}`
                               : allocation.productId}
+                            {selection && (
+                              <span
+                                className={`mt-1 block text-[11px] ${selection.status === 'missing' ? 'font-semibold text-amber-700' : 'text-slate-400'}`}
+                              >
+                                {REWARD_SELECTION_STATUS[selection.status]}
+                              </span>
+                            )}
                           </td>
                           <td className="whitespace-nowrap py-2 pr-3 text-right">
                             {formatCurrency(allocation.amountMinor, previewItem?.currency ?? 'USD')}

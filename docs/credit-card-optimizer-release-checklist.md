@@ -39,6 +39,9 @@ Cash+ shared quarterly cap semantics, plus reward-election alert generation. Cor
 and catalog coverage also exercise Blue Cash Everyday's independent annual caps
 for groceries, gas, and online retail. The backup assertion is pinned to bundle
 version 11. Core also includes a 10,000-item optimizer performance regression guard.
+Selectable-card runs also persist active, missing, upcoming, and expired selection
+states; the Alerts feed must show one deduplicated missing-selection reminder per
+activation workflow and link users back to Rewards setup.
 
 For a direct manual launch with `electron .`, rebuild the native dependency
 for Electron first, then restore the Node build after closing the app:
@@ -58,6 +61,8 @@ rebuild, `better-sqlite3` may report a `NODE_MODULE_VERSION` mismatch at startup
 
 - Re-review every active catalog source and resolve `catalog:review-due` output.
 - Inspect semantic diffs before promoting a new effective-dated product version.
+- For every selectable product, confirm activation cadence, lead window, issuer
+  help link, and missing-selection alert behavior against the reviewed source.
 - Confirm the UI explains eligibility, prerequisites, caps, fees, source dates,
   and provisional/ambiguous results without using color alone.
 - Capture fixture-based screenshots for the baseline current-card and

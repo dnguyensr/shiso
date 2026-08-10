@@ -14,6 +14,13 @@ describe('reward catalog validation', () => {
     expect(BUILTIN_REWARD_CATALOG.map((product) => product.id)).toContain(
       'amex-blue-cash-everyday',
     );
+    expect(
+      BUILTIN_REWARD_CATALOG.find((product) => product.id === 'us-bank-cash-plus')?.versions[0]
+        ?.activationWorkflows?.[0]?.electionKeys,
+    ).toEqual([
+      'us-bank-cash-plus-quarterly-five-percent',
+      'us-bank-cash-plus-quarterly-two-percent',
+    ]);
   });
 
   it('flags overlapping versions and broken rule links', () => {
@@ -97,6 +104,33 @@ describe('reward catalog validation', () => {
     );
     expect(issues.some((item) => item.message.includes('repeats reward category'))).toBe(true);
     expect(issues.some((item) => item.message.includes('not category-scoped'))).toBe(true);
+  });
+
+  it('validates activation workflow references and metadata', () => {
+    const product = BUILTIN_REWARD_CATALOG.find((item) => item.id === 'paypal-debit-card')!;
+    const version = product.versions[0]!;
+    const broken = {
+      ...version,
+      id: `${version.id}-activation-broken`,
+      activationWorkflows: [
+        {
+          id: 'broken-workflow',
+          label: 'Broken workflow',
+          electionKeys: ['missing-election', 'missing-election'],
+          cadence: 'monthly' as const,
+          activationWindowDays: -1,
+          helpUrl: 'http://example.test/help',
+        },
+      ],
+    };
+    const issues = validateRewardCatalog([{ ...product, versions: [broken] }]);
+    expect(issues.map((item) => item.code)).toEqual(
+      expect.arrayContaining([
+        'INVALID_ACTIVATION_WORKFLOW',
+        'UNKNOWN_ACTIVATION_ELECTION',
+        'UNSAFE_ACTIVATION_URL',
+      ]),
+    );
   });
 
   it('lists versions due for review and distinguishes missing sources', () => {

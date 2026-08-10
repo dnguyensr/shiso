@@ -26,6 +26,7 @@ import {
   billStatus as calcBillStatus,
   nextDueDate,
   buildAlerts,
+  buildRewardSelectionRequirements,
   computeCostBasis,
   investmentIncome,
   QUANTITY_SCALE,
@@ -50,6 +51,7 @@ import {
   type RewardCategoryId,
   type RewardCategoryElection,
   type RewardCategoryMappingInput,
+  type RewardSelectionRequirement,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -1200,6 +1202,27 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     return known.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
   };
 
+  const selectionRequirementsForTimelines = (
+    timelines: readonly RewardProductTimeline[],
+    elections: readonly RewardCategoryElection[],
+    period: { from: string; to: string },
+    today: string,
+  ): RewardSelectionRequirement[] => {
+    const seen = new Set<string>();
+    return timelines
+      .flatMap((timeline) =>
+        timeline.versions.flatMap((version) =>
+          buildRewardSelectionRequirements(version, elections, period, today),
+        ),
+      )
+      .filter((requirement) => {
+        const key = `${requirement.productVersionId}:${requirement.workflowId}:${requirement.electionKey}:${requirement.effectiveFrom}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  };
+
   const projectRewardDate = (date: string, observationFrom: string, projectionFrom: string) => {
     const offset = Math.round(
       (Date.parse(`${date}T00:00:00Z`) - Date.parse(`${observationFrom}T00:00:00Z`)) / 86_400_000,
@@ -1337,6 +1360,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       evaluatedVersionIds: portfolio.perProduct.map((evaluation) => evaluation.productVersionId),
       portfolio,
       baselinePortfolio,
+      selectionRequirements: selectionRequirementsForTimelines(
+        [...productTimelines, ...currentProductTimelines],
+        categoryElections,
+        { from: input.projectionFrom, to: input.projectionTo },
+        todayISO(),
+      ),
       incrementalNetRewardMinor: baselinePortfolio
         ? portfolio.netRewardMinor - baselinePortfolio.netRewardMinor
         : undefined,
@@ -3385,6 +3414,45 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     ]);
     const accountRows = db.select().from(accounts).all();
     const electionRows = db.select().from(rewardCategoryElections).all();
+    const savedElections = electionRows.map((election) =>
+      parseRewardCategoryElection({
+        key: election.electionKey,
+        effectiveFrom: election.effectiveFrom,
+        ...(election.effectiveTo ? { effectiveTo: election.effectiveTo } : {}),
+        categoryIds: election.categoryIds,
+        ...(election.maxSelections == null ? {} : { maxSelections: election.maxSelections }),
+      }),
+    );
+    const selectionPeriodTo = new Date(Date.parse(`${today}T00:00:00Z`) + 366 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const selectionTimelines = [
+      ...new Set(
+        db
+          .select({ productId: accountProductLinks.productId })
+          .from(accountProductLinks)
+          .all()
+          .map((link) => link.productId),
+      ),
+    ].flatMap((productId) => {
+      const product = loadRewardProduct(productId);
+      if (!product) return [];
+      const activeVersions = product.versions
+        .filter(
+          (version) =>
+            version.effectiveFrom <= today &&
+            (!version.effectiveTo || version.effectiveTo >= today),
+        )
+        .sort((left, right) => left.effectiveFrom.localeCompare(right.effectiveFrom));
+      const version = activeVersions.at(-1);
+      return version ? [{ productId: product.id, versions: [version] }] : [];
+    });
+    const rewardSelections = selectionRequirementsForTimelines(
+      selectionTimelines,
+      savedElections,
+      { from: today, to: selectionPeriodTo },
+      today,
+    );
 
     return buildAlerts(
       {
@@ -3426,6 +3494,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           effectiveFrom: election.effectiveFrom,
           effectiveTo: election.effectiveTo,
         })),
+        rewardSelections,
       },
       { today },
     );

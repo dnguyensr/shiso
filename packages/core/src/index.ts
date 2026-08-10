@@ -63,6 +63,7 @@ export {
   type AlertGoalInput,
   type AlertAccountInput,
   type AlertRewardElectionInput,
+  type AlertRewardSelectionInput,
 } from './alerts.js';
 // Domain types
 export type {
@@ -145,6 +146,7 @@ export {
   BUILTIN_REWARD_CATALOG,
   diffRewardProductVersions,
   GOLDEN_REWARD_FIXTURES,
+  buildRewardSelectionRequirements,
   findRewardCatalogReviewDue,
   evaluateRewardProduct,
   optimizeCatchAllPortfolio,
@@ -171,6 +173,8 @@ export {
   type RewardCalculation,
   type RewardCalculationGranularity,
   type RewardCategoryElection,
+  type RewardActivationCadence,
+  type RewardActivationWorkflow,
   type RewardCap,
   type RewardCapMetric,
   type RewardCapPeriod,
@@ -185,6 +189,8 @@ export {
   type RewardProductTimeline,
   type RewardProductStatus,
   type RewardProductVersion,
+  type RewardSelectionRequirement,
+  type RewardSelectionStatus,
   type RewardRatio,
   type RewardRequirement,
   type RewardRule,

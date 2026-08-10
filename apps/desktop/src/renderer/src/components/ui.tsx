@@ -13,16 +13,21 @@ export function Card({
   title,
   children,
   className = '',
+  id,
 }: {
   title?: string;
   children: ReactNode;
   className?: string;
+  id?: string;
 }) {
   return (
     <section
+      id={id}
       className={`rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 ${className}`}
     >
-      {title && <h2 className="mb-4 text-sm font-semibold text-slate-700 dark:text-slate-200">{title}</h2>}
+      {title && (
+        <h2 className="mb-4 text-sm font-semibold text-slate-700 dark:text-slate-200">{title}</h2>
+      )}
       {children}
     </section>
   );
@@ -83,7 +88,8 @@ export function Button({
 }) {
   const styles = {
     primary: 'bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50',
-    ghost: 'border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800',
+    ghost:
+      'border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800',
     danger: 'bg-rose-600 text-white hover:bg-rose-700',
   }[variant];
   return (
@@ -101,8 +107,14 @@ export function Button({
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
   return (
-    <div className="flex items-center justify-center gap-3 py-12 text-sm text-slate-400" role="status">
-      <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-emerald-500" aria-hidden />
+    <div
+      className="flex items-center justify-center gap-3 py-12 text-sm text-slate-400"
+      role="status"
+    >
+      <span
+        className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-emerald-500"
+        aria-hidden
+      />
       {label}
     </div>
   );
@@ -115,7 +127,10 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
       <p className="font-medium text-rose-700 dark:text-rose-300">Something went wrong</p>
       <p className="mt-1 break-words text-sm text-rose-600 dark:text-rose-400">{message}</p>
       {onRetry && (
-        <button className="mt-3 text-sm text-rose-700 underline dark:text-rose-300" onClick={onRetry}>
+        <button
+          className="mt-3 text-sm text-rose-700 underline dark:text-rose-300"
+          onClick={onRetry}
+        >
           Try again
         </button>
       )}
@@ -179,7 +194,11 @@ export function Modal({
       >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-base font-semibold">{title}</h2>
-          <button onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+          <button
+            onClick={onClose}
+            aria-label="Close"
+            className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+          >
             ✕
           </button>
         </div>
