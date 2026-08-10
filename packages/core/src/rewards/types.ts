@@ -259,6 +259,10 @@ export interface PortfolioAllocation {
   productId: string;
   amountMinor: number;
   rewardValueMinor: number;
+  /** Category evidence carried through so routing recommendations are explainable. */
+  rewardCategoryId?: RewardCategoryId;
+  /** Rule that supplied the marginal reward for this allocation tranche. */
+  ruleId?: string;
 }
 
 export interface PortfolioEvaluation {

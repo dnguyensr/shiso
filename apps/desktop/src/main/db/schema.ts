@@ -12,7 +12,16 @@ export const accounts = sqliteTable('accounts', {
   name: text('name').notNull(),
   institution: text('institution').notNull().default(''),
   type: text('type', {
-    enum: ['checking', 'savings', 'credit_card', 'cash', 'investment', 'loan', 'other'],
+    enum: [
+      'checking',
+      'savings',
+      'credit_card',
+      'debit_card',
+      'cash',
+      'investment',
+      'loan',
+      'other',
+    ],
   })
     .notNull()
     .default('checking'),

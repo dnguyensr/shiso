@@ -33,9 +33,10 @@ pnpm --filter @shiso/desktop test:e2e
 The 13-test E2E suite covers sandbox/navigation guards, account/import flows,
 backup restore, custom capped-card entry, eligible-spend preview, prerequisite
 warnings, current-plus-one comparison, saved-run reruns, and the accessible
-baseline card-optimizer mapping, category-override, and election paths. The backup assertion
-is pinned to bundle version 11. Core also includes a 10,000-item optimizer
-performance regression guard.
+card-optimizer mapping, category-override, and election paths. Phase 2 backend
+coverage also exercises a PayPal Debit selectable-category route and U.S. Bank
+Cash+ shared quarterly cap semantics. The backup assertion is pinned to bundle
+version 11. Core also includes a 10,000-item optimizer performance regression guard.
 
 For a direct manual launch with `electron .`, rebuild the native dependency
 for Electron first, then restore the Node build after closing the app:

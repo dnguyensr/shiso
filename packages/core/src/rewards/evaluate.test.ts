@@ -4,6 +4,7 @@ import {
   optimizeCatchAllPortfolio,
   optimizeCatchAllPortfolioTimeline,
 } from './evaluate.js';
+import { BUILTIN_REWARD_CATALOG } from './catalog.js';
 import type { RewardCategoryId } from './categories.js';
 import type { RewardProductTimeline, RewardProductVersion, RewardSpendItem } from './types.js';
 
@@ -448,5 +449,99 @@ describe('optimizeCatchAllPortfolioTimeline', () => {
     expect(result.status).toBe('provisional');
     expect(result.grossRewardMinor).toBe(0);
     expect(result.warnings[0]?.code).toBe('MISSING_VERSION');
+  });
+});
+
+describe('selectable-category catalog templates', () => {
+  it('applies PayPal monthly category rewards, cap overflow, and fallback', () => {
+    const product = BUILTIN_REWARD_CATALOG.find((item) => item.id === 'paypal-debit-card')!
+      .versions[0]!;
+    const result = evaluateRewardProduct(
+      product,
+      [
+        {
+          id: 'groceries',
+          date: '2026-08-10',
+          amountMinor: 120_000,
+          currency: 'USD',
+          rewardCategoryId: 'groceries',
+        },
+        {
+          id: 'dining',
+          date: '2026-08-10',
+          amountMinor: 10_000,
+          currency: 'USD',
+          rewardCategoryId: 'dining',
+        },
+      ],
+      {
+        period: { from: '2026-08-01', to: '2026-08-31' },
+        categoryElections: [
+          {
+            key: 'paypal-monthly-category',
+            effectiveFrom: '2026-08-01',
+            effectiveTo: '2026-08-31',
+            categoryIds: ['groceries'],
+            maxSelections: 1,
+          },
+        ],
+      },
+    );
+    expect(result.status).toBe('eligible');
+    expect(result.grossRewardMinor).toBe(5_300);
+    expect(result.capUsage[0]).toMatchObject({ usedMinor: 100_000, remainingMinor: 0 });
+  });
+
+  it('routes U.S. Bank Cash+ selections through distinct quarterly pools', () => {
+    const product = BUILTIN_REWARD_CATALOG.find((item) => item.id === 'us-bank-cash-plus')!
+      .versions[0]!;
+    const result = evaluateRewardProduct(
+      product,
+      [
+        {
+          id: 'groceries',
+          date: '2026-05-01',
+          amountMinor: 100_000,
+          currency: 'USD',
+          rewardCategoryId: 'groceries',
+        },
+        {
+          id: 'dining',
+          date: '2026-05-01',
+          amountMinor: 50_000,
+          currency: 'USD',
+          rewardCategoryId: 'dining',
+        },
+        {
+          id: 'streaming',
+          date: '2026-05-01',
+          amountMinor: 10_000,
+          currency: 'USD',
+          rewardCategoryId: 'streaming',
+        },
+      ],
+      {
+        period: { from: '2026-04-01', to: '2026-06-30' },
+        categoryElections: [
+          {
+            key: 'us-bank-cash-plus-quarterly-five-percent',
+            effectiveFrom: '2026-04-01',
+            effectiveTo: '2026-06-30',
+            categoryIds: ['groceries', 'dining'],
+            maxSelections: 2,
+          },
+          {
+            key: 'us-bank-cash-plus-quarterly-two-percent',
+            effectiveFrom: '2026-04-01',
+            effectiveTo: '2026-06-30',
+            categoryIds: ['streaming'],
+            maxSelections: 1,
+          },
+        ],
+      },
+    );
+    expect(result.status).toBe('eligible');
+    expect(result.grossRewardMinor).toBe(7_700);
+    expect(result.capUsage[0]).toMatchObject({ usedMinor: 150_000, remainingMinor: 50_000 });
   });
 });

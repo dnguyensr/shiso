@@ -594,6 +594,161 @@ const robinhoodGold: RewardCatalogProduct = {
   ],
 };
 
+const paypalDebitCard: RewardCatalogProduct = {
+  id: 'paypal-debit-card',
+  issuer: 'PayPal',
+  slug: 'paypal-debit-card',
+  productKind: 'debit_card',
+  versions: [
+    {
+      id: 'paypal-debit-card-v2026-08-09',
+      productId: 'paypal-debit-card',
+      displayName: 'PayPal Debit Card',
+      productKind: 'debit_card',
+      status: 'active',
+      currency: 'USD',
+      effectiveFrom: catalogDate,
+      recordedAt: reviewDate,
+      baseRuleId: 'paypal-debit-card-v2026-08-09-selected-category',
+      rules: [
+        {
+          id: 'paypal-debit-card-v2026-08-09-selected-category',
+          kind: 'base',
+          scope: 'reward_categories',
+          categoryIds: ['dining', 'apparel', 'groceries', 'gas', 'transit'],
+          electionKey: 'paypal-monthly-category',
+          earnRate: { numerator: 5, denominator: 100 },
+          rewardCurrencyId: 'paypal-points',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'paypal-debit-card-v2026-08-09-monthly-category',
+            metric: 'eligible_spend',
+            amountMinor: 100_000,
+            period: 'calendar_month',
+            sharedPoolId: 'paypal-debit-card-v2026-08-09-monthly-category',
+            splitTransactions: true,
+          },
+          fallbackRuleId: 'paypal-debit-card-v2026-08-09-base',
+        },
+        {
+          id: 'paypal-debit-card-v2026-08-09-base',
+          kind: 'fallback',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 1, denominator: 100 },
+          rewardCurrencyId: 'paypal-points',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+      sources: [
+        {
+          id: 'paypal-debit-card-rewards-categories-2026-08-09',
+          url: 'https://www.paypal.com/us/digital-wallet/rewards/rewards-categories',
+          title: 'PayPal Debit Card rewards categories',
+          retrievedAt: reviewDate,
+          reviewedAt: reviewDate,
+          notes:
+            'Monthly selected-category rule modeled for restaurants, apparel, groceries, fuel, and rideshare/public transit; PayPal states that categories may change.',
+        },
+      ],
+      dataQuality: 'partial',
+    },
+  ],
+};
+
+const usBankCashPlus: RewardCatalogProduct = {
+  id: 'us-bank-cash-plus',
+  issuer: 'U.S. Bank',
+  slug: 'us-bank-cash-plus',
+  productKind: 'credit_card',
+  versions: [
+    {
+      id: 'us-bank-cash-plus-v2024-11-01',
+      productId: 'us-bank-cash-plus',
+      displayName: 'U.S. Bank Cash+',
+      productKind: 'credit_card',
+      status: 'active',
+      currency: 'USD',
+      effectiveFrom: '2024-11-01',
+      recordedAt: reviewDate,
+      baseRuleId: 'us-bank-cash-plus-v2024-11-01-five-percent',
+      rules: [
+        {
+          id: 'us-bank-cash-plus-v2024-11-01-five-percent',
+          kind: 'base',
+          scope: 'reward_categories',
+          categoryIds: [
+            'streaming',
+            'utilities',
+            'transit',
+            'apparel',
+            'gas',
+            'dining',
+            'groceries',
+            'home_improvement',
+            'entertainment',
+            'online_retail',
+          ],
+          electionKey: 'us-bank-cash-plus-quarterly-five-percent',
+          earnRate: { numerator: 5, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          cap: {
+            id: 'us-bank-cash-plus-v2024-11-01-five-percent-quarterly',
+            metric: 'eligible_spend',
+            amountMinor: 200_000,
+            period: 'calendar_quarter',
+            sharedPoolId: 'us-bank-cash-plus-v2024-11-01-five-percent-quarterly',
+            splitTransactions: true,
+          },
+          fallbackRuleId: 'us-bank-cash-plus-v2024-11-01-two-percent',
+        },
+        {
+          id: 'us-bank-cash-plus-v2024-11-01-two-percent',
+          kind: 'bonus',
+          scope: 'reward_categories',
+          categoryIds: [
+            'streaming',
+            'utilities',
+            'transit',
+            'apparel',
+            'gas',
+            'dining',
+            'groceries',
+            'home_improvement',
+            'entertainment',
+            'online_retail',
+          ],
+          electionKey: 'us-bank-cash-plus-quarterly-two-percent',
+          earnRate: { numerator: 2, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          fallbackRuleId: 'us-bank-cash-plus-v2024-11-01-one-percent',
+        },
+        {
+          id: 'us-bank-cash-plus-v2024-11-01-one-percent',
+          kind: 'fallback',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 1, denominator: 100 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+      sources: [
+        {
+          id: 'us-bank-cash-plus-categories-2024-11-01',
+          url: 'https://cashplus.usbank.com/content/dam/usbankrewards/pdf/USR-16476_Cash_plus_Categories_CM_V1.pdf',
+          title: 'U.S. Bank Cash+ category terms',
+          retrievedAt: reviewDate,
+          reviewedAt: reviewDate,
+          notes:
+            'Quarterly enrollment is modeled as two 5% categories and one 2% category; the two 5% categories share a $2,000 quarterly eligible-spend pool. The catalog currently maps only categories represented by the stable Shiso taxonomy.',
+        },
+      ],
+      dataQuality: 'partial',
+    },
+  ],
+};
+
 /**
  * Starter catalog for the baseline engine. Entries are intentionally marked
  * partial until issuer exclusions, rounding, and effective dates have been
@@ -603,4 +758,6 @@ export const BUILTIN_REWARD_CATALOG: readonly RewardCatalogProduct[] = [
   chaseFreedomUnlimited,
   wellsFargoActiveCash,
   robinhoodGold,
+  paypalDebitCard,
+  usBankCashPlus,
 ];

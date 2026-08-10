@@ -540,10 +540,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   ): Promise<AccountProductLinkDTO> => {
     const account = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
     if (!account) throw new Error(`Unknown account: ${accountId}`);
-    if (account.type !== 'credit_card')
-      throw new Error('Reward products can only be mapped to credit-card accounts');
     const product = loadRewardProduct(input.productId);
     if (!product) throw new Error(`Unknown reward product: ${input.productId}`);
+    if (account.type !== product.productKind)
+      throw new Error(
+        `${product.productKind === 'debit_card' ? 'Debit-card' : 'Credit-card'} reward products can only be mapped to matching card accounts`,
+      );
     const pinnedVersionId = input.pinnedVersionId ?? null;
     if (pinnedVersionId && !product.versions.some((version) => version.id === pinnedVersionId))
       throw new Error(`Version ${pinnedVersionId} does not belong to ${input.productId}`);
@@ -618,6 +620,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const customVersionRows = (
     productId: string,
     input: CustomRewardProductVersionInput,
+    productKind: RewardProductVersion['productKind'],
   ): {
     version: typeof paymentProductVersions.$inferInsert;
     cap: typeof rewardCaps.$inferInsert | null;
@@ -634,7 +637,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         productId,
         variantId: null,
         displayName: input.displayName.trim(),
-        productKind: 'credit_card',
+        productKind,
         status: input.status ?? 'active',
         currency: 'USD',
         effectiveFrom: input.effectiveFrom,
@@ -690,9 +693,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const insertCustomRewardVersion = (
     productId: string,
     input: CustomRewardProductVersionInput,
+    productKind: RewardProductVersion['productKind'],
     supersedesVersionId: string | null = null,
   ) => {
-    const rows = customVersionRows(productId, input);
+    const rows = customVersionRows(productId, input, productKind);
     rows.version.supersedesVersionId = supersedesVersionId;
     db.insert(paymentProductVersions).values(rows.version).run();
     if (rows.cap) db.insert(rewardCaps).values(rows.cap).run();
@@ -706,8 +710,6 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const issuer = input.issuer.trim();
     if (!issuer) throw new Error('Issuer is required');
     const productKind = input.productKind ?? 'credit_card';
-    if (productKind !== 'credit_card')
-      throw new Error('Custom baseline products currently support credit cards only');
     const productId = `custom-${randomUUID()}`;
     const slugBase = `${issuer}-${input.displayName}`
       .toLowerCase()
@@ -726,7 +728,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           archived: false,
         })
         .run();
-      insertCustomRewardVersion(productId, input);
+      insertCustomRewardVersion(productId, input, productKind);
     });
     const product = loadRewardProduct(productId);
     if (!product) throw new Error('Failed to create custom reward product');
@@ -786,7 +788,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           .where(eq(paymentProductVersions.id, openPrevious.id))
           .run();
       }
-      insertCustomRewardVersion(productId, input, previous?.id ?? null);
+      insertCustomRewardVersion(productId, input, product.productKind, previous?.id ?? null);
     });
     const updated = loadRewardProduct(productId);
     if (!updated) throw new Error('Failed to create custom reward product version');
@@ -1089,7 +1091,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       db
         .select({ id: accounts.id })
         .from(accounts)
-        .where(eq(accounts.type, 'credit_card'))
+        .where(inArray(accounts.type, ['credit_card', 'debit_card']))
         .all()
         .map((row) => row.id);
     if (selectedAccountIds.length === 0)
@@ -1108,8 +1110,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .all();
     if (accountRows.length !== selectedAccountIds.length)
       throw new Error('One or more selected accounts do not exist');
-    if (accountRows.some((row) => row.type !== 'credit_card'))
-      throw new Error('Baseline rewards preview currently supports credit-card accounts only');
+    if (accountRows.some((row) => row.type !== 'credit_card' && row.type !== 'debit_card'))
+      throw new Error(
+        'Baseline rewards preview currently supports credit-card and debit-card accounts only',
+      );
     const accountCurrency = new Map(accountRows.map((row) => [row.id, row.currency]));
     const categoryRows = db
       .select({ id: categories.id, name: categories.name, parentId: categories.parentId })

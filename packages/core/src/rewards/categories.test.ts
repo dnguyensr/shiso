@@ -55,6 +55,14 @@ describe('reward category taxonomy', () => {
     });
   });
 
+  it('maps apparel evidence for selectable-category cards', () => {
+    expect(resolveRewardCategory({ categoryName: 'Clothing', merchant: 'Nike' })).toMatchObject({
+      categoryId: 'apparel',
+      source: 'budget_category',
+      ambiguous: false,
+    });
+  });
+
   it('fails closed as ambiguous when no signal is available', () => {
     expect(resolveRewardCategory({ description: 'UNKNOWN XYZ 123' })).toMatchObject({
       categoryId: 'other',

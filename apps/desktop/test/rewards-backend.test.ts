@@ -18,7 +18,9 @@ describe('credit-card rewards backend', () => {
     const products = await backend.listRewardProducts();
     expect(products.map((product) => product.id)).toEqual([
       'chase-freedom-unlimited',
+      'paypal-debit-card',
       'robinhood-gold-card',
+      'us-bank-cash-plus',
       'wells-fargo-active-cash',
     ]);
     const account = await backend.createAccount({ name: 'Cash card', type: 'credit_card' });
@@ -32,6 +34,41 @@ describe('credit-card rewards backend', () => {
     expect((await backend.getAccountProductLink(account.id))?.label).toBe('Primary catch-all');
     await backend.deleteAccountProductLink(account.id);
     expect(await backend.getAccountProductLink(account.id)).toBeNull();
+  });
+
+  it('maps a debit-card selectable template and routes selected-category spend', async () => {
+    const account = await backend.createAccount({ name: 'PayPal balance', type: 'debit_card' });
+    await backend.setAccountProductLink(account.id, { productId: 'paypal-debit-card' });
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-08-10',
+      amount: -10_000,
+      description: 'Whole Foods Market',
+    });
+    await backend.saveRewardCategoryElection({
+      key: 'paypal-monthly-category',
+      effectiveFrom: '2026-08-01',
+      effectiveTo: '2026-08-31',
+      categoryIds: ['groceries'],
+      maxSelections: 1,
+    });
+
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-08-01',
+      observationTo: '2026-08-31',
+      projectionFrom: '2026-08-01',
+      projectionTo: '2026-08-31',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      includeCosts: false,
+    });
+    expect(run.result.preview.items[0]?.rewardCategory?.categoryId).toBe('groceries');
+    expect(run.result.portfolio.grossRewardMinor).toBe(500);
+    expect(run.result.portfolio.allocations[0]).toMatchObject({
+      productId: 'paypal-debit-card',
+      rewardCategoryId: 'groceries',
+    });
   });
 
   it('previews ledger spend and persists a current-card optimizer run', async () => {
@@ -383,5 +420,21 @@ describe('credit-card rewards backend', () => {
       includeCosts: false,
     });
     expect(pinnedRun.result.portfolio.netRewardMinor).toBe(300);
+  });
+
+  it('supports a custom legacy debit-card product', async () => {
+    const product = await backend.createCustomRewardProduct({
+      issuer: 'Legacy Wallet',
+      displayName: 'Legacy Debit Rewards',
+      productKind: 'debit_card',
+      effectiveFrom: '2026-01-01',
+      baselineRateBps: 100,
+    });
+    expect(product.productKind).toBe('debit_card');
+    const account = await backend.createAccount({ name: 'Legacy debit', type: 'debit_card' });
+    await backend.setAccountProductLink(account.id, { productId: product.id });
+    expect((await backend.getAccountProductLink(account.id))?.product?.productKind).toBe(
+      'debit_card',
+    );
   });
 });

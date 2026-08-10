@@ -166,15 +166,16 @@ export function moduleMeta(id: ModuleId): ModuleMeta {
   return meta;
 }
 
-/** The seven account types Shiso supports (mirrors the DB `accounts.type` enum). */
+/** Account types Shiso supports (mirrors the DB `accounts.type` values). */
 export type AccountType =
-  'checking' | 'savings' | 'credit_card' | 'cash' | 'investment' | 'loan' | 'other';
+  'checking' | 'savings' | 'credit_card' | 'debit_card' | 'cash' | 'investment' | 'loan' | 'other';
 
 /** Account types for the wizard's "which accounts do you have?" step. */
 export const ACCOUNT_TYPE_META: { id: AccountType; label: string; icon: string }[] = [
   { id: 'checking', label: 'Checking', icon: '🏦' },
   { id: 'savings', label: 'Savings', icon: '🐖' },
   { id: 'credit_card', label: 'Credit card', icon: '💳' },
+  { id: 'debit_card', label: 'Debit card', icon: '💳' },
   { id: 'cash', label: 'Cash', icon: '💵' },
   { id: 'investment', label: 'Investments / brokerage', icon: '💹' },
   { id: 'loan', label: 'Loan', icon: '🏠' },
@@ -192,6 +193,7 @@ const SEED_BY_TYPE: Record<AccountType, ModuleId[]> = {
   checking: ['budgets', 'bills'],
   savings: ['budgets', 'goals'],
   credit_card: ['budgets', 'bills', 'rewards'],
+  debit_card: ['budgets', 'bills', 'rewards'],
   cash: ['budgets'],
   investment: ['investments'],
   loan: ['goals', 'bills'],

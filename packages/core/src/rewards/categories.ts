@@ -9,6 +9,7 @@ export type RewardCategoryId =
   | 'groceries'
   | 'dining'
   | 'gas'
+  | 'apparel'
   | 'travel'
   | 'transit'
   | 'streaming'
@@ -34,6 +35,7 @@ export const REWARD_CATEGORIES: readonly RewardCategoryDefinition[] = [
   { id: 'groceries', label: 'Groceries', description: 'Supermarkets and grocery stores.' },
   { id: 'dining', label: 'Dining', description: 'Restaurants, cafes, and food delivery.' },
   { id: 'gas', label: 'Gas', description: 'Fuel stations and automotive fuel purchases.' },
+  { id: 'apparel', label: 'Apparel', description: 'Clothing, shoes, and apparel retailers.' },
   { id: 'travel', label: 'Travel', description: 'Airlines, hotels, and travel agencies.' },
   { id: 'transit', label: 'Transit', description: 'Public transit, taxis, and rideshare.' },
   {
@@ -125,6 +127,11 @@ const CATEGORY_PATTERNS: readonly Pattern[] = [
     evidence: 'budget category indicates gas',
   },
   {
+    categoryId: 'apparel',
+    expression: /apparel|clothing|shoes|fashion/i,
+    evidence: 'budget category indicates apparel',
+  },
+  {
     categoryId: 'travel',
     expression: /travel|airline|hotel|lodging|vacation/i,
     evidence: 'budget category indicates travel',
@@ -207,6 +214,11 @@ const MERCHANT_PATTERNS: readonly Pattern[] = [
     categoryId: 'gas',
     expression: /shell|chevron|exxon|mobil|bp\b|76\b|arco|circle\s*k/i,
     evidence: 'merchant matches a fuel station',
+  },
+  {
+    categoryId: 'apparel',
+    expression: /clothing|apparel|fashion|nike|adidas|zappos/i,
+    evidence: 'merchant matches an apparel retailer',
   },
   {
     categoryId: 'travel',

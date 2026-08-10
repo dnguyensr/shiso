@@ -60,6 +60,10 @@ function AccountProductRow({
       qc.invalidateQueries({ queryKey: ['accountProductLink', account.id] });
     },
   });
+  const compatibleProducts = products.filter(
+    (product) =>
+      product.productKind === (account.type === 'debit_card' ? 'debit_card' : 'credit_card'),
+  );
   return (
     <tr className="border-t border-slate-100 dark:border-slate-800">
       <td className="py-3 font-medium">{account.name}</td>
@@ -72,7 +76,7 @@ function AccountProductRow({
           aria-label={`Reward product for ${account.name}`}
         >
           <option value="">Not mapped</option>
-          {products.map((product) => (
+          {compatibleProducts.map((product) => (
             <option key={product.id} value={product.id}>
               {product.issuer} · {product.versions[0]?.displayName ?? product.slug}
             </option>
@@ -115,7 +119,10 @@ export default function Rewards() {
     queryFn: () => api.listRewardCategoryElections(),
   });
   const cardAccounts = useMemo(
-    () => (accounts.data ?? []).filter((account) => account.type === 'credit_card'),
+    () =>
+      (accounts.data ?? []).filter(
+        (account) => account.type === 'credit_card' || account.type === 'debit_card',
+      ),
     [accounts.data],
   );
   const [observationFrom, setObservationFrom] = useState(isoYearAgo);
@@ -166,6 +173,7 @@ export default function Rewards() {
   const [customForm, setCustomForm] = useState({
     issuer: '',
     displayName: '',
+    productKind: 'credit_card' as 'credit_card' | 'debit_card',
     effectiveFrom: isoToday(),
     effectiveTo: '',
     baselineRate: '2',
@@ -314,6 +322,7 @@ export default function Rewards() {
       return api.createCustomRewardProduct({
         issuer: customForm.issuer.trim(),
         displayName: customForm.displayName.trim(),
+        productKind: customForm.productKind,
         effectiveFrom: customForm.effectiveFrom,
         effectiveTo: customForm.effectiveTo || undefined,
         baselineRateBps,
@@ -377,6 +386,10 @@ export default function Rewards() {
         .map((version) => ({ product, version })),
     );
   }, [runResult]);
+  const previewById = useMemo(
+    () => new Map((preview?.items ?? []).map((item) => [item.id, item])),
+    [preview],
+  );
 
   return (
     <div className="p-6">
@@ -386,13 +399,13 @@ export default function Rewards() {
       />
 
       <div className="space-y-6">
-        <Card title="Map credit-card accounts">
+        <Card title="Map card accounts">
           {queryState(accounts) ??
             queryState(products) ??
             (cardAccounts.length === 0 ? (
               <Empty
-                title="No credit-card accounts"
-                hint="Add a credit-card account under Accounts first."
+                title="No card accounts"
+                hint="Add a credit-card or debit-card account under Accounts first."
               />
             ) : (
               <>
@@ -425,6 +438,21 @@ export default function Rewards() {
                         }
                         placeholder="Legacy Cash Card"
                       />
+                    </Field>
+                    <Field label="Card type">
+                      <select
+                        className={inputClass}
+                        value={customForm.productKind}
+                        onChange={(event) =>
+                          setCustomForm((current) => ({
+                            ...current,
+                            productKind: event.target.value as typeof current.productKind,
+                          }))
+                        }
+                      >
+                        <option value="credit_card">Credit card</option>
+                        <option value="debit_card">Debit card</option>
+                      </select>
                     </Field>
                     <Field label="Effective from">
                       <input
@@ -657,8 +685,9 @@ export default function Rewards() {
                   </div>
                 )}
                 <p className="mb-4 text-xs text-slate-500">
-                  Starter catalog terms are intentionally limited to catch-all rates. Category,
-                  rotating, and relationship rewards remain future catalog phases.
+                  The starter catalog includes catch-all cards plus partial PayPal Debit and U.S.
+                  Bank Cash+ selectable-category templates. Always review issuer terms and your
+                  category mapping before relying on a projected result.
                 </p>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
@@ -1266,6 +1295,69 @@ export default function Rewards() {
                   Some results are provisional: {runResult.result.portfolio.warnings[0]?.message}
                 </p>
               )}
+            </div>
+          )}
+          {runResult && runResult.result.portfolio.allocations.length > 0 && (
+            <div className="mt-5 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="text-sm font-semibold">Recommended routing</p>
+                <p className="text-xs text-slate-500">
+                  Category-aware allocations include cap overflow splits.
+                </p>
+              </div>
+              <div className="mt-3 max-h-72 overflow-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-left text-xs uppercase text-slate-400">
+                    <tr>
+                      <th className="py-2 pr-3">Spend</th>
+                      <th className="pr-3">Category</th>
+                      <th className="pr-3">Route to</th>
+                      <th className="pr-3 text-right">Amount</th>
+                      <th className="text-right">Reward</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {runResult.result.portfolio.allocations.map((allocation, index) => {
+                      const previewItem = previewById.get(allocation.spendItemId);
+                      const product = runResult.result.products.find(
+                        (candidate) => candidate.id === allocation.productId,
+                      );
+                      const categoryId =
+                        allocation.rewardCategoryId ?? previewItem?.rewardCategory?.categoryId;
+                      return (
+                        <tr
+                          key={`${allocation.spendItemId}-${allocation.productId}-${index}`}
+                          className="border-t border-slate-100 dark:border-slate-800"
+                        >
+                          <td
+                            className="max-w-xs truncate py-2 pr-3"
+                            title={previewItem?.description}
+                          >
+                            {previewItem?.description || allocation.spendItemId}
+                          </td>
+                          <td className="py-2 pr-3 text-xs">
+                            {categoryId ? rewardCategoryLabel(categoryId) : 'Unclassified'}
+                          </td>
+                          <td className="py-2 pr-3 text-xs">
+                            {product
+                              ? `${product.issuer} · ${product.versions[0]?.displayName ?? product.slug}`
+                              : allocation.productId}
+                          </td>
+                          <td className="whitespace-nowrap py-2 pr-3 text-right">
+                            {formatCurrency(allocation.amountMinor, previewItem?.currency ?? 'USD')}
+                          </td>
+                          <td className="whitespace-nowrap py-2 text-right">
+                            {formatCurrency(
+                              allocation.rewardValueMinor,
+                              previewItem?.currency ?? 'USD',
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
           {runResult && catalogEvidence.length > 0 && (

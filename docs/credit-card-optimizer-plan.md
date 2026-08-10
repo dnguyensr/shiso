@@ -5,7 +5,7 @@ Status: Phase 1 engineering complete; Phase 2 foundation in progress; manual rev
 Prepared: 2026-08-09  
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
-Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, and backup version 11 compatibility. The shipped catalog is deliberately small and marked partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
+Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, backup version 11 compatibility, PayPal Debit and U.S. Bank Cash+ selectable-category templates, debit-card account mapping, and category-aware routing explanations. The shipped category terms remain deliberately partial; durable prerequisite profiles and automated source monitoring remain follow-on work.
 
 ## Decision summary
 
@@ -71,7 +71,7 @@ The tool estimates rewards, not approval odds, credit-score impact, taxes, inter
 - On-demand runs over a user-selected historical observation window, defaulting to the last 12 complete months.
 - A forward evaluation horizon, defaulting to 12 months beginning on the terms-as-of date, so fees, cap resets, and “annual value” use the same dates.
 - USD only. Non-USD accounts are excluded with a visible explanation.
-- Map each Shiso credit-card account to:
+- Map each Shiso credit-card or rewards-debit account to:
   - a built-in catalog product;
   - a discontinued/legacy catalog product; or
   - a custom product created from a flat-rewards template.
@@ -103,7 +103,7 @@ The tool estimates rewards, not approval odds, credit-score impact, taxes, inter
 
 ### 1. Set up cards
 
-The optimizer starts with every Shiso account whose type is `credit_card` and offers an “Add another payment card” path for a rewards debit card later.
+The optimizer starts with every Shiso account whose type is `credit_card` or `debit_card`; product mappings enforce matching card kinds so a rewards debit product cannot be attached to a credit account by mistake.
 
 For each account, the user can:
 
@@ -296,22 +296,22 @@ Descriptions are not needed by the catch-all evaluator and should be omitted fro
 
 Migration 13 should establish the stable identity/version/run boundary even though Phase 1 populates only its catch-all subset.
 
-| Table                      | Purpose                                                                              | Phase 1 behavior                                              |
-| -------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| `payment_products`         | Stable built-in or custom identity                                                   | Append stable IDs; archive, never hard-delete if referenced   |
-| `payment_product_versions` | Effective-dated immutable terms and calculation metadata                             | Built-in and custom versions use the same shape               |
-| `reward_currencies`        | Cashback/points/miles unit definition                                                | Seed cash plus currencies needed by verified Phase 1 products |
-| `reward_rules`             | Ordered earn/fallback rules with versioned matcher JSON                              | Only catch-all scopes execute in Phase 1                      |
-| `reward_caps`              | Spend/reward cap and reset rules                                                     | Monthly, quarterly, calendar-year, cardmember-year            |
-| `product_costs`            | Annual fee or required membership cost                                               | Explicit gross/net comparison                                 |
-| `product_prerequisites`    | Structured eligibility/entitlement requirements                                      | Simple facts only                                             |
-| `catalog_sources`          | Official URL, title, retrieved/reviewed dates, effective-date evidence, content hash | At least one primary source per verified economic fact set    |
-| `product_version_sources`  | Many-to-many source linkage                                                          | Preserves evidence for each version                           |
-| `account_product_links`    | Shiso account to product/variant mapping                                             | One active link per account, with optional pinned version     |
-| `account_reward_profiles`  | Effective-dated user facts and valuation settings                                    | Basic prerequisite answers only in the baseline slice         |
-| `reward_category_overrides` | User mapping overrides for stable reward categories                                | Enabled, normalized, and backed up in Phase 2 foundation      |
-| `reward_category_elections` | Effective-dated selectable-category enrollment snapshots                            | Enabled for category-scoped rules; issuer templates follow    |
-| `optimizer_runs`           | Immutable request/result snapshot                                                    | Engine/catalog version, inputs, outputs, warnings, timestamps |
+| Table                       | Purpose                                                                              | Phase 1 behavior                                              |
+| --------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| `payment_products`          | Stable built-in or custom identity                                                   | Append stable IDs; archive, never hard-delete if referenced   |
+| `payment_product_versions`  | Effective-dated immutable terms and calculation metadata                             | Built-in and custom versions use the same shape               |
+| `reward_currencies`         | Cashback/points/miles unit definition                                                | Seed cash plus currencies needed by verified Phase 1 products |
+| `reward_rules`              | Ordered earn/fallback rules with versioned matcher JSON                              | Only catch-all scopes execute in Phase 1                      |
+| `reward_caps`               | Spend/reward cap and reset rules                                                     | Monthly, quarterly, calendar-year, cardmember-year            |
+| `product_costs`             | Annual fee or required membership cost                                               | Explicit gross/net comparison                                 |
+| `product_prerequisites`     | Structured eligibility/entitlement requirements                                      | Simple facts only                                             |
+| `catalog_sources`           | Official URL, title, retrieved/reviewed dates, effective-date evidence, content hash | At least one primary source per verified economic fact set    |
+| `product_version_sources`   | Many-to-many source linkage                                                          | Preserves evidence for each version                           |
+| `account_product_links`     | Shiso account to product/variant mapping                                             | One active link per account, with optional pinned version     |
+| `account_reward_profiles`   | Effective-dated user facts and valuation settings                                    | Basic prerequisite answers only in the baseline slice         |
+| `reward_category_overrides` | User mapping overrides for stable reward categories                                  | Enabled, normalized, and backed up in Phase 2 foundation      |
+| `reward_category_elections` | Effective-dated selectable-category enrollment snapshots                             | Enabled for category-scoped rules; issuer templates follow    |
+| `optimizer_runs`            | Immutable request/result snapshot                                                    | Engine/catalog version, inputs, outputs, warnings, timestamps |
 
 Use text UUIDs/stable slugs for catalog-owned IDs and integer local IDs only where appropriate. All monetary values remain integer minor units. Rational earn/redemption values use integer numerator/denominator columns. JSON fields always carry an explicit `schemaVersion` and are parsed through Zod before use.
 
@@ -605,15 +605,15 @@ Exit: all acceptance criteria below pass and every catalog entry has been reveri
 
 ### Phase 2: category and selectable-category optimizer
 
-The foundation slice is implemented: stable category IDs are separate from editable budgeting labels; MCC, merchant, description, and budget evidence produce deterministic confidence/candidate explanations; user overrides are normalized, upserted, validated, and backed up; category-scoped rules support shared caps and effective-dated elections; and old backups restore with empty category state. The remaining Phase 2 work adds issuer-specific selectable-rule templates and routing UX on top of this boundary.
+The foundation slice is implemented: stable category IDs are separate from editable budgeting labels; MCC, merchant, description, and budget evidence produce deterministic confidence/candidate explanations; user overrides are normalized, upserted, validated, and backed up; category-scoped rules support shared caps and effective-dated elections; PayPal Debit and U.S. Bank Cash+ templates exercise monthly/quarterly enrollment and shared caps; debit-card mappings are supported; and portfolio allocations expose category evidence. The remaining Phase 2 work adds more issuer templates, richer MCC/category coverage, and activation/reminder UX on top of this boundary.
 
 - Introduce a stable reward-category taxonomy distinct from Shiso's budgeting categories. **Foundation complete.**
 - Add confidence-scored mappings from Shiso category, merchant, and available description evidence to reward category/MCC behavior. **Foundation complete.**
 - Allow user overrides and merchant-specific exceptions. **Foundation complete.**
 - Add category-scoped rules, shared-cap behavior, and effective-dated election context. **Foundation complete.**
-- Enable rotating categories, quarterly enrollment, monthly elections, “choose N” rules, effective-dated selections, shared caps, and activation reminders.
-- Add PayPal Debit and U.S. Bank-style selectable rules only after their election/cap semantics pass fixtures.
-- Optimize routing per category while retaining the catch-all fallback engine.
+- Enable rotating categories, quarterly enrollment, monthly elections, “choose N” rules, effective-dated selections, shared caps, and activation reminders. **Core election/cap semantics complete; reminders remain.**
+- Add PayPal Debit and U.S. Bank-style selectable rules only after their election/cap semantics pass fixtures. **Initial partial templates complete; broader issuer/category coverage remains.**
+- Optimize routing per category while retaining the catch-all fallback engine. **Initial category-aware routing and explanations complete.**
 
 ### Phase 3: points, portals, and redemption strategy
 

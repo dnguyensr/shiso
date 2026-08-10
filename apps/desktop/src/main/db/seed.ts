@@ -82,6 +82,10 @@ function seedRewardCatalog(db: DB): void {
     .values({ id: 'robinhood-points', kind: 'points', name: 'Robinhood Rewards points' })
     .onConflictDoNothing()
     .run();
+  db.insert(rewardCurrencies)
+    .values({ id: 'paypal-points', kind: 'points', name: 'PayPal Rewards points' })
+    .onConflictDoNothing()
+    .run();
 
   for (const catalogProduct of BUILTIN_REWARD_CATALOG) {
     db.insert(paymentProducts)

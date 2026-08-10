@@ -849,6 +849,10 @@ export function optimizeCatchAllPortfolio(
         productId: products[chosen.index]!.productId,
         amountMinor: chosen.allocatedAmount,
         rewardValueMinor: chosen.rewardValueMinor,
+        ...(item.rewardCategoryId ? { rewardCategoryId: item.rewardCategoryId } : {}),
+        ...(chosen.processed.segments[0]?.ruleId
+          ? { ruleId: chosen.processed.segments[0].ruleId }
+          : {}),
       });
       const intentionallyRoutedOverflow = chosen.allocatedAmount < probe.amountMinor;
       const chosenWarnings = chosen.processed.warnings.filter(
@@ -1022,6 +1026,10 @@ export function optimizeCatchAllPortfolioTimeline(
         productId: chosen.product.productId,
         amountMinor: chosen.allocatedAmount,
         rewardValueMinor: chosen.rewardValueMinor,
+        ...(item.rewardCategoryId ? { rewardCategoryId: item.rewardCategoryId } : {}),
+        ...(chosen.processed.segments[0]?.ruleId
+          ? { ruleId: chosen.processed.segments[0].ruleId }
+          : {}),
       });
       const intentionallyRoutedOverflow = chosen.allocatedAmount < probe.amountMinor;
       const chosenWarnings = chosen.processed.warnings.filter(
