@@ -11,10 +11,13 @@ export {
 } from './acquisition.js';
 export { buildRewardSelectionRequirements } from './activation.js';
 export {
+  assertValidRewardRelationshipCatalog,
   assertValidRewardCatalog,
+  BUILTIN_REWARD_RELATIONSHIP_PROGRAMS,
   BUILTIN_REWARD_CATALOG,
   findRewardCatalogReviewDue,
   validateRewardCatalog,
+  validateRewardRelationshipCatalog,
   type RewardCatalogIssue,
   type RewardCatalogIssueCode,
   type RewardCatalogIssueSeverity,
@@ -22,13 +25,28 @@ export {
   type RewardCatalogReviewDue,
   type RewardCatalogReviewDueOptions,
   type RewardCatalogValidationOptions,
+  type RewardRelationshipCatalogProgram,
 } from './catalog.js';
+export {
+  normalizeRewardRelationshipProfiles,
+  type NormalizedRewardRelationshipProfile,
+  type RewardRelationshipEvidenceConfidence,
+  type RewardRelationshipProfileIssue,
+  type RewardRelationshipProfileIssueCode,
+  type RewardRelationshipProfileLifecycle,
+  type RewardRelationshipProfileNormalizationOptions,
+  type RewardRelationshipProfileNormalizationResult,
+} from './relationship.js';
 export {
   diffRewardProductVersions,
   type RewardCatalogChange,
   type RewardCatalogChangeKind,
 } from './catalogDiff.js';
 export { GOLDEN_REWARD_FIXTURES, type RewardGoldenFixture } from './fixtures.js';
+export {
+  GOLDEN_RELATIONSHIP_PROGRAM_FIXTURES,
+  type RewardRelationshipGoldenFixture,
+} from './relationshipFixtures.js';
 export {
   REWARD_CATEGORIES,
   resolveRewardCategory,
@@ -43,11 +61,15 @@ export {
   parseRewardCategoryElection,
   parseRewardAcquisitionProfile,
   parseRewardAcquisitionOffer,
+  parseRewardRelationshipProfile,
+  parseRewardRelationshipProgramVersion,
   parseRewardValuationProfile,
   parseRewardProductVersion,
   rewardCategoryElectionSchema,
   rewardAcquisitionProfileSchema,
   rewardAcquisitionOfferSchema,
+  rewardRelationshipProfileSchema,
+  rewardRelationshipProgramVersionSchema,
   rewardValuationProfileSchema,
   rewardProductVersionSchema,
   type PortfolioAllocation,
@@ -67,6 +89,21 @@ export {
   type RewardAcquisitionOwnershipStatus,
   type RewardAcquisitionBonusStatus,
   type RewardAcquisitionQualification,
+  type RewardIssuerTierRelationshipProfile,
+  type RewardLinkedAccountsRelationshipProfile,
+  type RewardManualBalanceRelationshipProfile,
+  type RewardRelationshipAccountKind,
+  type RewardRelationshipBalanceSample,
+  type RewardRelationshipBenefit,
+  type RewardRelationshipFeeCreditBenefit,
+  type RewardRelationshipFeeWaiverBenefit,
+  type RewardRelationshipMeasurementPolicy,
+  type RewardRelationshipMultiplierBenefit,
+  type RewardRelationshipOwnershipScope,
+  type RewardRelationshipProfile,
+  type RewardRelationshipProgramVersion,
+  type RewardRelationshipRateAdditionBenefit,
+  type RewardRelationshipTier,
   type RewardAcquisitionCandidate,
   type RewardAcquisitionEvaluationContext,
   type RewardAcquisitionGoal,

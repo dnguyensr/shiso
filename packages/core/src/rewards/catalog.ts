@@ -1,4 +1,4 @@
-import type { RewardProductVersion } from './types.js';
+import type { RewardProductVersion, RewardRelationshipProgramVersion } from './types.js';
 import { REWARD_CATEGORIES } from './categories.js';
 
 export interface RewardCatalogProduct {
@@ -7,6 +7,13 @@ export interface RewardCatalogProduct {
   slug: string;
   productKind: 'credit_card' | 'debit_card';
   versions: readonly RewardProductVersion[];
+}
+
+export interface RewardRelationshipCatalogProgram {
+  id: string;
+  issuer: string;
+  slug: string;
+  versions: readonly RewardRelationshipProgramVersion[];
 }
 
 export type RewardCatalogIssueSeverity = 'error' | 'warning';
@@ -43,7 +50,21 @@ export type RewardCatalogIssueCode =
   | 'DUPLICATE_SOURCE_ID'
   | 'UNSAFE_SOURCE_URL'
   | 'INVALID_SOURCE_DATE'
-  | 'STALE_SOURCE';
+  | 'STALE_SOURCE'
+  | 'DUPLICATE_RELATIONSHIP_PROGRAM_ID'
+  | 'DUPLICATE_RELATIONSHIP_SLUG'
+  | 'DUPLICATE_RELATIONSHIP_VERSION_ID'
+  | 'RELATIONSHIP_PROGRAM_ID_MISMATCH'
+  | 'INVALID_RELATIONSHIP_EFFECTIVE_DATE'
+  | 'OVERLAPPING_RELATIONSHIP_VERSIONS'
+  | 'INVALID_RELATIONSHIP_VERSION_LINK'
+  | 'DUPLICATE_RELATIONSHIP_TIER_ID'
+  | 'INVALID_RELATIONSHIP_THRESHOLD'
+  | 'DUPLICATE_RELATIONSHIP_BENEFIT_ID'
+  | 'INVALID_RELATIONSHIP_BENEFIT'
+  | 'UNKNOWN_RELATIONSHIP_PRODUCT'
+  | 'UNKNOWN_RELATIONSHIP_RULE'
+  | 'UNKNOWN_RELATIONSHIP_COST';
 
 export interface RewardCatalogIssue {
   code: RewardCatalogIssueCode;
@@ -52,6 +73,10 @@ export interface RewardCatalogIssue {
   productId?: string;
   versionId?: string;
   ruleId?: string;
+  programId?: string;
+  programVersionId?: string;
+  tierId?: string;
+  benefitId?: string;
 }
 
 export interface RewardCatalogValidationOptions {
@@ -92,10 +117,38 @@ function daysBetween(from: string, to: string): number {
 function issue(
   code: RewardCatalogIssueCode,
   message: string,
-  context: Pick<RewardCatalogIssue, 'productId' | 'versionId' | 'ruleId'> = {},
+  context: Omit<RewardCatalogIssue, 'code' | 'severity' | 'message'> = {},
   severity: RewardCatalogIssueSeverity = 'error',
 ): RewardCatalogIssue {
   return { code, severity, message, ...context };
+}
+
+function intervalsOverlap(
+  first: Pick<
+    RewardRelationshipProgramVersion | RewardProductVersion,
+    'effectiveFrom' | 'effectiveTo'
+  >,
+  second: Pick<
+    RewardRelationshipProgramVersion | RewardProductVersion,
+    'effectiveFrom' | 'effectiveTo'
+  >,
+): boolean {
+  return (
+    (first.effectiveTo === undefined || second.effectiveFrom <= first.effectiveTo) &&
+    (second.effectiveTo === undefined || first.effectiveFrom <= second.effectiveTo)
+  );
+}
+
+function validRelationshipRatio(
+  ratio: { numerator: number; denominator: number },
+  positive = false,
+): boolean {
+  return (
+    Number.isInteger(ratio.numerator) &&
+    ratio.numerator >= (positive ? 1 : 0) &&
+    Number.isInteger(ratio.denominator) &&
+    ratio.denominator > 0
+  );
 }
 
 /**
@@ -653,6 +706,352 @@ export function validateRewardCatalog(
     }
   }
   return issues;
+}
+
+/** Validate issuer relationship timelines and their references into the product catalog. */
+export function validateRewardRelationshipCatalog(
+  programs: readonly RewardRelationshipCatalogProgram[],
+  products: readonly RewardCatalogProduct[],
+  options: RewardCatalogValidationOptions = {},
+): readonly RewardCatalogIssue[] {
+  const issues: RewardCatalogIssue[] = [];
+  const programIds = new Set<string>();
+  const slugs = new Set<string>();
+  const versionIds = new Set<string>();
+  const sourceIds = new Set<string>();
+  const requireSources = options.requireSources ?? true;
+
+  if (options.asOf !== undefined && !validIsoDate(options.asOf))
+    issues.push(
+      issue('INVALID_SOURCE_DATE', `Catalog validation date is not ISO: ${options.asOf}`),
+    );
+  if (
+    options.maxSourceAgeDays !== undefined &&
+    (!Number.isInteger(options.maxSourceAgeDays) || options.maxSourceAgeDays < 0)
+  )
+    issues.push(issue('STALE_SOURCE', 'maxSourceAgeDays must be a non-negative integer'));
+
+  for (const program of programs) {
+    const programContext = { programId: program.id };
+    if (programIds.has(program.id))
+      issues.push(
+        issue(
+          'DUPLICATE_RELATIONSHIP_PROGRAM_ID',
+          `Duplicate relationship program id: ${program.id}`,
+          programContext,
+        ),
+      );
+    programIds.add(program.id);
+    if (slugs.has(program.slug))
+      issues.push(
+        issue(
+          'DUPLICATE_RELATIONSHIP_SLUG',
+          `Duplicate relationship program slug: ${program.slug}`,
+          programContext,
+        ),
+      );
+    slugs.add(program.slug);
+
+    const orderedVersions = [...program.versions].sort((a, b) =>
+      a.effectiveFrom.localeCompare(b.effectiveFrom),
+    );
+    for (let versionIndex = 0; versionIndex < orderedVersions.length; versionIndex++) {
+      const version = orderedVersions[versionIndex]!;
+      const versionContext = {
+        programId: program.id,
+        programVersionId: version.id,
+      };
+      if (versionIds.has(version.id))
+        issues.push(
+          issue(
+            'DUPLICATE_RELATIONSHIP_VERSION_ID',
+            `Duplicate relationship version id: ${version.id}`,
+            versionContext,
+          ),
+        );
+      versionIds.add(version.id);
+      if (version.programId !== program.id)
+        issues.push(
+          issue(
+            'RELATIONSHIP_PROGRAM_ID_MISMATCH',
+            `Relationship version ${version.id} belongs to ${version.programId}, not ${program.id}`,
+            versionContext,
+          ),
+        );
+      if (
+        !validIsoDate(version.effectiveFrom) ||
+        (version.effectiveTo !== undefined && !validIsoDate(version.effectiveTo)) ||
+        (version.effectiveTo !== undefined && version.effectiveTo < version.effectiveFrom)
+      )
+        issues.push(
+          issue(
+            'INVALID_RELATIONSHIP_EFFECTIVE_DATE',
+            `Relationship version ${version.id} has invalid effective dates`,
+            versionContext,
+          ),
+        );
+      const previous = orderedVersions[versionIndex - 1];
+      if (
+        previous &&
+        (previous.effectiveTo === undefined || version.effectiveFrom <= previous.effectiveTo)
+      )
+        issues.push(
+          issue(
+            'OVERLAPPING_RELATIONSHIP_VERSIONS',
+            `Relationship versions ${previous.id} and ${version.id} overlap`,
+            versionContext,
+          ),
+        );
+      if (
+        version.supersedesVersionId &&
+        !program.versions.some((candidate) => candidate.id === version.supersedesVersionId)
+      )
+        issues.push(
+          issue(
+            'INVALID_RELATIONSHIP_VERSION_LINK',
+            `Superseded relationship version is not in program: ${version.supersedesVersionId}`,
+            versionContext,
+          ),
+        );
+
+      if (
+        !/^[A-Z]{3}$/.test(version.currency) ||
+        version.qualifyingAccountKinds.length === 0 ||
+        new Set(version.qualifyingAccountKinds).size !== version.qualifyingAccountKinds.length ||
+        (version.measurementPolicy.method === 'daily_average' &&
+          (!Number.isInteger(version.measurementPolicy.lookbackDays) ||
+            version.measurementPolicy.lookbackDays <= 0)) ||
+        (version.measurementPolicy.method === 'monthly_average' &&
+          (!Number.isInteger(version.measurementPolicy.lookbackMonths) ||
+            version.measurementPolicy.lookbackMonths <= 0))
+      )
+        issues.push(
+          issue(
+            'INVALID_RELATIONSHIP_BENEFIT',
+            `Relationship version ${version.id} has invalid qualification or measurement terms`,
+            versionContext,
+          ),
+        );
+
+      const tierIds = new Set<string>();
+      const thresholds = new Set<number>();
+      const benefitIds = new Set<string>();
+      let previousThreshold = -1;
+      for (const tier of version.tiers) {
+        const tierContext = { ...versionContext, tierId: tier.id };
+        if (tierIds.has(tier.id))
+          issues.push(
+            issue(
+              'DUPLICATE_RELATIONSHIP_TIER_ID',
+              `Duplicate relationship tier id: ${tier.id}`,
+              tierContext,
+            ),
+          );
+        tierIds.add(tier.id);
+        if (
+          !Number.isSafeInteger(tier.minimumBalanceMinor) ||
+          tier.minimumBalanceMinor < 0 ||
+          thresholds.has(tier.minimumBalanceMinor) ||
+          tier.minimumBalanceMinor <= previousThreshold
+        )
+          issues.push(
+            issue(
+              'INVALID_RELATIONSHIP_THRESHOLD',
+              `Tier ${tier.id} has an overlapping or unordered balance threshold`,
+              tierContext,
+            ),
+          );
+        thresholds.add(tier.minimumBalanceMinor);
+        previousThreshold = tier.minimumBalanceMinor;
+
+        const priorities = new Set<number>();
+        for (const benefit of tier.benefits) {
+          const benefitContext = { ...tierContext, benefitId: benefit.id };
+          if (benefitIds.has(benefit.id))
+            issues.push(
+              issue(
+                'DUPLICATE_RELATIONSHIP_BENEFIT_ID',
+                `Duplicate relationship benefit id: ${benefit.id}`,
+                benefitContext,
+              ),
+            );
+          benefitIds.add(benefit.id);
+          if (
+            !Number.isInteger(benefit.priority) ||
+            benefit.priority < 0 ||
+            priorities.has(benefit.priority)
+          )
+            issues.push(
+              issue(
+                'INVALID_RELATIONSHIP_BENEFIT',
+                `Benefit ${benefit.id} has an invalid or ambiguous composition priority`,
+                benefitContext,
+              ),
+            );
+          priorities.add(benefit.priority);
+
+          const product = products.find((candidate) => candidate.id === benefit.productId);
+          if (!product) {
+            issues.push(
+              issue(
+                'UNKNOWN_RELATIONSHIP_PRODUCT',
+                `Benefit ${benefit.id} references unknown product ${benefit.productId}`,
+                benefitContext,
+              ),
+            );
+            continue;
+          }
+          const overlappingProductVersions = product.versions.filter((candidate) =>
+            intervalsOverlap(version, candidate),
+          );
+          if (overlappingProductVersions.length === 0)
+            issues.push(
+              issue(
+                'UNKNOWN_RELATIONSHIP_PRODUCT',
+                `Benefit ${benefit.id} has no product version effective during ${version.id}`,
+                benefitContext,
+              ),
+            );
+
+          if (benefit.kind === 'reward_multiplier' || benefit.kind === 'reward_rate_addition') {
+            if (
+              benefit.ruleIds.length === 0 ||
+              new Set(benefit.ruleIds).size !== benefit.ruleIds.length ||
+              !validRelationshipRatio(
+                benefit.kind === 'reward_multiplier' ? benefit.multiplier : benefit.rate,
+                benefit.kind === 'reward_multiplier',
+              )
+            )
+              issues.push(
+                issue(
+                  'INVALID_RELATIONSHIP_BENEFIT',
+                  `Reward benefit ${benefit.id} has invalid targets or ratio`,
+                  benefitContext,
+                ),
+              );
+            for (const ruleId of benefit.ruleIds) {
+              const matchingRules = overlappingProductVersions.flatMap((candidate) =>
+                candidate.rules.filter((rule) => rule.id === ruleId),
+              );
+              if (matchingRules.length === 0)
+                issues.push(
+                  issue(
+                    'UNKNOWN_RELATIONSHIP_RULE',
+                    `Benefit ${benefit.id} references unknown effective rule ${ruleId}`,
+                    { ...benefitContext, ruleId },
+                  ),
+                );
+              if (
+                benefit.kind === 'reward_rate_addition' &&
+                matchingRules.some((rule) => rule.rewardCurrencyId !== benefit.rewardCurrencyId)
+              )
+                issues.push(
+                  issue(
+                    'INVALID_RELATIONSHIP_BENEFIT',
+                    `Benefit ${benefit.id} currency does not match rule ${ruleId}`,
+                    { ...benefitContext, ruleId },
+                  ),
+                );
+            }
+          } else {
+            if (
+              benefit.costIds.length === 0 ||
+              new Set(benefit.costIds).size !== benefit.costIds.length ||
+              (benefit.kind === 'fee_credit' &&
+                (!Number.isSafeInteger(benefit.amountMinor) || benefit.amountMinor <= 0))
+            )
+              issues.push(
+                issue(
+                  'INVALID_RELATIONSHIP_BENEFIT',
+                  `Fee benefit ${benefit.id} has invalid targets or amount`,
+                  benefitContext,
+                ),
+              );
+            for (const costId of benefit.costIds)
+              if (
+                !overlappingProductVersions.some((candidate) =>
+                  (candidate.costs ?? []).some((cost) => cost.id === costId),
+                )
+              )
+                issues.push(
+                  issue(
+                    'UNKNOWN_RELATIONSHIP_COST',
+                    `Benefit ${benefit.id} references unknown effective cost ${costId}`,
+                    benefitContext,
+                  ),
+                );
+          }
+        }
+      }
+      if (version.tiers.length === 0)
+        issues.push(
+          issue(
+            'INVALID_RELATIONSHIP_THRESHOLD',
+            `Relationship version ${version.id} has no tiers`,
+            versionContext,
+          ),
+        );
+
+      const sources = version.sources ?? [];
+      if (requireSources && sources.length === 0)
+        issues.push(
+          issue(
+            'MISSING_SOURCE',
+            `Relationship version ${version.id} has no source`,
+            versionContext,
+          ),
+        );
+      for (const source of sources) {
+        if (sourceIds.has(source.id))
+          issues.push(
+            issue('DUPLICATE_SOURCE_ID', `Duplicate source id: ${source.id}`, versionContext),
+          );
+        sourceIds.add(source.id);
+        if (!source.url.startsWith('https://'))
+          issues.push(
+            issue('UNSAFE_SOURCE_URL', `Source URL must use HTTPS: ${source.url}`, versionContext),
+          );
+        if (
+          !validIsoDate(source.retrievedAt.slice(0, 10)) ||
+          !validIsoDate(source.reviewedAt.slice(0, 10))
+        )
+          issues.push(
+            issue('INVALID_SOURCE_DATE', `Source ${source.id} has an invalid date`, versionContext),
+          );
+        if (
+          options.asOf &&
+          options.maxSourceAgeDays !== undefined &&
+          validIsoDate(source.reviewedAt.slice(0, 10))
+        ) {
+          const age = daysBetween(source.reviewedAt.slice(0, 10), options.asOf);
+          if (age > options.maxSourceAgeDays)
+            issues.push(
+              issue(
+                'STALE_SOURCE',
+                `Source ${source.id} was reviewed ${age} days before ${options.asOf}`,
+                versionContext,
+                'warning',
+              ),
+            );
+        }
+      }
+    }
+  }
+  return issues;
+}
+
+export function assertValidRewardRelationshipCatalog(
+  programs: readonly RewardRelationshipCatalogProgram[],
+  products: readonly RewardCatalogProduct[],
+  options?: RewardCatalogValidationOptions,
+): void {
+  const issues = validateRewardRelationshipCatalog(programs, products, options).filter(
+    (item) => item.severity === 'error',
+  );
+  if (issues.length > 0)
+    throw new Error(
+      `Reward relationship catalog validation failed:\n${issues.map((item) => item.message).join('\n')}`,
+    );
 }
 
 export function assertValidRewardCatalog(
@@ -1217,3 +1616,6 @@ export const BUILTIN_REWARD_CATALOG: readonly RewardCatalogProduct[] = [
   paypalDebitCard,
   usBankCashPlus,
 ];
+
+/** Relationship terms ship separately from product timelines; Phase 5A adds contracts only. */
+export const BUILTIN_REWARD_RELATIONSHIP_PROGRAMS: readonly RewardRelationshipCatalogProgram[] = [];

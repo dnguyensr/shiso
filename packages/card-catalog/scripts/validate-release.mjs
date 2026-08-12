@@ -1,7 +1,9 @@
 import {
   BUILTIN_REWARD_CATALOG,
+  BUILTIN_REWARD_RELATIONSHIP_PROGRAMS,
   findRewardCatalogReviewDue,
   validateRewardCatalog,
+  validateRewardRelationshipCatalog,
 } from '../../core/dist/index.js';
 
 const asOf = process.env.CATALOG_AS_OF ?? new Date().toISOString().slice(0, 10);
@@ -10,11 +12,19 @@ const issues = validateRewardCatalog(BUILTIN_REWARD_CATALOG, {
   asOf,
   maxSourceAgeDays,
 });
+const relationshipIssues = validateRewardRelationshipCatalog(
+  BUILTIN_REWARD_RELATIONSHIP_PROGRAMS,
+  BUILTIN_REWARD_CATALOG,
+  {
+    asOf,
+    maxSourceAgeDays,
+  },
+);
 const due = findRewardCatalogReviewDue(BUILTIN_REWARD_CATALOG, {
   asOf,
   maxAgeDays: maxSourceAgeDays,
 });
-const report = { issues, due };
+const report = { issues: [...issues, ...relationshipIssues], due };
 const errors = report.issues.filter((issue) => issue.severity === 'error');
 const warnings = report.issues.filter((issue) => issue.severity === 'warning');
 const releaseReady = errors.length === 0 && due.length === 0;

@@ -245,6 +245,125 @@ export interface ProductSource {
   notes?: string;
 }
 
+export type RewardRelationshipAccountKind =
+  'checking' | 'savings' | 'investment' | 'retirement' | 'cash_management' | 'other';
+
+export type RewardRelationshipOwnershipScope = 'individual' | 'household';
+
+export type RewardRelationshipMeasurementPolicy =
+  | { method: 'current_balance' }
+  | { method: 'daily_average'; lookbackDays: number }
+  | { method: 'monthly_average'; lookbackMonths: number }
+  | { method: 'issuer_reported_tier' };
+
+interface RewardRelationshipBenefitBase {
+  id: string;
+  productId: string;
+  /** Lower priorities are applied first; priorities must be unique within a tier. */
+  priority: number;
+}
+
+export interface RewardRelationshipMultiplierBenefit extends RewardRelationshipBenefitBase {
+  kind: 'reward_multiplier';
+  ruleIds: readonly string[];
+  multiplier: RewardRatio;
+}
+
+export interface RewardRelationshipRateAdditionBenefit extends RewardRelationshipBenefitBase {
+  kind: 'reward_rate_addition';
+  ruleIds: readonly string[];
+  rewardCurrencyId: string;
+  rate: RewardRatio;
+}
+
+export interface RewardRelationshipFeeWaiverBenefit extends RewardRelationshipBenefitBase {
+  kind: 'fee_waiver';
+  costIds: readonly string[];
+}
+
+export interface RewardRelationshipFeeCreditBenefit extends RewardRelationshipBenefitBase {
+  kind: 'fee_credit';
+  costIds: readonly string[];
+  amountMinor: number;
+}
+
+export type RewardRelationshipBenefit =
+  | RewardRelationshipMultiplierBenefit
+  | RewardRelationshipRateAdditionBenefit
+  | RewardRelationshipFeeWaiverBenefit
+  | RewardRelationshipFeeCreditBenefit;
+
+export interface RewardRelationshipTier {
+  id: string;
+  label: string;
+  /** Inclusive lower bound in the program currency's minor units. */
+  minimumBalanceMinor: number;
+  benefits: readonly RewardRelationshipBenefit[];
+}
+
+/** Immutable issuer-wide relationship terms for one effective period. */
+export interface RewardRelationshipProgramVersion {
+  id: string;
+  programId: string;
+  displayName: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  recordedAt: string;
+  supersedesVersionId?: string;
+  region: string;
+  currency: string;
+  ownershipScope: RewardRelationshipOwnershipScope;
+  qualifyingAccountKinds: readonly RewardRelationshipAccountKind[];
+  measurementPolicy: RewardRelationshipMeasurementPolicy;
+  tiers: readonly RewardRelationshipTier[];
+  sources?: readonly ProductSource[];
+  dataQuality?: 'verified' | 'partial' | 'user_supplied';
+}
+
+export interface RewardRelationshipBalanceSample {
+  accountId: number;
+  accountKind: RewardRelationshipAccountKind;
+  currency: string;
+  date: string;
+  balanceMinor: number;
+}
+
+interface RewardRelationshipProfileBase {
+  id: string;
+  programId: string;
+  /** Optional immutable program version pin used by saved analyses. */
+  programVersionId?: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  ownershipScope: RewardRelationshipOwnershipScope;
+  notes?: string;
+}
+
+export interface RewardLinkedAccountsRelationshipProfile extends RewardRelationshipProfileBase {
+  evidenceMode: 'linked_accounts';
+  accountIds: readonly number[];
+  balanceSamples: readonly RewardRelationshipBalanceSample[];
+}
+
+export interface RewardManualBalanceRelationshipProfile extends RewardRelationshipProfileBase {
+  evidenceMode: 'manual_balance';
+  balanceMinor: number;
+  currency: string;
+  measurementDate: string;
+}
+
+export interface RewardIssuerTierRelationshipProfile extends RewardRelationshipProfileBase {
+  evidenceMode: 'issuer_reported_tier';
+  tierId: string;
+  measurementDate: string;
+}
+
+/** Private, user-owned evidence used to resolve an issuer relationship tier. */
+export type RewardRelationshipProfile =
+  | RewardLinkedAccountsRelationshipProfile
+  | RewardManualBalanceRelationshipProfile
+  | RewardIssuerTierRelationshipProfile;
+
 /** Immutable economic terms for one product/variant and effective date. */
 export interface RewardProductVersion {
   id: string;
@@ -721,6 +840,182 @@ const sourceSchema: z.ZodType<ProductSource> = z.object({
   notes: z.string().optional(),
 });
 
+const relationshipAccountKindSchema = z.enum([
+  'checking',
+  'savings',
+  'investment',
+  'retirement',
+  'cash_management',
+  'other',
+]);
+
+const relationshipOwnershipScopeSchema = z.enum(['individual', 'household']);
+
+const relationshipMeasurementPolicySchema: z.ZodType<RewardRelationshipMeasurementPolicy> =
+  z.discriminatedUnion('method', [
+    z.object({ method: z.literal('current_balance') }),
+    z.object({ method: z.literal('daily_average'), lookbackDays: z.number().int().positive() }),
+    z.object({
+      method: z.literal('monthly_average'),
+      lookbackMonths: z.number().int().positive(),
+    }),
+    z.object({ method: z.literal('issuer_reported_tier') }),
+  ]);
+
+const relationshipBenefitBaseSchema = z.object({
+  id: z.string().min(1),
+  productId: z.string().min(1),
+  priority: z.number().int().nonnegative(),
+});
+
+const relationshipBenefitSchema: z.ZodType<RewardRelationshipBenefit> = z.discriminatedUnion(
+  'kind',
+  [
+    relationshipBenefitBaseSchema.extend({
+      kind: z.literal('reward_multiplier'),
+      ruleIds: z.array(z.string().min(1)).min(1),
+      multiplier: ratioSchema,
+    }),
+    relationshipBenefitBaseSchema.extend({
+      kind: z.literal('reward_rate_addition'),
+      ruleIds: z.array(z.string().min(1)).min(1),
+      rewardCurrencyId: z.string().min(1),
+      rate: ratioSchema,
+    }),
+    relationshipBenefitBaseSchema.extend({
+      kind: z.literal('fee_waiver'),
+      costIds: z.array(z.string().min(1)).min(1),
+    }),
+    relationshipBenefitBaseSchema.extend({
+      kind: z.literal('fee_credit'),
+      costIds: z.array(z.string().min(1)).min(1),
+      amountMinor: z.number().int().positive(),
+    }),
+  ],
+);
+
+export const rewardRelationshipProgramVersionSchema: z.ZodType<RewardRelationshipProgramVersion> = z
+  .object({
+    id: z.string().min(1),
+    programId: z.string().min(1),
+    displayName: z.string().min(1),
+    effectiveFrom: isoDateSchema,
+    effectiveTo: isoDateSchema.optional(),
+    recordedAt: z.string().min(1),
+    supersedesVersionId: z.string().min(1).optional(),
+    region: z.string().min(1),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    ownershipScope: relationshipOwnershipScopeSchema,
+    qualifyingAccountKinds: z.array(relationshipAccountKindSchema).min(1),
+    measurementPolicy: relationshipMeasurementPolicySchema,
+    tiers: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          label: z.string().min(1),
+          minimumBalanceMinor: z.number().int().nonnegative(),
+          benefits: z.array(relationshipBenefitSchema),
+        }),
+      )
+      .min(1),
+    sources: z.array(sourceSchema).optional(),
+    dataQuality: z.enum(['verified', 'partial', 'user_supplied']).optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.effectiveTo && value.effectiveTo < value.effectiveFrom)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'effectiveTo precedes effectiveFrom',
+      });
+    if (new Set(value.qualifyingAccountKinds).size !== value.qualifyingAccountKinds.length)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'qualifyingAccountKinds must be unique',
+      });
+    const tierIds = value.tiers.map((tier) => tier.id);
+    if (new Set(tierIds).size !== tierIds.length)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'tier IDs must be unique' });
+    const thresholds = value.tiers.map((tier) => tier.minimumBalanceMinor);
+    if (new Set(thresholds).size !== thresholds.length)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'tier thresholds must be unique' });
+    for (const tier of value.tiers) {
+      const benefitIds = tier.benefits.map((benefit) => benefit.id);
+      if (new Set(benefitIds).size !== benefitIds.length)
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `benefit IDs must be unique in tier ${tier.id}`,
+        });
+      const priorities = tier.benefits.map((benefit) => benefit.priority);
+      if (new Set(priorities).size !== priorities.length)
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `benefit priorities must be unique in tier ${tier.id}`,
+        });
+      for (const benefit of tier.benefits) {
+        const targetIds = 'ruleIds' in benefit ? benefit.ruleIds : benefit.costIds;
+        if (new Set(targetIds).size !== targetIds.length)
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `benefit targets must be unique in ${benefit.id}`,
+          });
+      }
+    }
+  });
+
+const relationshipProfileBaseSchema = z.object({
+  id: z.string().min(1),
+  programId: z.string().min(1),
+  programVersionId: z.string().min(1).optional(),
+  effectiveFrom: isoDateSchema,
+  effectiveTo: isoDateSchema.optional(),
+  ownershipScope: relationshipOwnershipScopeSchema,
+  notes: z.string().optional(),
+});
+
+const relationshipBalanceSampleSchema: z.ZodType<RewardRelationshipBalanceSample> = z.object({
+  accountId: z.number().int().positive(),
+  accountKind: relationshipAccountKindSchema,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  date: isoDateSchema,
+  balanceMinor: z.number().int(),
+});
+
+export const rewardRelationshipProfileSchema: z.ZodType<RewardRelationshipProfile> = z
+  .discriminatedUnion('evidenceMode', [
+    relationshipProfileBaseSchema.extend({
+      evidenceMode: z.literal('linked_accounts'),
+      accountIds: z.array(z.number().int().positive()).min(1),
+      balanceSamples: z.array(relationshipBalanceSampleSchema),
+    }),
+    relationshipProfileBaseSchema.extend({
+      evidenceMode: z.literal('manual_balance'),
+      balanceMinor: z.number().int(),
+      currency: z.string().regex(/^[A-Z]{3}$/),
+      measurementDate: isoDateSchema,
+    }),
+    relationshipProfileBaseSchema.extend({
+      evidenceMode: z.literal('issuer_reported_tier'),
+      tierId: z.string().min(1),
+      measurementDate: isoDateSchema,
+    }),
+  ])
+  .superRefine((value, context) => {
+    if (value.effectiveTo && value.effectiveTo < value.effectiveFrom)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'effectiveTo precedes effectiveFrom',
+      });
+    if (value.evidenceMode !== 'linked_accounts') return;
+    if (new Set(value.accountIds).size !== value.accountIds.length)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'accountIds must be unique' });
+    const accountIds = new Set(value.accountIds);
+    if (value.balanceSamples.some((sample) => !accountIds.has(sample.accountId)))
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'balanceSamples must reference an included account',
+      });
+  });
+
 const activationWorkflowSchema: z.ZodType<RewardActivationWorkflow> = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
@@ -808,6 +1103,16 @@ export function parseRewardAcquisitionProfile(value: unknown): RewardAcquisition
 
 export function parseRewardAcquisitionOffer(value: unknown): RewardAcquisitionOffer {
   return rewardAcquisitionOfferSchema.parse(value);
+}
+
+export function parseRewardRelationshipProgramVersion(
+  value: unknown,
+): RewardRelationshipProgramVersion {
+  return rewardRelationshipProgramVersionSchema.parse(value);
+}
+
+export function parseRewardRelationshipProfile(value: unknown): RewardRelationshipProfile {
+  return rewardRelationshipProfileSchema.parse(value);
 }
 
 /** Validate a user-supplied effective-dated category election. */

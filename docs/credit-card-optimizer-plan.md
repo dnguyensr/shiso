@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 4F engineering complete; manual reviewer gate pending
+Status: Phase 5A engineering complete; manual commit pending; Phase 4 reviewer gate deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -12,7 +12,13 @@ results through typed IPC, saved runs, reruns, candidate offers, and persisted
 eligibility profiles. Phase 4F adds reviewed catalog fixtures and release
 validation; only the manual reviewer gate remains.
 
+Phase 5A now adds issuer relationship-program timelines, exact-rational reward
+and fee benefits, catalog reference validation, private evidence contracts, and
+deterministic evidence normalization without yet resolving or applying a tier.
+
 Prepared: 2026-08-09  
+Phase 5 plan expanded: 2026-08-11
+
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
 Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, backup version 11 compatibility, PayPal Debit and U.S. Bank Cash+ selectable-category templates, debit-card account mapping, category-aware routing explanations, and local alerts for upcoming/expiring category selections. Phase 4 adds versioned acquisition offers, durable eligibility profiles, deterministic first-year/ongoing evaluation, bounded goal optimization, typed backend/UI workflow wiring, immutable run snapshots, migration 16, backup version 12 compatibility, reviewed catalog fixtures, and release validation. The shipped category terms remain deliberately partial; automated source monitoring and broader catalog expansion remain follow-on work.
@@ -764,6 +770,241 @@ started by silently changing the meaning of earlier saved analyses.
 - Effective-dated relationship balance tiers, qualifying account types, lookback/measurement windows, and user-entered tier status.
 - Bank of America-style relationship boosts and similar issuer ecosystems.
 - Cardmember-year anchors, targeted/grandfathered offers, retention offers, and per-account overrides.
+
+Phase 5 is intentionally delivered as five manually committed groups of two
+slices each. A group is committed only after both of its slices meet their exit
+criteria and the existing optimizer checks remain green. The deferred Phase 4
+manual reviewer gate remains open; Phase 5 work must not imply that the Phase 4
+catalog has received release approval.
+
+Phase 5 keeps three kinds of information separate:
+
+- **Issuer relationship terms** are immutable, effective-dated catalog facts:
+  qualifying account types, measurement policy, thresholds, tier benefits, and
+  source evidence.
+- **Relationship evidence** is private user data: linked local accounts,
+  user-entered or calculated balances, issuer-reported tier, measurement date,
+  confidence, and notes.
+- **Account-specific terms** apply only to one owned account: its open-date and
+  anniversary context, grandfathered variant, accepted targeted or retention
+  offer, and user-entered override. They never rewrite a shared catalog version.
+
+Imported balances may support a relationship estimate only when their account
+ownership, type, currency, date coverage, and measurement semantics match the
+catalog program. An incomplete lookback, unsupported account type, unknown
+household ownership, or user-entered tier without a measurement date produces a
+provisional result. Shiso must never infer a qualifying tier merely because an
+account is held at an issuer with a relationship program.
+
+#### Manual commit 5A - relationship terms and evidence contracts
+
+1. **Slice 5.1 - versioned relationship-program schema**
+   - Add stable relationship program, program version, tier, qualification, and
+     benefit types under `packages/core/src/rewards/` and the card-catalog
+     release boundary.
+   - Model effective dates, region/currency, qualifying account kinds,
+     individual-versus-household ownership, balance thresholds, and measurement
+     policies such as current balance, daily average, monthly average, or an
+     issuer-reported tier.
+   - Express reward benefits as exact-rational additive or multiplicative
+     modifiers scoped to explicit product/rule IDs. Express fee benefits as
+     explicit waivers or credits; do not encode either as marketing text or a
+     destructive patch to the base product version.
+   - Validate non-overlapping thresholds, deterministic boundary inclusion,
+     reachable product/rule references, modifier composition order, source
+     evidence, and effective-date coverage.
+
+   **Exit criteria:** schemas and catalog invariants reject ambiguous thresholds,
+   unsupported measurement policies, overlapping effective dates, invalid rule
+   references, and modifiers whose application order is undefined; golden
+   fixtures cover both a reward boost and a fee benefit without changing the
+   existing product-version schema semantics.
+
+   - **Core complete:** issuer program/version, measurement, tier, and benefit
+     schemas are exported through the card-catalog boundary. Semantic validation
+     covers dates, thresholds, composition priority, source metadata, and
+     effective product/rule/cost references; synthetic golden fixtures exercise
+     exact multiplier, additive-rate, and fee-waiver shapes.
+
+2. **Slice 5.2 - relationship evidence and tier-status inputs**
+   - Add a normalized user-owned relationship profile with program ID,
+     effective dates, evidence mode (`linked_accounts`, `manual_balance`, or
+     `issuer_reported_tier`), included local account IDs, measurement date,
+     balance samples or tier ID, ownership scope, and notes.
+   - Define deterministic completeness and confidence results. Preserve unknown
+     values rather than converting them to zero, and distinguish a confirmed
+     issuer tier from a Shiso-calculated estimate.
+   - Normalize conflicting, expired, future, and overlapping profile records;
+     fail closed when a profile references a different program version or
+     unsupported currency.
+
+   **Exit criteria:** parser and normalization fixtures cover exact-threshold,
+   just-below-threshold, stale, missing-history, mixed-currency, overlapping,
+   and issuer-confirmed-tier cases, with typed reasons for every provisional or
+   rejected profile.
+
+   - **Core complete:** linked-account, manual-balance, and issuer-reported-tier
+     evidence use a discriminated schema. Normalization preserves unknowns and
+     reports typed lifecycle, overlap, version, ownership, currency, account-kind,
+     missing-history, staleness, completeness, and confidence outcomes without
+     inferring a tier.
+
+**Manual commit boundary:** `feat: add relationship reward schemas`.
+
+#### Manual commit 5B - deterministic relationship evaluation
+
+3. **Slice 5.3 - measurement-window and tier resolver**
+   - Implement a pure resolver that selects the program version for the
+     terms-as-of date, builds the required lookback window, evaluates only
+     qualifying balance evidence, and resolves the applicable tier at each
+     point in the projection horizon.
+   - Define boundary and transition behavior for effective-date changes,
+     rolling windows, calendar-month observations, missing days, negative
+     balances, and ties. Keep user-confirmed tier status distinct from a tier
+     estimated from Shiso balance history.
+   - Return the balance basis, window, selected tier, next threshold, shortfall,
+     confidence, and evidence warnings as structured result data.
+
+   **Exit criteria:** chronological and property fixtures prove deterministic
+   tier resolution across threshold boundaries, lookback changes, incomplete
+   history, future catalog versions, and candidate ordering.
+
+4. **Slice 5.4 - reward, fee, and optimizer integration**
+   - Apply the resolved tier's exact modifiers to eligible reward rules and
+     costs without mutating the catalog product or double-counting base,
+     category, acquisition, or transfer value.
+   - Evaluate tier changes across the projection horizon and preserve existing
+     cap, rounding, redemption, election, and acquisition semantics. A
+     relationship boost must apply at the issuer-documented stage of the reward
+     calculation.
+   - Add relationship-adjusted gross value, fee benefits, net value, effective
+     rate, tier timeline, threshold sensitivity, and `why this applies` / `why
+this is provisional` explanations to single-product and portfolio results.
+
+   **Exit criteria:** golden fixtures cover additive and multiplicative boosts,
+   category and cap interaction, fee waiver, mid-horizon tier transition,
+   missing evidence, and current-portfolio versus candidate comparisons; no
+   allocation earns the same relationship benefit twice.
+
+**Manual commit boundary:** `feat: evaluate relationship reward benefits`.
+
+#### Manual commit 5C - account-specific terms and offers
+
+5. **Slice 5.5 - effective-dated account terms context**
+   - Introduce an immutable, effective-dated account terms record that references
+     an account mapping and catalog product/variant. It may supply an account
+     open date, cardmember-year anchor, known grandfathered variant, and narrowly
+     typed rule, cap, or fee overrides.
+   - Give every override a provenance (`issuer_document` or `user_supplied`),
+     observed/effective dates, notes, and optional source reference. Prefer a
+     catalog variant when the terms are broadly shared; use an account override
+     only for genuinely account-specific terms.
+   - Define precedence among the base product version, scheduled catalog
+     successor, mapped variant, relationship modifier, and account override.
+     Reject overlapping records or a generic JSON patch whose meaning cannot be
+     validated.
+
+   **Exit criteria:** fixtures prove anniversary anchors, grandfathered variants,
+   future effective changes, source provenance, and deterministic precedence;
+   an override for one account cannot alter another account or a saved run.
+
+6. **Slice 5.6 - targeted and retention offer evaluator**
+   - Add account-specific offer terms for targeted earn bonuses, statement
+     credits, spend thresholds/windows, activation and acceptance state, payout
+     timing, eligible-spend exclusions, and one-time or bounded-period use.
+   - Reuse acquisition qualification, refund, valuation, and threshold ledgers
+     where their semantics match, but do not treat an owned-account retention
+     offer as a new-card application or attach hard-inquiry messaging to it.
+   - Require explicit user confirmation that a targeted offer was received and,
+     when necessary, activated. Unknown acceptance or incomplete offer wording
+     remains provisional. Coordinate concurrent offers through explicit stacking
+     and shared-spend rules so the same threshold spend is not silently reused.
+
+   **Exit criteria:** fixtures cover accepted, unconfirmed, expired, refunded,
+   overlapping, non-stackable, and successfully paid offers, and distinguish
+   targeted acquisition offers from owned-account retention offers in results.
+
+**Manual commit boundary:** `feat: model account-specific reward terms`.
+
+#### Manual commit 5D - persistence and Rewards workflow
+
+7. **Slice 5.7 - SQLite, IPC, backup, and immutable snapshots**
+   - Add migrations and typed backend APIs for relationship profiles, qualifying
+     balance evidence, account terms records, and account-specific offer state.
+     Keep catalog terms append-only and user-owned evidence editable through new
+     effective-dated records.
+   - Advance the backup bundle and test imports from all supported older bundles,
+     new-version round trips, deleted-account behavior, and referenced-record
+     protection.
+   - Snapshot program/version IDs, measurement inputs, resolved tiers, account
+     overrides, targeted-offer state, warnings, and a relationship engine version
+     in optimizer runs. Reruns use current state only when explicitly requested
+     and create a new immutable run.
+
+   **Exit criteria:** backend tests create, evaluate, save, reload, and rerun a
+   relationship-adjusted analysis after live profiles and offers change or are
+   deleted, while the original result remains reproducible.
+
+8. **Slice 5.8 - setup, comparison, and explanation UI**
+   - Add Rewards controls for selecting a relationship program, linking only the
+     intended balance accounts, entering an issuer-reported tier or manual
+     balance, reviewing measurement coverage, and managing account-specific
+     terms and offers.
+   - Show current/estimated tier, effective dates, qualifying balance basis,
+     next-tier shortfall, reward and fee delta, account-specific provenance, and
+     provisional reasons. Never present a transfer between accounts or an asset
+     increase as necessary financial advice.
+   - Include relationship value in current-card, one-other-card, and acquisition
+     comparisons only when the selected scenario says the relationship will be
+     maintained. Make zero-value, missing-evidence, and no-longer-qualified states
+     clear without relying on color alone.
+
+   **Exit criteria:** a user can configure, inspect, run, save, and rerun one
+   relationship-adjusted portfolio and one account-specific retention offer
+   entirely offline; accessibility and backend/UI regression paths pass.
+
+**Manual commit boundary:** `feat: add relationship rewards workflow`.
+
+#### Manual commit 5E - verified coverage and release hardening
+
+9. **Slice 5.9 - reviewed relationship and account fixtures**
+   - Add a small source-backed relationship-program example with multiple tiers,
+     a measurement window, an explicitly scoped product benefit, and boundary
+     fixtures. A Bank of America-style program is the initial target only after
+     its current issuer terms and each linked card's benefit wording are reviewed.
+   - Add reviewed examples for a grandfathered/account-specific term shape and a
+     retention-offer shape when primary-source evidence is available. Otherwise
+     keep those examples clearly user-supplied and do not imply issuer-wide
+     availability.
+   - Extend catalog validation, semantic diffs, review-due output, and source
+     freshness reporting to relationship programs and shared benefit references.
+
+   **Exit criteria:** every verified threshold, measurement rule, modifier, and
+   account-type requirement has primary-source evidence and golden outputs;
+   user-entered examples are labeled `user_supplied` throughout the UI and saved
+   snapshot.
+
+10. **Slice 5.10 - full regression and manual release gate**
+    - Add core, catalog, backend, backup, UI, Electron E2E, performance, and
+      accessibility coverage for the Phase 5 paths, including incomplete balance
+      history and stale-source behavior.
+    - Extend the release checklist with relationship source review, threshold
+      boundary verification, measurement-window review, privacy copy, account
+      override provenance, and fixture-based screenshots.
+    - Confirm runtime evaluation remains offline and no balance history,
+      relationship status, or offer data is transmitted.
+
+    **Exit criteria:** automated gates pass; saved-run and backup compatibility
+    are demonstrated; every verified Phase 5 source is current at release review;
+    and the manual reviewer signs off on relationship explanations, privacy,
+    accessibility, and advice boundaries.
+
+**Manual commit boundary:** `feat: add verified relationship program coverage`.
+
+Phase 5 deliberately does not recommend moving assets to qualify for a tier,
+predict approval or retention-offer availability, optimize taxes or investments,
+or reconcile estimated rewards against issuer statements. Renewal/downgrade
+decision analysis and statement reconciliation remain Phase 6 work.
 
 ### Phase 6: broader economics and reconciliation
 
