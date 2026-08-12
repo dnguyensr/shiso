@@ -10,6 +10,8 @@ export {
   optimizeRewardAcquisition,
 } from './acquisition.js';
 export { buildRewardSelectionRequirements } from './activation.js';
+export { resolveRewardAccountTerms, validateRewardAccountTermsRecords } from './accountTerms.js';
+export { evaluateRewardAccountOffers } from './accountOffers.js';
 export {
   assertValidRewardRelationshipCatalog,
   assertValidRewardCatalog,
@@ -61,6 +63,9 @@ export {
 } from './categories.js';
 export {
   parseRewardCategoryElection,
+  parseRewardAccountOffer,
+  parseRewardAccountOfferState,
+  parseRewardAccountTermsRecord,
   parseRewardAcquisitionProfile,
   parseRewardAcquisitionOffer,
   parseRewardRelationshipProfile,
@@ -68,6 +73,9 @@ export {
   parseRewardValuationProfile,
   parseRewardProductVersion,
   rewardCategoryElectionSchema,
+  rewardAccountOfferSchema,
+  rewardAccountOfferStateSchema,
+  rewardAccountTermsRecordSchema,
   rewardAcquisitionProfileSchema,
   rewardAcquisitionOfferSchema,
   rewardRelationshipProfileSchema,
@@ -75,6 +83,29 @@ export {
   rewardValuationProfileSchema,
   rewardProductVersionSchema,
   type PortfolioAllocation,
+  type RewardAccountCapOverride,
+  type RewardAccountEarnRateOverride,
+  type RewardAccountFeeOverride,
+  type RewardAccountOffer,
+  type RewardAccountOfferConfirmation,
+  type RewardAccountOfferEvaluation,
+  type RewardAccountOfferEvaluationContext,
+  type RewardAccountOfferEvaluationStatus,
+  type RewardAccountOfferKind,
+  type RewardAccountOfferPayout,
+  type RewardAccountOfferPayoutStatus,
+  type RewardAccountOffersEvaluation,
+  type RewardAccountOfferSpendPolicy,
+  type RewardAccountOfferStacking,
+  type RewardAccountOfferState,
+  type RewardAccountOfferWindowAnchor,
+  type RewardAccountTermApplication,
+  type RewardAccountTermOverride,
+  type RewardAccountTermsIssue,
+  type RewardAccountTermsIssueCode,
+  type RewardAccountTermsProvenance,
+  type RewardAccountTermsRecord,
+  type RewardAccountTermsResolution,
   type PortfolioEvaluation,
   type ProductCost,
   type ProductCostCadence,

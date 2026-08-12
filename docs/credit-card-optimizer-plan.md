@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 5B engineering complete; manual commit pending; Phase 4 reviewer gate deferred
+Status: Phase 5C engineering complete; manual commit pending; Phase 4 reviewer gate deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -18,6 +18,9 @@ deterministic evidence normalization without yet resolving or applying a tier.
 Phase 5B now resolves exact relationship tiers over measurement windows and
 applies qualified reward and fee benefits through the existing evaluator and
 portfolio routing paths.
+Phase 5C now resolves immutable account-to-catalog terms without mutating shared
+versions and evaluates targeted earn and retention offers with explicit
+confirmation, refund, payout, stacking, and shared-spend ledgers.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
@@ -927,6 +930,14 @@ this is provisional` explanations to single-product and portfolio results.
    future effective changes, source provenance, and deterministic precedence;
    an override for one account cannot alter another account or a saved run.
 
+   - **Core complete:** strict effective-dated account records map an account to
+     a catalog product/variant and allow only typed rate, cap, and cost overrides.
+     Each override carries its own provenance and observation/effective dates;
+     issuer-documented terms require source evidence. Collection validation
+     rejects overlaps and duplicate records, while resolution clones the chosen
+     catalog version, derives cardmember-year anchors, isolates accounts, and
+     makes the catalog/variant/account/relationship precedence explicit.
+
 6. **Slice 5.6 - targeted and retention offer evaluator**
    - Add account-specific offer terms for targeted earn bonuses, statement
      credits, spend thresholds/windows, activation and acceptance state, payout
@@ -942,6 +953,14 @@ this is provisional` explanations to single-product and portfolio results.
    **Exit criteria:** fixtures cover accepted, unconfirmed, expired, refunded,
    overlapping, non-stackable, and successfully paid offers, and distinguish
    targeted acquisition offers from owned-account retention offers in results.
+
+   - **Core complete:** owned-account offer terms and editable confirmation state
+     remain separate. The evaluator handles accepted, activated, provisional,
+     expired, refunded, bounded earn-rate, fixed-credit, reward-unit, and paid
+     outcomes; valuation follows existing cash-floor/profile semantics. Explicit
+     priority, stacking groups, and shared/exclusive spend policies prevent
+     silent threshold reuse, and retention results never inherit application or
+     hard-inquiry messaging.
 
 **Manual commit boundary:** `feat: model account-specific reward terms`.
 

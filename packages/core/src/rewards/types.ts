@@ -437,6 +437,195 @@ export interface RewardRelationshipEvaluation {
   warnings: readonly RewardRelationshipResolutionWarning[];
 }
 
+export type RewardAccountTermsProvenance = 'issuer_document' | 'user_supplied';
+
+interface RewardAccountTermOverrideBase {
+  id: string;
+  provenance: RewardAccountTermsProvenance;
+  observedAt: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  source?: ProductSource;
+  notes?: string;
+}
+
+export interface RewardAccountEarnRateOverride extends RewardAccountTermOverrideBase {
+  kind: 'rule_earn_rate';
+  ruleId: string;
+  earnRate: RewardRatio;
+}
+
+export interface RewardAccountCapOverride extends RewardAccountTermOverrideBase {
+  kind: 'rule_cap';
+  ruleId: string;
+  cap: RewardCap;
+}
+
+export interface RewardAccountFeeOverride extends RewardAccountTermOverrideBase {
+  kind: 'cost_amount';
+  costId: string;
+  amountMinor: number;
+}
+
+/** Narrow, auditable account exceptions. Generic product patches are intentionally unsupported. */
+export type RewardAccountTermOverride =
+  RewardAccountEarnRateOverride | RewardAccountCapOverride | RewardAccountFeeOverride;
+
+/** Immutable account-to-catalog context for one non-overlapping effective period. */
+export interface RewardAccountTermsRecord {
+  id: string;
+  accountId: number;
+  productId: string;
+  variantId?: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  observedAt: string;
+  recordedAt: string;
+  provenance: RewardAccountTermsProvenance;
+  source?: ProductSource;
+  accountOpenedDate?: string;
+  cardmemberYearAnchorDate?: string;
+  notes?: string;
+  overrides: readonly RewardAccountTermOverride[];
+}
+
+export type RewardAccountTermsIssueCode =
+  | 'INVALID_RECORD'
+  | 'DUPLICATE_RECORD_ID'
+  | 'OVERLAPPING_RECORDS'
+  | 'PRODUCT_MISMATCH'
+  | 'VERSION_UNAVAILABLE'
+  | 'VARIANT_UNAVAILABLE'
+  | 'OVERRIDE_TARGET_UNAVAILABLE';
+
+export interface RewardAccountTermsIssue {
+  code: RewardAccountTermsIssueCode;
+  message: string;
+  severity: 'warning' | 'error';
+  recordId?: string;
+  overrideId?: string;
+}
+
+export interface RewardAccountTermApplication {
+  overrideId?: string;
+  kind: 'mapped_variant' | 'cardmember_year_anchor' | RewardAccountTermOverride['kind'];
+  targetId?: string;
+  provenance: RewardAccountTermsProvenance;
+}
+
+export interface RewardAccountTermsResolution {
+  accountId: number;
+  productId: string;
+  date: string;
+  status: 'resolved' | 'provisional' | 'unavailable';
+  recordId?: string;
+  baseProductVersion?: RewardProductVersion;
+  effectiveProductVersion?: RewardProductVersion;
+  applications: readonly RewardAccountTermApplication[];
+  /** Terms are resolved before relationship modifiers; valuation and rounding remain evaluator-owned. */
+  precedence: readonly [
+    'saved_version_pin_or_scheduled_catalog',
+    'mapped_variant',
+    'account_overrides',
+    'relationship_modifiers',
+  ];
+  issues: readonly RewardAccountTermsIssue[];
+}
+
+export type RewardAccountOfferKind = 'targeted_earn_bonus' | 'retention';
+export type RewardAccountOfferWindowAnchor = 'effective_from' | 'accepted_at' | 'activated_at';
+export type RewardAccountOfferStacking = 'stackable' | 'exclusive';
+export type RewardAccountOfferSpendPolicy = 'shared' | 'exclusive';
+
+export type RewardAccountOfferPayout =
+  | { kind: 'statement_credit'; amountMinor: number }
+  | { kind: 'reward_units'; rewardCurrencyId: string; units: RewardRatio }
+  | {
+      kind: 'earn_rate_bonus';
+      rewardCurrencyId: string;
+      rate: RewardRatio;
+      maxSpendMinor?: number;
+    };
+
+/** Immutable targeted or retention terms for an already-owned account. */
+export interface RewardAccountOffer {
+  id: string;
+  accountId: number;
+  productId: string;
+  kind: RewardAccountOfferKind;
+  label: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  windowAnchor: RewardAccountOfferWindowAnchor;
+  spendWindowDays?: number;
+  minimumSpendMinor?: number;
+  qualification?: RewardAcquisitionQualification;
+  payout: RewardAccountOfferPayout;
+  payoutDelayDays?: number;
+  acceptanceRequired: boolean;
+  activationRequired: boolean;
+  stackingGroupId: string;
+  stacking: RewardAccountOfferStacking;
+  spendPolicy: RewardAccountOfferSpendPolicy;
+  priority: number;
+  provenance: RewardAccountTermsProvenance;
+  observedAt: string;
+  source?: ProductSource;
+  notes?: string;
+}
+
+export type RewardAccountOfferConfirmation = 'unknown' | 'no' | 'yes';
+export type RewardAccountOfferPayoutStatus = 'unknown' | 'not_received' | 'received';
+
+/** Editable user evidence kept separate from immutable offer terms. */
+export interface RewardAccountOfferState {
+  offerId: string;
+  accountId: number;
+  received: RewardAccountOfferConfirmation;
+  accepted: RewardAccountOfferConfirmation;
+  acceptedAt?: string;
+  activated: RewardAccountOfferConfirmation;
+  activatedAt?: string;
+  payoutStatus: RewardAccountOfferPayoutStatus;
+  payoutReceivedDate?: string;
+}
+
+export type RewardAccountOfferEvaluationStatus = 'eligible' | 'provisional' | 'ineligible' | 'paid';
+
+export interface RewardAccountOfferEvaluation {
+  offerId: string;
+  accountId: number;
+  productId: string;
+  kind: RewardAccountOfferKind;
+  status: RewardAccountOfferEvaluationStatus;
+  window?: RewardEvaluationPeriod;
+  qualifyingSpendMinor: number;
+  minimumSpendMinor: number;
+  minimumSpendRemainingMinor: number;
+  thresholdMetDate?: string;
+  payoutDate?: string;
+  payoutValueMinor: number;
+  remainingValueMinor: number;
+  allocatedSpendItemIds: readonly string[];
+  warnings: readonly RewardWarning[];
+}
+
+export interface RewardAccountOffersEvaluation {
+  accountId: number;
+  productId: string;
+  status: RewardEvaluationStatus;
+  payoutValueMinor: number;
+  remainingValueMinor: number;
+  offers: readonly RewardAccountOfferEvaluation[];
+  warnings: readonly RewardWarning[];
+}
+
+export interface RewardAccountOfferEvaluationContext {
+  accountId: number;
+  period: RewardEvaluationPeriod;
+  valuationProfile?: RewardValuationProfile;
+}
+
 /** Immutable economic terms for one product/variant and effective date. */
 export interface RewardProductVersion {
   id: string;
@@ -593,7 +782,16 @@ export type RewardWarningCode =
   | 'ACQUISITION_SEARCH_TRUNCATED'
   | 'ACQUISITION_GOAL_UNSATISFIED'
   | 'RELATIONSHIP_EVIDENCE_INCOMPLETE'
-  | 'RELATIONSHIP_TERMS_UNAVAILABLE';
+  | 'RELATIONSHIP_TERMS_UNAVAILABLE'
+  | 'ACCOUNT_OFFER_UNCONFIRMED'
+  | 'ACCOUNT_OFFER_NOT_ACCEPTED'
+  | 'ACCOUNT_OFFER_NOT_ACTIVATED'
+  | 'ACCOUNT_OFFER_EXPIRED'
+  | 'ACCOUNT_OFFER_WINDOW_UNAVAILABLE'
+  | 'ACCOUNT_OFFER_MINIMUM_NOT_MET'
+  | 'ACCOUNT_OFFER_CATEGORY_UNKNOWN'
+  | 'ACCOUNT_OFFER_STACKING_CONFLICT'
+  | 'ACCOUNT_OFFER_PAYOUT_ALREADY_RECEIVED';
 
 export interface RewardWarning {
   code: RewardWarningCode;
@@ -602,6 +800,7 @@ export interface RewardWarning {
   spendItemId?: string;
   relationshipProgramId?: string;
   relationshipBenefitId?: string;
+  accountOfferId?: string;
 }
 
 export interface RewardSegment {
@@ -931,6 +1130,209 @@ const sourceSchema: z.ZodType<ProductSource> = z.object({
   notes: z.string().optional(),
 });
 
+const accountOverrideBaseShape = {
+  id: z.string().min(1),
+  provenance: z.enum(['issuer_document', 'user_supplied']),
+  observedAt: z.string().min(1),
+  effectiveFrom: isoDateSchema,
+  effectiveTo: isoDateSchema.optional(),
+  source: sourceSchema.optional(),
+  notes: z.string().optional(),
+};
+
+const rewardAccountTermOverrideSchema: z.ZodType<RewardAccountTermOverride> = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        ...accountOverrideBaseShape,
+        kind: z.literal('rule_earn_rate'),
+        ruleId: z.string().min(1),
+        earnRate: ratioSchema,
+      })
+      .strict(),
+    z
+      .object({
+        ...accountOverrideBaseShape,
+        kind: z.literal('rule_cap'),
+        ruleId: z.string().min(1),
+        cap: capSchema,
+      })
+      .strict(),
+    z
+      .object({
+        ...accountOverrideBaseShape,
+        kind: z.literal('cost_amount'),
+        costId: z.string().min(1),
+        amountMinor: z.number().int().nonnegative(),
+      })
+      .strict(),
+  ])
+  .superRefine((value, context) => {
+    if (value.effectiveTo && value.effectiveTo < value.effectiveFrom)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'effectiveTo precedes effectiveFrom',
+      });
+    if (value.provenance === 'issuer_document' && !value.source)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'issuer_document overrides require a source',
+      });
+  });
+
+export const rewardAccountTermsRecordSchema: z.ZodType<RewardAccountTermsRecord> = z
+  .object({
+    id: z.string().min(1),
+    accountId: z.number().int().positive(),
+    productId: z.string().min(1),
+    variantId: z.string().min(1).optional(),
+    effectiveFrom: isoDateSchema,
+    effectiveTo: isoDateSchema.optional(),
+    observedAt: z.string().min(1),
+    recordedAt: z.string().min(1),
+    provenance: z.enum(['issuer_document', 'user_supplied']),
+    source: sourceSchema.optional(),
+    accountOpenedDate: isoDateSchema.optional(),
+    cardmemberYearAnchorDate: isoDateSchema.optional(),
+    notes: z.string().optional(),
+    overrides: z.array(rewardAccountTermOverrideSchema),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.effectiveTo && value.effectiveTo < value.effectiveFrom)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'effectiveTo precedes effectiveFrom',
+      });
+    if (value.provenance === 'issuer_document' && !value.source)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'issuer_document account terms require a source',
+      });
+    const ids = value.overrides.map((override) => override.id);
+    if (new Set(ids).size !== ids.length)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'override IDs must be unique' });
+    for (const override of value.overrides) {
+      if (
+        override.effectiveFrom < value.effectiveFrom ||
+        (value.effectiveTo !== undefined &&
+          (override.effectiveTo ?? override.effectiveFrom) > value.effectiveTo)
+      )
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `override ${override.id} falls outside its account terms period`,
+        });
+    }
+  });
+
+const accountOfferPayoutSchema: z.ZodType<RewardAccountOfferPayout> = z.discriminatedUnion('kind', [
+  z
+    .object({ kind: z.literal('statement_credit'), amountMinor: z.number().int().positive() })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('reward_units'),
+      rewardCurrencyId: z.string().min(1),
+      units: ratioSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('earn_rate_bonus'),
+      rewardCurrencyId: z.string().min(1),
+      rate: ratioSchema,
+      maxSpendMinor: z.number().int().positive().optional(),
+    })
+    .strict(),
+]);
+
+export const rewardAccountOfferSchema: z.ZodType<RewardAccountOffer> = z
+  .object({
+    id: z.string().min(1),
+    accountId: z.number().int().positive(),
+    productId: z.string().min(1),
+    kind: z.enum(['targeted_earn_bonus', 'retention']),
+    label: z.string().min(1),
+    effectiveFrom: isoDateSchema,
+    effectiveTo: isoDateSchema.optional(),
+    windowAnchor: z.enum(['effective_from', 'accepted_at', 'activated_at']),
+    spendWindowDays: z.number().int().positive().optional(),
+    minimumSpendMinor: z.number().int().nonnegative().optional(),
+    qualification: acquisitionQualificationSchema.optional(),
+    payout: accountOfferPayoutSchema,
+    payoutDelayDays: z.number().int().nonnegative().optional(),
+    acceptanceRequired: z.boolean(),
+    activationRequired: z.boolean(),
+    stackingGroupId: z.string().min(1),
+    stacking: z.enum(['stackable', 'exclusive']),
+    spendPolicy: z.enum(['shared', 'exclusive']),
+    priority: z.number().int().nonnegative(),
+    provenance: z.enum(['issuer_document', 'user_supplied']),
+    observedAt: z.string().min(1),
+    source: sourceSchema.optional(),
+    notes: z.string().optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.effectiveTo && value.effectiveTo < value.effectiveFrom)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'effectiveTo precedes effectiveFrom',
+      });
+    if (value.provenance === 'issuer_document' && !value.source)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'issuer_document offers require a source',
+      });
+    if (value.windowAnchor === 'accepted_at' && !value.acceptanceRequired)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'accepted_at requires acceptance' });
+    if (value.windowAnchor === 'activated_at' && !value.activationRequired)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'activated_at requires activation',
+      });
+    if (
+      (value.minimumSpendMinor !== undefined || value.payout.kind === 'earn_rate_bonus') &&
+      value.spendWindowDays === undefined &&
+      value.effectiveTo === undefined
+    )
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'spend-based offers require a bounded window',
+      });
+  });
+
+export const rewardAccountOfferStateSchema: z.ZodType<RewardAccountOfferState> = z
+  .object({
+    offerId: z.string().min(1),
+    accountId: z.number().int().positive(),
+    received: z.enum(['unknown', 'no', 'yes']),
+    accepted: z.enum(['unknown', 'no', 'yes']),
+    acceptedAt: isoDateSchema.optional(),
+    activated: z.enum(['unknown', 'no', 'yes']),
+    activatedAt: isoDateSchema.optional(),
+    payoutStatus: z.enum(['unknown', 'not_received', 'received']),
+    payoutReceivedDate: isoDateSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.accepted === 'yes' && !value.acceptedAt)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'acceptedAt is required when accepted',
+      });
+    if (value.activated === 'yes' && !value.activatedAt)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'activatedAt is required when activated',
+      });
+    if (value.payoutStatus === 'received' && !value.payoutReceivedDate)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'payoutReceivedDate is required when payout was received',
+      });
+  });
+
 const relationshipAccountKindSchema = z.enum([
   'checking',
   'savings',
@@ -1210,6 +1612,18 @@ export function parseRewardRelationshipProgramVersion(
 
 export function parseRewardRelationshipProfile(value: unknown): RewardRelationshipProfile {
   return rewardRelationshipProfileSchema.parse(value);
+}
+
+export function parseRewardAccountTermsRecord(value: unknown): RewardAccountTermsRecord {
+  return rewardAccountTermsRecordSchema.parse(value);
+}
+
+export function parseRewardAccountOffer(value: unknown): RewardAccountOffer {
+  return rewardAccountOfferSchema.parse(value);
+}
+
+export function parseRewardAccountOfferState(value: unknown): RewardAccountOfferState {
+  return rewardAccountOfferStateSchema.parse(value);
 }
 
 /** Validate a user-supplied effective-dated category election. */
