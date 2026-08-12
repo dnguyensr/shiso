@@ -29,13 +29,15 @@ export {
 } from './catalog.js';
 export {
   normalizeRewardRelationshipProfiles,
+  resolveRewardRelationshipTiers,
   type NormalizedRewardRelationshipProfile,
-  type RewardRelationshipEvidenceConfidence,
   type RewardRelationshipProfileIssue,
   type RewardRelationshipProfileIssueCode,
   type RewardRelationshipProfileLifecycle,
   type RewardRelationshipProfileNormalizationOptions,
   type RewardRelationshipProfileNormalizationResult,
+  type RewardRelationshipTierResolverInput,
+  type RewardRelationshipTierResolverResult,
 } from './relationship.js';
 export {
   diffRewardProductVersions,
@@ -95,6 +97,10 @@ export {
   type RewardRelationshipAccountKind,
   type RewardRelationshipBalanceSample,
   type RewardRelationshipBenefit,
+  type RewardRelationshipBenefitApplication,
+  type RewardRelationshipEvaluation,
+  type RewardRelationshipEvaluationInput,
+  type RewardRelationshipEvidenceConfidence,
   type RewardRelationshipFeeCreditBenefit,
   type RewardRelationshipFeeWaiverBenefit,
   type RewardRelationshipMeasurementPolicy,
@@ -103,7 +109,10 @@ export {
   type RewardRelationshipProfile,
   type RewardRelationshipProgramVersion,
   type RewardRelationshipRateAdditionBenefit,
+  type RewardRelationshipResolutionWarning,
+  type RewardRelationshipResolutionWarningCode,
   type RewardRelationshipTier,
+  type RewardRelationshipTierResolution,
   type RewardAcquisitionCandidate,
   type RewardAcquisitionEvaluationContext,
   type RewardAcquisitionGoal,

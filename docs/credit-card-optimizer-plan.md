@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 5A engineering complete; manual commit pending; Phase 4 reviewer gate deferred
+Status: Phase 5B engineering complete; manual commit pending; Phase 4 reviewer gate deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -15,6 +15,9 @@ validation; only the manual reviewer gate remains.
 Phase 5A now adds issuer relationship-program timelines, exact-rational reward
 and fee benefits, catalog reference validation, private evidence contracts, and
 deterministic evidence normalization without yet resolving or applying a tier.
+Phase 5B now resolves exact relationship tiers over measurement windows and
+applies qualified reward and fee benefits through the existing evaluator and
+portfolio routing paths.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
@@ -869,6 +872,13 @@ account is held at an issuer with a relationship program.
    tier resolution across threshold boundaries, lookback changes, incomplete
    history, future catalog versions, and candidate ordering.
 
+   - **Core complete:** the pure tier resolver handles current balance, exact
+     daily averages, averages of complete calendar months, and issuer-reported
+     tiers. It follows effective-dated program versions, returns exact balance
+     ratios and threshold sensitivity, distinguishes confirmed from estimated
+     evidence, and fails closed on incomplete, stale, negative, mismatched, or
+     unavailable inputs with typed warnings.
+
 4. **Slice 5.4 - reward, fee, and optimizer integration**
    - Apply the resolved tier's exact modifiers to eligible reward rules and
      costs without mutating the catalog product or double-counting base,
@@ -885,6 +895,15 @@ this is provisional` explanations to single-product and portfolio results.
    category and cap interaction, fee waiver, mid-horizon tier transition,
    missing evidence, and current-portfolio versus candidate comparisons; no
    allocation earns the same relationship benefit twice.
+
+   - **Core complete:** exact multiplier and additive-rate benefits are composed
+     by explicit priority before the existing valuation and rounding stages;
+     caps, category fallbacks, refunds, redemption constraints, and timeline
+     routing retain their existing ledgers. Period-start/end fee waivers and
+     credits produce explicit cost deltas. Product and portfolio results include
+     tier timelines, next-threshold shortfalls, applied benefits, relationship
+     reward/fee deltas, and provisional explanations; uncertain evidence uses
+     the unmodified product terms.
 
 **Manual commit boundary:** `feat: evaluate relationship reward benefits`.
 

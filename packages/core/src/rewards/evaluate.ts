@@ -19,7 +19,13 @@ import type {
   RewardValuationApplication,
   RewardRedemptionOption,
   RewardTransferBonus,
+  RewardRelationshipBenefit,
+  RewardRelationshipEvaluation,
+  RewardRelationshipProgramVersion,
+  RewardRelationshipTier,
+  RewardRelationshipTierResolution,
 } from './types.js';
+import { resolveRewardRelationshipTiers } from './relationship.js';
 
 type BigFraction = { num: bigint; den: bigint };
 
@@ -30,10 +36,14 @@ interface InternalSegment {
   ruleId: string;
   amountMinor: number;
   rawReward: BigFraction;
+  baseRawReward: BigFraction;
   rewardUnits: BigFraction;
   valuation: RewardValuationApplication;
   capPoolId?: string;
   reversibleAmount: number;
+  relationshipBenefitIds: string[];
+  relationshipBenefitStages: { benefitId: string; rawDelta: BigFraction }[];
+  relationshipTierId?: string;
 }
 
 interface LedgerState {
@@ -45,6 +55,20 @@ interface ProcessResult {
   segments: InternalSegment[];
   warnings: RewardWarning[];
   status: RewardEvaluationStatus;
+}
+
+interface ActiveRelationship {
+  point: RewardRelationshipTierResolution;
+  version?: RewardRelationshipProgramVersion;
+  tier?: RewardRelationshipTier;
+}
+
+interface EvaluationRuntime {
+  relationshipCache: Map<string, ActiveRelationship | undefined>;
+}
+
+function createRuntime(): EvaluationRuntime {
+  return { relationshipCache: new Map() };
 }
 
 const DEFAULT_CALCULATION: RewardCalculation = {
@@ -109,6 +133,10 @@ function addFraction(a: BigFraction, b: BigFraction): BigFraction {
   return reduceFraction(a.num * b.den + b.num * a.den, a.den * b.den);
 }
 
+function subtractFraction(a: BigFraction, b: BigFraction): BigFraction {
+  return reduceFraction(a.num * b.den - b.num * a.den, a.den * b.den);
+}
+
 function multiplyFraction(a: BigFraction, b: BigFraction): BigFraction {
   return reduceFraction(a.num * b.num, a.den * b.den);
 }
@@ -144,6 +172,145 @@ function fractionForRule(
     BigInt(amountMinor) * BigInt(rule.earnRate.numerator) * BigInt(valuation.value.numerator),
     BigInt(rule.earnRate.denominator) * BigInt(valuation.value.denominator),
   );
+}
+
+function relationshipAt(
+  context: RewardEvaluationContext,
+  date: string,
+  runtime?: EvaluationRuntime,
+): ActiveRelationship | undefined {
+  if (!context.relationship) return undefined;
+  if (runtime?.relationshipCache.has(date)) return runtime.relationshipCache.get(date);
+  const result = resolveRewardRelationshipTiers({
+    programVersions: context.relationship.programVersions,
+    profile: context.relationship.profile,
+    dates: [date],
+    ...(context.relationship.maxSampleAgeDays === undefined
+      ? {}
+      : { maxSampleAgeDays: context.relationship.maxSampleAgeDays }),
+  });
+  const point = result.points[0]!;
+  const version = point.programVersionId
+    ? context.relationship.programVersions.find(
+        (candidate) => candidate.id === point.programVersionId,
+      )
+    : undefined;
+  const tier =
+    point.status === 'resolved' && point.tierId
+      ? version?.tiers.find((candidate) => candidate.id === point.tierId)
+      : undefined;
+  const relationship = { point, version, tier };
+  runtime?.relationshipCache.set(date, relationship);
+  return relationship;
+}
+
+function relationshipWarnings(
+  context: RewardEvaluationContext,
+  relationship: ActiveRelationship | undefined,
+): RewardWarning[] {
+  if (!context.relationship || !relationship || relationship.point.status === 'resolved') return [];
+  return relationship.point.warnings.map((item) =>
+    warning(
+      item.code === 'PROGRAM_VERSION_UNAVAILABLE' || item.code === 'PROGRAM_VERSION_MISMATCH'
+        ? 'RELATIONSHIP_TERMS_UNAVAILABLE'
+        : 'RELATIONSHIP_EVIDENCE_INCOMPLETE',
+      item.message,
+      { relationshipProgramId: context.relationship!.profile.programId },
+    ),
+  );
+}
+
+function relationshipRuleReward(
+  product: RewardProductVersion,
+  rule: RewardRule,
+  amountMinor: number,
+  valuation: RewardValuationApplication,
+  relationship: ActiveRelationship | undefined,
+): {
+  rawReward: BigFraction;
+  baseRawReward: BigFraction;
+  rewardUnits: BigFraction;
+  benefitIds: string[];
+  benefitStages: { benefitId: string; rawDelta: BigFraction }[];
+  tierId?: string;
+} {
+  const baseRawReward = fractionForRule(amountMinor, rule, valuation);
+  const baseRewardUnits = reduceFraction(
+    BigInt(amountMinor) * BigInt(rule.earnRate.numerator),
+    BigInt(rule.earnRate.denominator),
+  );
+  if (!relationship?.tier || relationship.point.status !== 'resolved')
+    return {
+      rawReward: baseRawReward,
+      baseRawReward,
+      rewardUnits: baseRewardUnits,
+      benefitIds: [],
+      benefitStages: [],
+    };
+  let rate = {
+    num: BigInt(rule.earnRate.numerator),
+    den: BigInt(rule.earnRate.denominator),
+  };
+  const benefitIds: string[] = [];
+  const benefitStages: { benefitId: string; rawDelta: BigFraction }[] = [];
+  const benefits = [...relationship.tier.benefits]
+    .filter(
+      (
+        benefit,
+      ): benefit is Extract<
+        RewardRelationshipBenefit,
+        { kind: 'reward_multiplier' | 'reward_rate_addition' }
+      > =>
+        benefit.productId === product.productId &&
+        (benefit.kind === 'reward_multiplier' || benefit.kind === 'reward_rate_addition') &&
+        benefit.ruleIds.includes(rule.id),
+    )
+    .sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id));
+  for (const benefit of benefits) {
+    const before = multiplyFraction(multiplyFraction(fractionFromInteger(amountMinor), rate), {
+      num: BigInt(valuation.value.numerator),
+      den: BigInt(valuation.value.denominator),
+    });
+    if (benefit.kind === 'reward_multiplier')
+      rate = multiplyFraction(rate, {
+        num: BigInt(benefit.multiplier.numerator),
+        den: BigInt(benefit.multiplier.denominator),
+      });
+    else {
+      if (benefit.rewardCurrencyId !== rule.rewardCurrencyId) continue;
+      rate = addFraction(rate, {
+        num: BigInt(benefit.rate.numerator),
+        den: BigInt(benefit.rate.denominator),
+      });
+    }
+    benefitIds.push(benefit.id);
+    const after = multiplyFraction(multiplyFraction(fractionFromInteger(amountMinor), rate), {
+      num: BigInt(valuation.value.numerator),
+      den: BigInt(valuation.value.denominator),
+    });
+    benefitStages.push({ benefitId: benefit.id, rawDelta: subtractFraction(after, before) });
+  }
+  if (benefitIds.length === 0)
+    return {
+      rawReward: baseRawReward,
+      baseRawReward,
+      rewardUnits: baseRewardUnits,
+      benefitIds,
+      benefitStages,
+    };
+  const rewardUnits = multiplyFraction(fractionFromInteger(amountMinor), rate);
+  const rawReward = multiplyFraction(rewardUnits, {
+    num: BigInt(valuation.value.numerator),
+    den: BigInt(valuation.value.denominator),
+  });
+  return {
+    rawReward,
+    baseRawReward,
+    rewardUnits,
+    benefitIds,
+    benefitStages,
+    tierId: relationship.tier.id,
+  };
 }
 
 function activeTransferBonus(
@@ -497,17 +664,104 @@ function resolveCostAmount(
 function costsFor(
   product: RewardProductVersion,
   context: RewardEvaluationContext,
-): { lines: { costId: string; label: string; amountMinor: number }[]; total: number } {
-  if (!context.includeCosts) return { lines: [], total: 0 };
+  runtime?: EvaluationRuntime,
+): {
+  lines: {
+    costId: string;
+    label: string;
+    amountMinor: number;
+    baseAmountMinor?: number;
+    relationshipBenefitMinor?: number;
+    relationshipBenefitIds?: readonly string[];
+    relationshipBenefits?: readonly { benefitId: string; valueMinor: number }[];
+    relationshipTierId?: string;
+    relationshipQualificationDate?: string;
+  }[];
+  total: number;
+  warnings: RewardWarning[];
+} {
+  if (!context.includeCosts) return { lines: [], total: 0, warnings: [] };
   const treatment = context.costTreatment ?? 'full';
   const lines = (product.costs ?? [])
     .filter((cost) => cost.required)
-    .map((cost) => ({
-      costId: cost.id,
-      label: cost.label,
-      amountMinor: resolveCostAmount(cost, context.period, treatment),
-    }));
-  return { lines, total: lines.reduce((sum, line) => sum + line.amountMinor, 0) };
+    .map((cost) => {
+      const baseAmountMinor = resolveCostAmount(cost, context.period, treatment);
+      const timingBenefits = (context.relationship?.programVersions ?? [])
+        .flatMap((version) => version.tiers)
+        .flatMap((tier) => tier.benefits)
+        .filter(
+          (
+            benefit,
+          ): benefit is Extract<RewardRelationshipBenefit, { kind: 'fee_waiver' | 'fee_credit' }> =>
+            benefit.productId === product.productId &&
+            (benefit.kind === 'fee_waiver' || benefit.kind === 'fee_credit') &&
+            benefit.costIds.includes(cost.id),
+        );
+      const qualificationDates = new Set(
+        timingBenefits.map((benefit) =>
+          benefit.qualificationTiming === 'period_start' ? context.period.from : context.period.to,
+        ),
+      );
+      let amountMinor = baseAmountMinor;
+      const benefitIds: string[] = [];
+      const relationshipBenefits: { benefitId: string; valueMinor: number }[] = [];
+      let relationshipTierId: string | undefined;
+      let relationshipQualificationDate: string | undefined;
+      const relationshipWarningRows: RewardWarning[] = [];
+      for (const qualificationDate of [...qualificationDates].sort()) {
+        const relationship = relationshipAt(context, qualificationDate, runtime);
+        relationshipWarningRows.push(...relationshipWarnings(context, relationship));
+        if (!relationship?.tier || relationship.point.status !== 'resolved') continue;
+        const benefits = [...relationship.tier.benefits]
+          .filter(
+            (
+              benefit,
+            ): benefit is Extract<
+              RewardRelationshipBenefit,
+              { kind: 'fee_waiver' | 'fee_credit' }
+            > =>
+              benefit.productId === product.productId &&
+              (benefit.kind === 'fee_waiver' || benefit.kind === 'fee_credit') &&
+              benefit.costIds.includes(cost.id) &&
+              (benefit.qualificationTiming === 'period_start'
+                ? context.period.from
+                : context.period.to) === qualificationDate,
+          )
+          .sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id));
+        for (const benefit of benefits) {
+          const before = amountMinor;
+          if (benefit.kind === 'fee_waiver') amountMinor = 0;
+          else amountMinor = Math.max(0, amountMinor - benefit.amountMinor);
+          benefitIds.push(benefit.id);
+          relationshipBenefits.push({ benefitId: benefit.id, valueMinor: before - amountMinor });
+          relationshipTierId = relationship.tier.id;
+          relationshipQualificationDate = qualificationDate;
+        }
+      }
+      return {
+        line: {
+          costId: cost.id,
+          label: cost.label,
+          amountMinor,
+          ...(benefitIds.length > 0
+            ? {
+                baseAmountMinor,
+                relationshipBenefitMinor: baseAmountMinor - amountMinor,
+                relationshipBenefitIds: benefitIds,
+                relationshipBenefits,
+                relationshipTierId,
+                relationshipQualificationDate,
+              }
+            : {}),
+        },
+        warnings: relationshipWarningRows,
+      };
+    });
+  return {
+    lines: lines.map((item) => item.line),
+    total: lines.reduce((sum, item) => sum + item.line.amountMinor, 0),
+    warnings: lines.flatMap((item) => item.warnings),
+  };
 }
 
 function capUsageRows(state: LedgerState, product: RewardProductVersion): RewardCapUsage[] {
@@ -538,6 +792,7 @@ function applyPositiveSpend(
   item: RewardSpendItem,
   context: RewardEvaluationContext,
   state: LedgerState,
+  runtime?: EvaluationRuntime,
 ): ProcessResult {
   const ruleById = new Map(product.rules.map((rule) => [rule.id, rule]));
   const segments: InternalSegment[] = [];
@@ -629,10 +884,16 @@ function applyPositiveSpend(
       ruleId = rule.fallbackRuleId;
       continue;
     }
-    const rawReward = fractionForRule(allocated, rule, valuation);
-    const rewardUnits = reduceFraction(
-      BigInt(allocated) * BigInt(rule.earnRate.numerator),
-      BigInt(rule.earnRate.denominator),
+    const relationship = relationshipAt(context, item.date, runtime);
+    const relationshipWarningRows = relationshipWarnings(context, relationship);
+    warnings.push(...relationshipWarningRows);
+    if (relationshipWarningRows.length > 0) status = 'provisional';
+    const relationshipReward = relationshipRuleReward(
+      product,
+      rule,
+      allocated,
+      valuation,
+      relationship,
     );
     const segment: InternalSegment = {
       spendItemId: item.id,
@@ -640,11 +901,15 @@ function applyPositiveSpend(
       periodKey: capPeriodKey ?? 'all',
       ruleId: rule.id,
       amountMinor: allocated,
-      rawReward,
-      rewardUnits,
+      rawReward: relationshipReward.rawReward,
+      baseRawReward: relationshipReward.baseRawReward,
+      rewardUnits: relationshipReward.rewardUnits,
       valuation,
       ...(poolId ? { capPoolId: poolId } : {}),
       reversibleAmount: allocated,
+      relationshipBenefitIds: relationshipReward.benefitIds,
+      relationshipBenefitStages: relationshipReward.benefitStages,
+      ...(relationshipReward.tierId ? { relationshipTierId: relationshipReward.tierId } : {}),
     };
     segments.push(segment);
     if (rule.cap && capPeriodKey && poolId)
@@ -708,6 +973,7 @@ function applyRefund(item: RewardSpendItem, state: LedgerState): ProcessResult {
     source.reversibleAmount -= amount;
     const ratio = reduceFraction(BigInt(amount), BigInt(source.amountMinor));
     const rawReward = multiplyFraction(source.rawReward, ratio);
+    const baseRawReward = multiplyFraction(source.baseRawReward, ratio);
     const rewardUnits = multiplyFraction(source.rewardUnits, ratio);
     const refundSegment: InternalSegment = {
       spendItemId: item.id,
@@ -716,10 +982,17 @@ function applyRefund(item: RewardSpendItem, state: LedgerState): ProcessResult {
       ruleId: source.ruleId,
       amountMinor: -amount,
       rawReward: { num: -rawReward.num, den: rawReward.den },
+      baseRawReward: { num: -baseRawReward.num, den: baseRawReward.den },
       rewardUnits: { num: -rewardUnits.num, den: rewardUnits.den },
       valuation: source.valuation,
       ...(source.capPoolId ? { capPoolId: source.capPoolId } : {}),
       reversibleAmount: 0,
+      relationshipBenefitIds: [...source.relationshipBenefitIds],
+      relationshipBenefitStages: source.relationshipBenefitStages.map((stage) => ({
+        benefitId: stage.benefitId,
+        rawDelta: multiplyFraction({ num: -stage.rawDelta.num, den: stage.rawDelta.den }, ratio),
+      })),
+      ...(source.relationshipTierId ? { relationshipTierId: source.relationshipTierId } : {}),
     };
     segments.push(refundSegment);
     if (source.capPoolId && source.periodKey !== 'all') {
@@ -762,15 +1035,47 @@ function roundSegments(
       (sum, segment) => addFraction(sum, segment.rawReward),
       fractionFromInteger(0),
     );
+    const baseExact = group.reduce(
+      (sum, segment) => addFraction(sum, segment.baseRawReward),
+      fractionFromInteger(0),
+    );
     const roundedGroup = toSafeNumber(roundFraction(exact, calculation.rounding), 'Reward value');
+    const roundedBaseGroup = toSafeNumber(
+      roundFraction(baseExact, calculation.rounding),
+      'Base reward value',
+    );
     let assigned = 0;
+    let assignedBase = 0;
     group.forEach((segment, index) => {
       const independent = toSafeNumber(
         roundFraction(segment.rawReward, calculation.rounding),
         'Reward segment value',
       );
+      const independentBase = toSafeNumber(
+        roundFraction(segment.baseRawReward, calculation.rounding),
+        'Base reward segment value',
+      );
       const value = index === group.length - 1 ? roundedGroup - assigned : independent;
+      const baseValue =
+        index === group.length - 1 ? roundedBaseGroup - assignedBase : independentBase;
+      const relationshipDelta = value - baseValue;
+      let assignedRelationshipDelta = 0;
+      const relationshipBenefits = segment.relationshipBenefitStages.map(
+        (stage, stageIndex, stages) => {
+          const independentDelta = toSafeNumber(
+            roundFraction(stage.rawDelta, calculation.rounding),
+            'Relationship benefit value',
+          );
+          const valueMinor =
+            stageIndex === stages.length - 1
+              ? relationshipDelta - assignedRelationshipDelta
+              : independentDelta;
+          assignedRelationshipDelta += valueMinor;
+          return { benefitId: stage.benefitId, valueMinor };
+        },
+      );
       assigned += value;
+      assignedBase += baseValue;
       publicSegments.push({
         spendItemId: segment.spendItemId,
         date: segment.date,
@@ -778,6 +1083,14 @@ function roundSegments(
         ruleId: segment.ruleId,
         amountMinor: segment.amountMinor,
         rewardValueMinor: value,
+        ...(segment.relationshipBenefitIds.length > 0
+          ? {
+              relationshipRewardDeltaMinor: relationshipDelta,
+              relationshipBenefitIds: segment.relationshipBenefitIds,
+              relationshipBenefits,
+              relationshipTierId: segment.relationshipTierId,
+            }
+          : {}),
         ...(segment.valuation.redemptionOptionId
           ? { redemptionOptionId: segment.valuation.redemptionOptionId }
           : {}),
@@ -835,6 +1148,7 @@ function applyRedemptionConstraints(
       (closed && segment.valuation.forfeiture === 'on_account_closure')
     )
       segment.rawReward = { num: 0n, den: 1n };
+    segment.baseRawReward = { num: 0n, den: 1n };
   }
 
   const minimums = new Map<
@@ -869,7 +1183,10 @@ function applyRedemptionConstraints(
       ),
     );
     status = 'provisional';
-    for (const segment of row.segments) segment.rawReward = { num: 0n, den: 1n };
+    for (const segment of row.segments) {
+      segment.rawReward = { num: 0n, den: 1n };
+      segment.baseRawReward = { num: 0n, den: 1n };
+    }
   }
   return { segments: constrained, warnings, status };
 }
@@ -895,11 +1212,78 @@ function reconcileAllocationRewards(
   }));
 }
 
+function relationshipEvaluation(
+  product: RewardProductVersion,
+  context: RewardEvaluationContext,
+  segments: readonly RewardSegment[],
+  costs: readonly RewardEvaluation['costs'][number][],
+): RewardRelationshipEvaluation | undefined {
+  if (!context.relationship) return undefined;
+  const dates = [
+    ...segments.map((segment) => segment.date),
+    ...costs.flatMap((cost) =>
+      cost.relationshipQualificationDate ? [cost.relationshipQualificationDate] : [],
+    ),
+  ];
+  if (dates.length === 0) dates.push(context.period.from, context.period.to);
+  const resolved = resolveRewardRelationshipTiers({
+    programVersions: context.relationship.programVersions,
+    profile: context.relationship.profile,
+    dates,
+    ...(context.relationship.maxSampleAgeDays === undefined
+      ? {}
+      : { maxSampleAgeDays: context.relationship.maxSampleAgeDays }),
+  });
+  const benefitKind = (benefitId: string): RewardRelationshipBenefit['kind'] =>
+    context
+      .relationship!.programVersions.flatMap((version) => version.tiers)
+      .flatMap((tier) => tier.benefits)
+      .find((benefit) => benefit.id === benefitId)?.kind ?? 'reward_multiplier';
+  const appliedBenefits = [
+    ...segments.flatMap((segment) =>
+      (segment.relationshipBenefits ?? []).map((benefit) => ({
+        benefitId: benefit.benefitId,
+        tierId: segment.relationshipTierId!,
+        kind: benefitKind(benefit.benefitId),
+        qualificationDate: segment.date,
+        ruleId: segment.ruleId,
+        valueMinor: benefit.valueMinor,
+      })),
+    ),
+    ...costs.flatMap((cost) =>
+      (cost.relationshipBenefits ?? []).map((benefit) => ({
+        benefitId: benefit.benefitId,
+        tierId: cost.relationshipTierId!,
+        kind: benefitKind(benefit.benefitId),
+        qualificationDate: cost.relationshipQualificationDate!,
+        costId: cost.costId,
+        valueMinor: benefit.valueMinor,
+      })),
+    ),
+  ];
+  return {
+    productId: product.productId,
+    productVersionId: product.id,
+    programId: context.relationship.profile.programId,
+    profileId: context.relationship.profile.id,
+    status: resolved.status === 'resolved' ? 'eligible' : 'provisional',
+    tierTimeline: resolved.points,
+    appliedBenefits,
+    rewardValueDeltaMinor: segments.reduce(
+      (sum, segment) => sum + (segment.relationshipRewardDeltaMinor ?? 0),
+      0,
+    ),
+    feeBenefitMinor: costs.reduce((sum, cost) => sum + (cost.relationshipBenefitMinor ?? 0), 0),
+    warnings: resolved.warnings,
+  };
+}
+
 function evaluateWithState(
   product: RewardProductVersion,
   spend: readonly RewardSpendItem[],
   context: RewardEvaluationContext,
   state: LedgerState,
+  runtime: EvaluationRuntime = createRuntime(),
 ): { evaluation: RewardEvaluation; state: LedgerState } {
   const warnings = validateRules(product);
   let status: RewardEvaluationStatus = warnings.length ? 'provisional' : 'eligible';
@@ -942,7 +1326,7 @@ function evaluateWithState(
     else eligibleSpendMinor += item.amountMinor;
     const processed =
       item.amountMinor > 0
-        ? applyPositiveSpend(product, item, context, state)
+        ? applyPositiveSpend(product, item, context, state, runtime)
         : applyRefund(item, state);
     internalSegments.push(...processed.segments);
     warnings.push(...processed.warnings);
@@ -955,10 +1339,19 @@ function evaluateWithState(
   if (constrained.status === 'provisional') status = 'provisional';
   const calculation = product.calculation ?? DEFAULT_CALCULATION;
   const rounded = roundSegments(constrained.segments, calculation);
-  const costs = costsFor(product, context);
+  const costs = costsFor(product, context, runtime);
+  warnings.push(...costs.warnings);
+  if (costs.warnings.length > 0) status = 'provisional';
   const netRewardMinor = rounded.total - costs.total;
   const effectiveRateBps =
     eligibleSpendMinor > 0 ? Math.floor((rounded.total * 10_000) / eligibleSpendMinor) : null;
+  const relationship = relationshipEvaluation(
+    product,
+    context,
+    rounded.publicSegments,
+    costs.lines,
+  );
+  if (relationship?.status === 'provisional') status = 'provisional';
   const evaluation: RewardEvaluation = {
     productId: product.productId,
     productVersionId: product.id,
@@ -973,6 +1366,7 @@ function evaluateWithState(
     costs: costs.lines,
     valuations: valuationRows(constrained.segments),
     warnings,
+    ...(relationship ? { relationship } : {}),
   };
   return { evaluation, state };
 }
@@ -983,10 +1377,16 @@ export function evaluateRewardProduct(
   spend: readonly RewardSpendItem[],
   context: RewardEvaluationContext,
 ): RewardEvaluation {
-  return evaluateWithState(product, spend, context, {
-    capUsage: new Map(),
-    appliedByItem: new Map(),
-  }).evaluation;
+  return evaluateWithState(
+    product,
+    spend,
+    context,
+    {
+      capUsage: new Map(),
+      appliedByItem: new Map(),
+    },
+    createRuntime(),
+  ).evaluation;
 }
 
 function cloneState(state: LedgerState): LedgerState {
@@ -1006,6 +1406,7 @@ function marginalReward(
   item: RewardSpendItem,
   context: RewardEvaluationContext,
   state: LedgerState,
+  runtime?: EvaluationRuntime,
 ): ProcessResult {
   if (item.currency.toUpperCase() !== product.currency.toUpperCase()) {
     return {
@@ -1021,7 +1422,7 @@ function marginalReward(
     };
   }
   return item.amountMinor > 0
-    ? applyPositiveSpend(product, item, context, state)
+    ? applyPositiveSpend(product, item, context, state, runtime)
     : applyRefund(item, state);
 }
 
@@ -1051,6 +1452,7 @@ export function optimizeCatchAllPortfolio(
     capUsage: new Map<string, number>(),
     appliedByItem: new Map<string, InternalSegment[]>(),
   }));
+  const runtime = createRuntime();
   const spendByProduct = products.map(() => [] as RewardSpendItem[]);
   const warnings: RewardWarning[] = [];
   const allocations: PortfolioAllocation[] = [];
@@ -1075,7 +1477,7 @@ export function optimizeCatchAllPortfolio(
       const probe = { ...item, id: `${item.id}::${piece}`, amountMinor: remaining };
       const candidates = products.map((product, index) => {
         const trial = cloneState(states[index]!);
-        const processed = marginalReward(product, probe, context, trial);
+        const processed = marginalReward(product, probe, context, trial, runtime);
         const rounded = roundSegments(
           processed.segments,
           product.calculation ?? DEFAULT_CALCULATION,
@@ -1151,7 +1553,7 @@ export function optimizeCatchAllPortfolio(
   const usedProductIds = new Set(allocations.map((allocation) => allocation.productId));
   const costs = products.flatMap((product) => {
     if (!usedProductIds.has(product.productId)) return [];
-    return costsFor(product, context).lines;
+    return costsFor(product, context, runtime).lines;
   });
   const costsMinor = costs.reduce((sum, cost) => sum + cost.amountMinor, 0);
   return {
@@ -1163,6 +1565,13 @@ export function optimizeCatchAllPortfolio(
     allocations: reconciledAllocations,
     perProduct,
     warnings,
+    ...(perProduct.some((evaluation) => evaluation.relationship)
+      ? {
+          relationships: perProduct.flatMap((evaluation) =>
+            evaluation.relationship ? [evaluation.relationship] : [],
+          ),
+        }
+      : {}),
   };
 }
 
@@ -1203,6 +1612,7 @@ export function optimizeCatchAllPortfolioTimeline(
   if (products.length === 0) return optimizeCatchAllPortfolio([], spend, context);
 
   const states = new Map<string, LedgerState>();
+  const runtime = createRuntime();
   const spendByVersion = new Map<
     string,
     { product: RewardProductTimeline; version: RewardProductVersion; spend: RewardSpendItem[] }
@@ -1257,7 +1667,7 @@ export function optimizeCatchAllPortfolioTimeline(
           appliedByItem: new Map(),
         };
         const trial = cloneState(current);
-        const processed = marginalReward(candidate.version, probe, context, trial);
+        const processed = marginalReward(candidate.version, probe, context, trial, runtime);
         const rounded = roundSegments(
           processed.segments,
           candidate.version.calculation ?? DEFAULT_CALCULATION,
@@ -1341,11 +1751,15 @@ export function optimizeCatchAllPortfolioTimeline(
     if (!versionPeriod) continue;
     const partialVersionPeriod =
       versionPeriod.from !== context.period.from || versionPeriod.to !== context.period.to;
-    costsMinor += costsFor(entry.version, {
-      ...context,
-      period: versionPeriod,
-      costTreatment: partialVersionPeriod ? 'prorated' : context.costTreatment,
-    }).total;
+    costsMinor += costsFor(
+      entry.version,
+      {
+        ...context,
+        period: versionPeriod,
+        costTreatment: partialVersionPeriod ? 'prorated' : context.costTreatment,
+      },
+      runtime,
+    ).total;
   }
   const reconciledAllocations = reconcileAllocationRewards(allocations, perProduct);
   const grossRewardMinor = perProduct.reduce(
@@ -1361,5 +1775,12 @@ export function optimizeCatchAllPortfolioTimeline(
     allocations: reconciledAllocations,
     perProduct,
     warnings,
+    ...(perProduct.some((evaluation) => evaluation.relationship)
+      ? {
+          relationships: perProduct.flatMap((evaluation) =>
+            evaluation.relationship ? [evaluation.relationship] : [],
+          ),
+        }
+      : {}),
   };
 }

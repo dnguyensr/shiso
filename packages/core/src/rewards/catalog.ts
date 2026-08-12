@@ -957,6 +957,8 @@ export function validateRewardRelationshipCatalog(
             if (
               benefit.costIds.length === 0 ||
               new Set(benefit.costIds).size !== benefit.costIds.length ||
+              (benefit.qualificationTiming !== 'period_start' &&
+                benefit.qualificationTiming !== 'period_end') ||
               (benefit.kind === 'fee_credit' &&
                 (!Number.isSafeInteger(benefit.amountMinor) || benefit.amountMinor <= 0))
             )

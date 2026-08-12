@@ -116,6 +116,7 @@ export const GOLDEN_RELATIONSHIP_PROGRAM_FIXTURES: readonly RewardRelationshipGo
                   kind: 'fee_waiver',
                   productId: 'synthetic-relationship-card',
                   costIds: ['synthetic-relationship-card-v2026-annual-fee'],
+                  qualificationTiming: 'period_end',
                   priority: 20,
                 },
               ],

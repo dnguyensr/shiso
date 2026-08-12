@@ -279,12 +279,14 @@ export interface RewardRelationshipRateAdditionBenefit extends RewardRelationshi
 export interface RewardRelationshipFeeWaiverBenefit extends RewardRelationshipBenefitBase {
   kind: 'fee_waiver';
   costIds: readonly string[];
+  qualificationTiming: 'period_start' | 'period_end';
 }
 
 export interface RewardRelationshipFeeCreditBenefit extends RewardRelationshipBenefitBase {
   kind: 'fee_credit';
   costIds: readonly string[];
   amountMinor: number;
+  qualificationTiming: 'period_start' | 'period_end';
 }
 
 export type RewardRelationshipBenefit =
@@ -364,6 +366,77 @@ export type RewardRelationshipProfile =
   | RewardManualBalanceRelationshipProfile
   | RewardIssuerTierRelationshipProfile;
 
+export type RewardRelationshipEvidenceConfidence = 'issuer_confirmed' | 'estimated' | 'incomplete';
+
+export type RewardRelationshipResolutionWarningCode =
+  | 'PROFILE_NOT_EFFECTIVE'
+  | 'PROGRAM_VERSION_UNAVAILABLE'
+  | 'PROGRAM_VERSION_MISMATCH'
+  | 'OWNERSHIP_SCOPE_MISMATCH'
+  | 'EVIDENCE_MODE_MISMATCH'
+  | 'UNSUPPORTED_CURRENCY'
+  | 'UNSUPPORTED_ACCOUNT_KIND'
+  | 'MISSING_BALANCE_HISTORY'
+  | 'INCOMPLETE_MEASUREMENT_WINDOW'
+  | 'STALE_BALANCE_EVIDENCE'
+  | 'FUTURE_BALANCE_EVIDENCE'
+  | 'NEGATIVE_BALANCE_IGNORED'
+  | 'UNKNOWN_ISSUER_TIER';
+
+export interface RewardRelationshipResolutionWarning {
+  code: RewardRelationshipResolutionWarningCode;
+  message: string;
+  severity: 'warning' | 'error';
+  accountId?: number;
+}
+
+export interface RewardRelationshipTierResolution {
+  date: string;
+  status: 'resolved' | 'provisional' | 'unavailable';
+  programVersionId?: string;
+  tierId?: string;
+  tierLabel?: string;
+  balanceWindow?: RewardEvaluationPeriod;
+  /** Exact qualifying balance or average balance in minor units. */
+  balanceBasis?: RewardRatio;
+  nextTierId?: string;
+  nextTierLabel?: string;
+  nextTierMinimumBalanceMinor?: number;
+  shortfallMinor?: number;
+  confidence: RewardRelationshipEvidenceConfidence;
+  warnings: readonly RewardRelationshipResolutionWarning[];
+}
+
+export interface RewardRelationshipEvaluationInput {
+  programVersions: readonly RewardRelationshipProgramVersion[];
+  profile: RewardRelationshipProfile;
+  /** Optional freshness policy for current-balance and issuer-tier evidence. */
+  maxSampleAgeDays?: number;
+}
+
+export interface RewardRelationshipBenefitApplication {
+  benefitId: string;
+  tierId: string;
+  kind: RewardRelationshipBenefit['kind'];
+  qualificationDate: string;
+  ruleId?: string;
+  costId?: string;
+  valueMinor: number;
+}
+
+export interface RewardRelationshipEvaluation {
+  productId: string;
+  productVersionId: string;
+  programId: string;
+  profileId: string;
+  status: 'eligible' | 'provisional';
+  tierTimeline: readonly RewardRelationshipTierResolution[];
+  appliedBenefits: readonly RewardRelationshipBenefitApplication[];
+  rewardValueDeltaMinor: number;
+  feeBenefitMinor: number;
+  warnings: readonly RewardRelationshipResolutionWarning[];
+}
+
 /** Immutable economic terms for one product/variant and effective date. */
 export interface RewardProductVersion {
   id: string;
@@ -436,6 +509,8 @@ export interface RewardEvaluationContext {
   valuationProfile?: RewardValuationProfile;
   /** Account closure date, used by redemption options with closure forfeiture. */
   accountClosedDate?: string;
+  /** Optional private relationship evidence and immutable issuer program terms. */
+  relationship?: RewardRelationshipEvaluationInput;
 }
 
 export interface RewardCategoryElection {
@@ -516,13 +591,17 @@ export type RewardWarningCode =
   | 'ACQUISITION_MINIMUM_NOT_MET'
   | 'ACQUISITION_WINDOW_CATEGORY_UNKNOWN'
   | 'ACQUISITION_SEARCH_TRUNCATED'
-  | 'ACQUISITION_GOAL_UNSATISFIED';
+  | 'ACQUISITION_GOAL_UNSATISFIED'
+  | 'RELATIONSHIP_EVIDENCE_INCOMPLETE'
+  | 'RELATIONSHIP_TERMS_UNAVAILABLE';
 
 export interface RewardWarning {
   code: RewardWarningCode;
   message: string;
   ruleId?: string;
   spendItemId?: string;
+  relationshipProgramId?: string;
+  relationshipBenefitId?: string;
 }
 
 export interface RewardSegment {
@@ -532,6 +611,10 @@ export interface RewardSegment {
   ruleId: string;
   amountMinor: number;
   rewardValueMinor: number;
+  relationshipRewardDeltaMinor?: number;
+  relationshipBenefitIds?: readonly string[];
+  relationshipBenefits?: readonly { benefitId: string; valueMinor: number }[];
+  relationshipTierId?: string;
   redemptionOptionId?: string;
   /** The cap pool state after this segment, when the rule is capped. */
   capPoolId?: string;
@@ -550,6 +633,12 @@ export interface RewardCostLine {
   costId: string;
   label: string;
   amountMinor: number;
+  baseAmountMinor?: number;
+  relationshipBenefitMinor?: number;
+  relationshipBenefitIds?: readonly string[];
+  relationshipBenefits?: readonly { benefitId: string; valueMinor: number }[];
+  relationshipTierId?: string;
+  relationshipQualificationDate?: string;
 }
 
 export interface RewardEvaluation {
@@ -566,6 +655,7 @@ export interface RewardEvaluation {
   costs: readonly RewardCostLine[];
   valuations: readonly RewardValuationApplication[];
   warnings: readonly RewardWarning[];
+  relationship?: RewardRelationshipEvaluation;
 }
 
 export interface PortfolioAllocation {
@@ -588,6 +678,7 @@ export interface PortfolioEvaluation {
   allocations: readonly PortfolioAllocation[];
   perProduct: readonly RewardEvaluation[];
   warnings: readonly RewardWarning[];
+  relationships?: readonly RewardRelationshipEvaluation[];
 }
 
 /** User-selectable objective for a bounded acquisition search. */
@@ -868,28 +959,34 @@ const relationshipBenefitBaseSchema = z.object({
   priority: z.number().int().nonnegative(),
 });
 
+const positiveRelationshipRatioSchema = ratioSchema.refine((value) => value.numerator > 0, {
+  message: 'Relationship benefit ratio must be positive',
+});
+
 const relationshipBenefitSchema: z.ZodType<RewardRelationshipBenefit> = z.discriminatedUnion(
   'kind',
   [
     relationshipBenefitBaseSchema.extend({
       kind: z.literal('reward_multiplier'),
       ruleIds: z.array(z.string().min(1)).min(1),
-      multiplier: ratioSchema,
+      multiplier: positiveRelationshipRatioSchema,
     }),
     relationshipBenefitBaseSchema.extend({
       kind: z.literal('reward_rate_addition'),
       ruleIds: z.array(z.string().min(1)).min(1),
       rewardCurrencyId: z.string().min(1),
-      rate: ratioSchema,
+      rate: positiveRelationshipRatioSchema,
     }),
     relationshipBenefitBaseSchema.extend({
       kind: z.literal('fee_waiver'),
       costIds: z.array(z.string().min(1)).min(1),
+      qualificationTiming: z.enum(['period_start', 'period_end']),
     }),
     relationshipBenefitBaseSchema.extend({
       kind: z.literal('fee_credit'),
       costIds: z.array(z.string().min(1)).min(1),
       amountMinor: z.number().int().positive(),
+      qualificationTiming: z.enum(['period_start', 'period_end']),
     }),
   ],
 );

@@ -1,5 +1,12 @@
 import { rewardRelationshipProfileSchema } from './types.js';
-import type { RewardRelationshipProfile, RewardRelationshipProgramVersion } from './types.js';
+import type {
+  RewardRelationshipEvidenceConfidence,
+  RewardRelationshipProfile,
+  RewardRelationshipProgramVersion,
+  RewardRelationshipResolutionWarning,
+  RewardRelationshipTier,
+  RewardRelationshipTierResolution,
+} from './types.js';
 
 export type RewardRelationshipProfileIssueCode =
   | 'INVALID_PROFILE'
@@ -28,7 +35,6 @@ export interface RewardRelationshipProfileIssue {
 }
 
 export type RewardRelationshipProfileLifecycle = 'active' | 'expired' | 'future';
-export type RewardRelationshipEvidenceConfidence = 'issuer_confirmed' | 'estimated' | 'incomplete';
 
 export interface NormalizedRewardRelationshipProfile {
   profile: RewardRelationshipProfile;
@@ -53,6 +59,19 @@ export interface RewardRelationshipProfileNormalizationResult {
   issues: readonly RewardRelationshipProfileIssue[];
 }
 
+export interface RewardRelationshipTierResolverInput {
+  programVersions: readonly RewardRelationshipProgramVersion[];
+  profile: RewardRelationshipProfile;
+  dates: readonly string[];
+  maxSampleAgeDays?: number;
+}
+
+export interface RewardRelationshipTierResolverResult {
+  status: 'resolved' | 'provisional' | 'unavailable';
+  points: readonly RewardRelationshipTierResolution[];
+  warnings: readonly RewardRelationshipResolutionWarning[];
+}
+
 const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 function isIsoDate(value: string): boolean {
@@ -63,6 +82,465 @@ function isIsoDate(value: string): boolean {
 
 function daysBetween(from: string, to: string): number {
   return Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+type BigFraction = { numerator: bigint; denominator: bigint };
+
+function gcd(left: bigint, right: bigint): bigint {
+  let a = left < 0n ? -left : left;
+  let b = right < 0n ? -right : right;
+  while (b !== 0n) [a, b] = [b, a % b];
+  return a === 0n ? 1n : a;
+}
+
+function fraction(numerator: bigint, denominator: bigint): BigFraction {
+  if (denominator <= 0n) throw new Error('Relationship balance denominator must be positive');
+  const divisor = gcd(numerator, denominator);
+  return { numerator: numerator / divisor, denominator: denominator / divisor };
+}
+
+function addFractions(left: BigFraction, right: BigFraction): BigFraction {
+  return fraction(
+    left.numerator * right.denominator + right.numerator * left.denominator,
+    left.denominator * right.denominator,
+  );
+}
+
+function toSafeNumber(value: bigint, label: string): number {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number)) throw new Error(`${label} exceeds safe integer range`);
+  return number;
+}
+
+function publicFraction(value: BigFraction): { numerator: number; denominator: number } {
+  return {
+    numerator: toSafeNumber(value.numerator, 'Relationship balance numerator'),
+    denominator: toSafeNumber(value.denominator, 'Relationship balance denominator'),
+  };
+}
+
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+function monthStart(date: string): string {
+  return `${date.slice(0, 7)}-01`;
+}
+
+function shiftMonthStart(date: string, months: number): string {
+  const parsed = new Date(`${monthStart(date)}T00:00:00Z`);
+  parsed.setUTCMonth(parsed.getUTCMonth() + months);
+  return parsed.toISOString().slice(0, 10);
+}
+
+function dateRange(from: string, to: string): string[] {
+  const dates: string[] = [];
+  for (let date = from; date <= to; date = addDays(date, 1)) dates.push(date);
+  return dates;
+}
+
+function warningKey(value: RewardRelationshipResolutionWarning): string {
+  return `${value.code}:${value.accountId ?? ''}:${value.message}`;
+}
+
+function uniqueWarnings(
+  warnings: readonly RewardRelationshipResolutionWarning[],
+): RewardRelationshipResolutionWarning[] {
+  const seen = new Set<string>();
+  return warnings.filter((item) => {
+    const key = warningKey(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function resolutionStatus(
+  warnings: readonly RewardRelationshipResolutionWarning[],
+): RewardRelationshipTierResolution['status'] {
+  if (warnings.some((item) => item.severity === 'error')) return 'unavailable';
+  if (warnings.length > 0) return 'provisional';
+  return 'resolved';
+}
+
+function overallResolutionStatus(
+  points: readonly RewardRelationshipTierResolution[],
+): RewardRelationshipTierResolverResult['status'] {
+  if (points.some((point) => point.status === 'unavailable')) return 'unavailable';
+  if (points.some((point) => point.status === 'provisional')) return 'provisional';
+  return 'resolved';
+}
+
+function selectProgramVersion(
+  input: RewardRelationshipTierResolverInput,
+  date: string,
+): { version?: RewardRelationshipProgramVersion; warnings: RewardRelationshipResolutionWarning[] } {
+  const warnings: RewardRelationshipResolutionWarning[] = [];
+  const { profile } = input;
+  if (profile.programVersionId) {
+    const pinned = input.programVersions.find((version) => version.id === profile.programVersionId);
+    if (!pinned || pinned.programId !== profile.programId)
+      warnings.push({
+        code: 'PROGRAM_VERSION_MISMATCH',
+        severity: 'error',
+        message: `Pinned relationship version ${profile.programVersionId} does not belong to ${profile.programId}`,
+      });
+    return { version: pinned?.programId === profile.programId ? pinned : undefined, warnings };
+  }
+  const version = [...input.programVersions]
+    .filter(
+      (candidate) =>
+        candidate.programId === profile.programId &&
+        candidate.effectiveFrom <= date &&
+        (candidate.effectiveTo === undefined || candidate.effectiveTo >= date),
+    )
+    .sort(
+      (left, right) =>
+        right.effectiveFrom.localeCompare(left.effectiveFrom) || left.id.localeCompare(right.id),
+    )[0];
+  if (!version)
+    warnings.push({
+      code: 'PROGRAM_VERSION_UNAVAILABLE',
+      severity: 'error',
+      message: `No ${profile.programId} relationship version covers ${date}`,
+    });
+  return { version, warnings };
+}
+
+function tierFields(
+  version: RewardRelationshipProgramVersion,
+  balance: BigFraction,
+): Pick<
+  RewardRelationshipTierResolution,
+  | 'tierId'
+  | 'tierLabel'
+  | 'nextTierId'
+  | 'nextTierLabel'
+  | 'nextTierMinimumBalanceMinor'
+  | 'shortfallMinor'
+> {
+  const tiers = [...version.tiers].sort(
+    (left, right) =>
+      left.minimumBalanceMinor - right.minimumBalanceMinor || left.id.localeCompare(right.id),
+  );
+  let selected: RewardRelationshipTier | undefined;
+  for (const tier of tiers)
+    if (balance.numerator >= BigInt(tier.minimumBalanceMinor) * balance.denominator)
+      selected = tier;
+  const next = tiers.find(
+    (tier) => balance.numerator < BigInt(tier.minimumBalanceMinor) * balance.denominator,
+  );
+  const shortfall = next
+    ? (BigInt(next.minimumBalanceMinor) * balance.denominator -
+        balance.numerator +
+        balance.denominator -
+        1n) /
+      balance.denominator
+    : undefined;
+  return {
+    ...(selected ? { tierId: selected.id, tierLabel: selected.label } : {}),
+    ...(next
+      ? {
+          nextTierId: next.id,
+          nextTierLabel: next.label,
+          nextTierMinimumBalanceMinor: next.minimumBalanceMinor,
+          shortfallMinor: toSafeNumber(shortfall!, 'Relationship tier shortfall'),
+        }
+      : {}),
+  };
+}
+
+function latestSampleOnOrBefore<T extends { date: string }>(
+  samples: readonly T[],
+  date: string,
+): T | undefined {
+  return [...samples]
+    .filter((sample) => sample.date <= date)
+    .sort((left, right) => right.date.localeCompare(left.date))[0];
+}
+
+function linkedBalanceForDates(
+  profile: Extract<RewardRelationshipProfile, { evidenceMode: 'linked_accounts' }>,
+  version: RewardRelationshipProgramVersion,
+  dates: readonly string[],
+  evidenceDate: string,
+  maxSampleAgeDays?: number,
+): {
+  balance?: BigFraction;
+  warnings: RewardRelationshipResolutionWarning[];
+} {
+  const warnings: RewardRelationshipResolutionWarning[] = [];
+  let total = 0n;
+  for (const accountId of profile.accountIds) {
+    const samples = profile.balanceSamples.filter(
+      (sample) => sample.accountId === accountId && sample.date <= evidenceDate,
+    );
+    if (samples.length === 0) {
+      warnings.push({
+        code: 'MISSING_BALANCE_HISTORY',
+        severity: 'warning',
+        accountId,
+        message: `Linked account ${accountId} has no relationship balance history`,
+      });
+      continue;
+    }
+    if (samples.some((sample) => sample.currency !== version.currency))
+      warnings.push({
+        code: 'UNSUPPORTED_CURRENCY',
+        severity: 'error',
+        accountId,
+        message: `Linked account ${accountId} does not use ${version.currency}`,
+      });
+    if (samples.some((sample) => !version.qualifyingAccountKinds.includes(sample.accountKind)))
+      warnings.push({
+        code: 'UNSUPPORTED_ACCOUNT_KIND',
+        severity: 'error',
+        accountId,
+        message: `Linked account ${accountId} is not a qualifying account kind`,
+      });
+    for (const date of dates) {
+      const sample = latestSampleOnOrBefore(samples, date);
+      if (!sample) {
+        warnings.push({
+          code: 'INCOMPLETE_MEASUREMENT_WINDOW',
+          severity: 'warning',
+          accountId,
+          message: `Linked account ${accountId} does not cover the complete measurement window`,
+        });
+        continue;
+      }
+      if (
+        maxSampleAgeDays !== undefined &&
+        date === evidenceDate &&
+        daysBetween(sample.date, date) > maxSampleAgeDays
+      )
+        warnings.push({
+          code: 'STALE_BALANCE_EVIDENCE',
+          severity: 'warning',
+          accountId,
+          message: `Linked account ${accountId} balance is older than ${maxSampleAgeDays} days on ${date}`,
+        });
+      if (sample.balanceMinor < 0)
+        warnings.push({
+          code: 'NEGATIVE_BALANCE_IGNORED',
+          severity: 'warning',
+          accountId,
+          message: `Negative balance for linked account ${accountId} is excluded from relationship qualification`,
+        });
+      total += BigInt(Math.max(0, sample.balanceMinor));
+    }
+  }
+  if (
+    warnings.some(
+      (item) =>
+        item.severity === 'error' ||
+        item.code === 'MISSING_BALANCE_HISTORY' ||
+        item.code === 'INCOMPLETE_MEASUREMENT_WINDOW',
+    ) ||
+    dates.length === 0
+  )
+    return { warnings: uniqueWarnings(warnings) };
+  return {
+    balance: fraction(total, BigInt(dates.length)),
+    warnings: uniqueWarnings(warnings),
+  };
+}
+
+function resolvePoint(
+  input: RewardRelationshipTierResolverInput,
+  date: string,
+): RewardRelationshipTierResolution {
+  const warnings: RewardRelationshipResolutionWarning[] = [];
+  const { profile } = input;
+  if (
+    profile.effectiveFrom > date ||
+    (profile.effectiveTo !== undefined && profile.effectiveTo < date)
+  )
+    warnings.push({
+      code: 'PROFILE_NOT_EFFECTIVE',
+      severity: 'error',
+      message: `Relationship profile ${profile.id} is not effective on ${date}`,
+    });
+  const selected = selectProgramVersion(input, date);
+  warnings.push(...selected.warnings);
+  const version = selected.version;
+  if (!version)
+    return {
+      date,
+      status: 'unavailable',
+      confidence: 'incomplete',
+      warnings: uniqueWarnings(warnings),
+    };
+  if (version.ownershipScope !== profile.ownershipScope)
+    warnings.push({
+      code: 'OWNERSHIP_SCOPE_MISMATCH',
+      severity: 'error',
+      message: `Profile ownership ${profile.ownershipScope} does not match ${version.ownershipScope}`,
+    });
+
+  if (profile.evidenceMode === 'issuer_reported_tier') {
+    const tier = version.tiers.find((candidate) => candidate.id === profile.tierId);
+    if (!tier)
+      warnings.push({
+        code: 'UNKNOWN_ISSUER_TIER',
+        severity: 'error',
+        message: `Tier ${profile.tierId} is not defined by ${version.id}`,
+      });
+    if (profile.measurementDate > date)
+      warnings.push({
+        code: 'FUTURE_BALANCE_EVIDENCE',
+        severity: 'warning',
+        message: `Issuer-reported tier was measured after ${date}`,
+      });
+    if (
+      input.maxSampleAgeDays !== undefined &&
+      daysBetween(profile.measurementDate, date) > input.maxSampleAgeDays
+    )
+      warnings.push({
+        code: 'STALE_BALANCE_EVIDENCE',
+        severity: 'warning',
+        message: `Issuer-reported tier is older than ${input.maxSampleAgeDays} days on ${date}`,
+      });
+    const status = resolutionStatus(warnings);
+    return {
+      date,
+      status,
+      programVersionId: version.id,
+      ...(tier ? { tierId: tier.id, tierLabel: tier.label } : {}),
+      confidence: status === 'resolved' ? 'issuer_confirmed' : 'incomplete',
+      warnings: uniqueWarnings(warnings),
+    };
+  }
+
+  if (version.measurementPolicy.method === 'issuer_reported_tier')
+    warnings.push({
+      code: 'EVIDENCE_MODE_MISMATCH',
+      severity: 'error',
+      message: `${version.id} requires an issuer-reported tier`,
+    });
+
+  let balance: BigFraction | undefined;
+  let balanceWindow: { from: string; to: string } | undefined;
+  if (profile.evidenceMode === 'manual_balance') {
+    if (profile.currency !== version.currency)
+      warnings.push({
+        code: 'UNSUPPORTED_CURRENCY',
+        severity: 'error',
+        message: `Manual balance uses ${profile.currency}; ${version.id} requires ${version.currency}`,
+      });
+    if (profile.measurementDate > date)
+      warnings.push({
+        code: 'FUTURE_BALANCE_EVIDENCE',
+        severity: 'warning',
+        message: `Manual relationship balance was measured after ${date}`,
+      });
+    if (
+      input.maxSampleAgeDays !== undefined &&
+      daysBetween(profile.measurementDate, date) > input.maxSampleAgeDays
+    )
+      warnings.push({
+        code: 'STALE_BALANCE_EVIDENCE',
+        severity: 'warning',
+        message: `Manual relationship balance is older than ${input.maxSampleAgeDays} days on ${date}`,
+      });
+    if (profile.balanceMinor < 0)
+      warnings.push({
+        code: 'NEGATIVE_BALANCE_IGNORED',
+        severity: 'warning',
+        message: 'A negative manual relationship balance is treated as zero',
+      });
+    balance = fraction(BigInt(Math.max(0, profile.balanceMinor)), 1n);
+    balanceWindow = { from: profile.measurementDate, to: profile.measurementDate };
+  } else {
+    if (input.maxSampleAgeDays !== undefined) {
+      for (const accountId of profile.accountIds) {
+        const latest = latestSampleOnOrBefore(
+          profile.balanceSamples.filter((sample) => sample.accountId === accountId),
+          date,
+        );
+        if (latest && daysBetween(latest.date, date) > input.maxSampleAgeDays)
+          warnings.push({
+            code: 'STALE_BALANCE_EVIDENCE',
+            severity: 'warning',
+            accountId,
+            message: `Linked account ${accountId} balance is older than ${input.maxSampleAgeDays} days on ${date}`,
+          });
+      }
+    }
+    let dates: string[];
+    if (version.measurementPolicy.method === 'current_balance') {
+      dates = [date];
+      balanceWindow = { from: date, to: date };
+    } else if (version.measurementPolicy.method === 'daily_average') {
+      const from = addDays(date, 1 - version.measurementPolicy.lookbackDays);
+      dates = dateRange(from, date);
+      balanceWindow = { from, to: date };
+    } else if (version.measurementPolicy.method === 'monthly_average') {
+      const to = addDays(monthStart(date), -1);
+      const from = shiftMonthStart(date, -version.measurementPolicy.lookbackMonths);
+      balanceWindow = { from, to };
+      const monthAverages: BigFraction[] = [];
+      for (let month = from; month <= to; month = shiftMonthStart(month, 1)) {
+        const monthEnd = addDays(shiftMonthStart(month, 1), -1);
+        const resolved = linkedBalanceForDates(
+          profile,
+          version,
+          dateRange(month, monthEnd),
+          date,
+          input.maxSampleAgeDays,
+        );
+        warnings.push(...resolved.warnings);
+        if (resolved.balance) monthAverages.push(resolved.balance);
+      }
+      if (monthAverages.length === version.measurementPolicy.lookbackMonths) {
+        const sum = monthAverages.reduce(
+          (total, item) => addFractions(total, item),
+          fraction(0n, 1n),
+        );
+        balance = fraction(
+          sum.numerator,
+          sum.denominator * BigInt(version.measurementPolicy.lookbackMonths),
+        );
+      }
+      dates = [];
+    } else dates = [];
+    if (dates.length > 0) {
+      const resolved = linkedBalanceForDates(profile, version, dates, date, input.maxSampleAgeDays);
+      warnings.push(...resolved.warnings);
+      balance = resolved.balance;
+    }
+  }
+
+  const dedupedWarnings = uniqueWarnings(warnings);
+  const status = resolutionStatus(dedupedWarnings);
+  const tiers = balance ? tierFields(version, balance) : {};
+  return {
+    date,
+    status,
+    programVersionId: version.id,
+    ...(balanceWindow ? { balanceWindow } : {}),
+    ...(balance ? { balanceBasis: publicFraction(balance), ...tiers } : {}),
+    confidence: status === 'resolved' ? 'estimated' : 'incomplete',
+    warnings: dedupedWarnings,
+  };
+}
+
+/** Resolve exact tier evidence at every economically relevant date supplied by the caller. */
+export function resolveRewardRelationshipTiers(
+  input: RewardRelationshipTierResolverInput,
+): RewardRelationshipTierResolverResult {
+  if (
+    input.maxSampleAgeDays !== undefined &&
+    (!Number.isInteger(input.maxSampleAgeDays) || input.maxSampleAgeDays < 0)
+  )
+    throw new Error('maxSampleAgeDays must be a non-negative integer');
+  const dates = [...new Set(input.dates)].sort();
+  if (dates.length === 0) throw new Error('At least one relationship resolution date is required');
+  for (const date of dates)
+    if (!isIsoDate(date)) throw new Error(`Relationship resolution date is not ISO: ${date}`);
+  const points = dates.map((date) => resolvePoint(input, date));
+  const warnings = uniqueWarnings(points.flatMap((point) => point.warnings));
+  return { status: overallResolutionStatus(points), points, warnings };
 }
 
 function lifecycleFor(
