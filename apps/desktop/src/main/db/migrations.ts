@@ -509,6 +509,99 @@ CREATE INDEX idx_account_acquisition_profiles_product
   ON account_acquisition_profiles(product_id);
 `;
 
+const RELATIONSHIP_REWARDS_WORKFLOW = /* sql */ `
+CREATE TABLE reward_relationship_program_versions (
+  id TEXT PRIMARY KEY,
+  program_id TEXT NOT NULL,
+  terms TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_reward_relationship_program_versions_program
+  ON reward_relationship_program_versions(program_id);
+
+CREATE TABLE reward_relationship_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  profile_key TEXT NOT NULL UNIQUE,
+  program_id TEXT NOT NULL,
+  program_version_id TEXT,
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  ownership_scope TEXT NOT NULL,
+  evidence_mode TEXT NOT NULL,
+  balance_minor INTEGER,
+  currency TEXT,
+  measurement_date TEXT,
+  issuer_tier_id TEXT,
+  notes TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_reward_relationship_profiles_program
+  ON reward_relationship_profiles(program_id, effective_from);
+
+CREATE TABLE reward_relationship_profile_accounts (
+  profile_id INTEGER NOT NULL REFERENCES reward_relationship_profiles(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  PRIMARY KEY (profile_id, account_id)
+);
+
+CREATE TABLE reward_relationship_balance_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  profile_id INTEGER NOT NULL REFERENCES reward_relationship_profiles(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  account_kind TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  sample_date TEXT NOT NULL,
+  balance_minor INTEGER NOT NULL,
+  UNIQUE (profile_id, account_id, sample_date)
+);
+CREATE INDEX idx_reward_relationship_samples_profile_date
+  ON reward_relationship_balance_samples(profile_id, sample_date);
+
+CREATE TABLE reward_account_terms_records (
+  id TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  product_id TEXT NOT NULL REFERENCES payment_products(id) ON DELETE RESTRICT,
+  variant_id TEXT,
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  observed_at TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  source TEXT,
+  account_opened_date TEXT,
+  cardmember_year_anchor_date TEXT,
+  notes TEXT NOT NULL DEFAULT '',
+  overrides TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX idx_reward_account_terms_account_date
+  ON reward_account_terms_records(account_id, product_id, effective_from);
+
+CREATE TABLE reward_account_offers (
+  id TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  product_id TEXT NOT NULL REFERENCES payment_products(id) ON DELETE RESTRICT,
+  terms TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_reward_account_offers_account
+  ON reward_account_offers(account_id, product_id);
+
+CREATE TABLE reward_account_offer_states (
+  offer_id TEXT PRIMARY KEY REFERENCES reward_account_offers(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  received TEXT NOT NULL DEFAULT 'unknown',
+  accepted TEXT NOT NULL DEFAULT 'unknown',
+  accepted_at TEXT,
+  activated TEXT NOT NULL DEFAULT 'unknown',
+  activated_at TEXT,
+  payout_status TEXT NOT NULL DEFAULT 'unknown',
+  payout_received_date TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_reward_account_offer_states_account
+  ON reward_account_offer_states(account_id);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -526,4 +619,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 14, name: 'reward-category-mapping', sql: REWARD_CATEGORY_MAPPING },
   { version: 15, name: 'reward-category-elections', sql: REWARD_CATEGORY_ELECTIONS },
   { version: 16, name: 'acquisition-economics', sql: ACQUISITION_ECONOMICS },
+  { version: 17, name: 'relationship-rewards-workflow', sql: RELATIONSHIP_REWARDS_WORKFLOW },
 ];

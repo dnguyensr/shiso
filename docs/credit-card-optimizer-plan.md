@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 5C engineering complete; manual commit pending; Phase 4 reviewer gate deferred
+Status: Phase 5D engineering complete; manual commit pending; Phase 4 reviewer gate deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -21,6 +21,10 @@ portfolio routing paths.
 Phase 5C now resolves immutable account-to-catalog terms without mutating shared
 versions and evaluates targeted earn and retention offers with explicit
 confirmation, refund, payout, stacking, and shared-spend ledgers.
+Phase 5D now persists private relationship evidence, append-only program/account
+terms, and owned-account offers; snapshots their exact inputs and outcomes with
+optimizer runs; and exposes the offline relationship and retention workflow in
+Rewards.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
@@ -983,6 +987,15 @@ this is provisional` explanations to single-product and portfolio results.
    relationship-adjusted analysis after live profiles and offers change or are
    deleted, while the original result remains reproducible.
 
+   - **Workflow complete:** migration 17 adds append-only relationship-program,
+     account-term, and offer terms plus editable profile, linked-account balance,
+     and offer-state tables. Typed IPC supports their lifecycle; backup bundle
+     version 13 restores all older versions and round-trips the new records.
+     Optimizer runs capture program versions, evidence, tier outcomes, account
+     resolutions, offers, states, warnings, and relationship engine version.
+     Default reruns replay the immutable snapshot; explicitly current-state
+     reruns reload live records into a new run.
+
 8. **Slice 5.8 - setup, comparison, and explanation UI**
    - Add Rewards controls for selecting a relationship program, linking only the
      intended balance accounts, entering an issuer-reported tier or manual
@@ -1000,6 +1013,13 @@ this is provisional` explanations to single-product and portfolio results.
    **Exit criteria:** a user can configure, inspect, run, save, and rerun one
    relationship-adjusted portfolio and one account-specific retention offer
    entirely offline; accessibility and backend/UI regression paths pass.
+
+   - **Workflow complete:** Rewards can select a program and evidence mode, link
+     only intended accounts, enter an issuer tier or manual balance, confirm the
+     maintained-relationship scenario, manage validated local account terms and
+     targeted/retention offers, and inspect tier, measurement coverage, reward
+     and fee deltas, provenance, offer status, and provisional reasons. Copy
+     explicitly avoids recommending asset transfers or balance increases.
 
 **Manual commit boundary:** `feat: add relationship rewards workflow`.
 

@@ -31,14 +31,23 @@ import {
   investmentIncome,
   QUANTITY_SCALE,
   BUILTIN_REWARD_CATALOG,
+  BUILTIN_REWARD_RELATIONSHIP_PROGRAMS,
   REWARD_CATEGORIES,
   optimizeCatchAllPortfolioTimeline,
   optimizeRewardAcquisition,
   parseRewardCategoryElection,
   parseRewardAcquisitionProfile,
   parseRewardAcquisitionOffer,
+  parseRewardAccountOffer,
+  parseRewardAccountOfferState,
+  parseRewardAccountTermsRecord,
+  parseRewardRelationshipProfile,
+  parseRewardRelationshipProgramVersion,
   parseRewardValuationProfile,
   resolveRewardCategory,
+  resolveRewardAccountTerms,
+  validateRewardAccountTermsRecords,
+  evaluateRewardAccountOffers,
   fnv1a64,
   type Rule,
   type RuleMatcher,
@@ -61,6 +70,9 @@ import {
   type RewardValuationApplication,
   type RewardAcquisitionCandidate,
   type RewardAcquisitionProfile,
+  type RewardAccountTermsResolution,
+  type RewardRelationshipProfile,
+  type RewardRelationshipProgramVersion,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -68,6 +80,13 @@ import {
   accountProductLinks,
   accountRewardProfiles,
   accountAcquisitionProfiles,
+  rewardRelationshipProfiles,
+  rewardRelationshipProgramVersions,
+  rewardRelationshipProfileAccounts,
+  rewardRelationshipBalanceSamples,
+  rewardAccountTermsRecords,
+  rewardAccountOffers,
+  rewardAccountOfferStates,
   adapters,
   attachments,
   bills,
@@ -156,6 +175,13 @@ import type {
   RewardOptimizerRunDTO,
   RewardOptimizerRunInput,
   RewardOptimizerRunResult,
+  RewardRelationshipProfileDTO,
+  SaveRewardRelationshipProfileInput,
+  RewardAccountTermsRecordDTO,
+  CreateRewardAccountTermsRecordInput,
+  RewardAccountOfferDTO,
+  CreateRewardAccountOfferInput,
+  SaveRewardAccountOfferStateInput,
   RewardCategoryOverrideDTO,
   RewardCategoryOverrideScope,
   RewardCategoryElectionDTO,
@@ -533,6 +559,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   ): AccountProductLinkDTO => ({
     accountId: row.accountId,
     productId: row.productId,
+    variantId: row.variantId,
     pinnedVersionId: row.pinnedVersionId,
     openedDate: row.openedDate,
     label: row.label,
@@ -567,13 +594,16 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         `${product.productKind === 'debit_card' ? 'Debit-card' : 'Credit-card'} reward products can only be mapped to matching card accounts`,
       );
     const pinnedVersionId = input.pinnedVersionId ?? null;
+    const variantId = input.variantId ?? null;
     if (pinnedVersionId && !product.versions.some((version) => version.id === pinnedVersionId))
       throw new Error(`Version ${pinnedVersionId} does not belong to ${input.productId}`);
+    if (variantId && !product.versions.some((version) => version.variantId === variantId))
+      throw new Error(`Variant ${variantId} does not belong to ${input.productId}`);
     db.insert(accountProductLinks)
       .values({
         accountId,
         productId: product.id,
-        variantId: null,
+        variantId,
         pinnedVersionId,
         openedDate: input.openedDate ?? null,
         label: input.label?.trim() ?? '',
@@ -583,7 +613,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         target: accountProductLinks.accountId,
         set: {
           productId: product.id,
-          variantId: null,
+          variantId,
           pinnedVersionId,
           openedDate: input.openedDate ?? null,
           label: input.label?.trim() ?? '',
@@ -1358,6 +1388,395 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (result.changes === 0) throw new Error(`Acquisition profile not found: ${id}`);
   };
 
+  const relationshipProgramVersions = (): RewardRelationshipProgramVersion[] =>
+    [
+      ...BUILTIN_REWARD_RELATIONSHIP_PROGRAMS.flatMap((program) => program.versions),
+      ...db
+        .select({ terms: rewardRelationshipProgramVersions.terms })
+        .from(rewardRelationshipProgramVersions)
+        .all()
+        .map((row) => parseRewardRelationshipProgramVersion(row.terms)),
+    ].map((version) => ({
+      ...version,
+      tiers: version.tiers.map((tier) => ({
+        ...tier,
+        benefits: tier.benefits.map((benefit) => ({ ...benefit })),
+      })),
+    }));
+
+  const toRewardRelationshipProfileDTO = (
+    row: typeof rewardRelationshipProfiles.$inferSelect,
+  ): RewardRelationshipProfileDTO => {
+    const accountIds = db
+      .select({ accountId: rewardRelationshipProfileAccounts.accountId })
+      .from(rewardRelationshipProfileAccounts)
+      .where(eq(rewardRelationshipProfileAccounts.profileId, row.id))
+      .orderBy(asc(rewardRelationshipProfileAccounts.accountId))
+      .all()
+      .map((item) => item.accountId);
+    const samples = db
+      .select()
+      .from(rewardRelationshipBalanceSamples)
+      .where(eq(rewardRelationshipBalanceSamples.profileId, row.id))
+      .orderBy(
+        asc(rewardRelationshipBalanceSamples.date),
+        asc(rewardRelationshipBalanceSamples.accountId),
+      )
+      .all();
+    const common = {
+      id: row.profileKey,
+      programId: row.programId,
+      ...(row.programVersionId ? { programVersionId: row.programVersionId } : {}),
+      effectiveFrom: row.effectiveFrom,
+      ...(row.effectiveTo ? { effectiveTo: row.effectiveTo } : {}),
+      ownershipScope: row.ownershipScope,
+      ...(row.notes ? { notes: row.notes } : {}),
+    } as const;
+    const profile = parseRewardRelationshipProfile(
+      row.evidenceMode === 'linked_accounts'
+        ? {
+            ...common,
+            evidenceMode: 'linked_accounts',
+            accountIds,
+            balanceSamples: samples.map((sample) => ({
+              accountId: sample.accountId,
+              accountKind: sample.accountKind,
+              currency: sample.currency,
+              date: sample.date,
+              balanceMinor: sample.balanceMinor,
+            })),
+          }
+        : row.evidenceMode === 'manual_balance'
+          ? {
+              ...common,
+              evidenceMode: 'manual_balance',
+              balanceMinor: row.balanceMinor,
+              currency: row.currency,
+              measurementDate: row.measurementDate,
+            }
+          : {
+              ...common,
+              evidenceMode: 'issuer_reported_tier',
+              tierId: row.issuerTierId,
+              measurementDate: row.measurementDate,
+            },
+    );
+    return { id: row.id, profile, updatedAt: row.updatedAt };
+  };
+
+  const listRewardRelationshipPrograms = async (): Promise<RewardRelationshipProgramVersion[]> =>
+    relationshipProgramVersions();
+
+  const createRewardRelationshipProgramVersion = async (
+    input: RewardRelationshipProgramVersion,
+  ): Promise<RewardRelationshipProgramVersion> => {
+    const version = parseRewardRelationshipProgramVersion(input);
+    const prior = relationshipProgramVersions().filter(
+      (candidate) => candidate.programId === version.programId,
+    );
+    if (
+      prior.some(
+        (candidate) =>
+          (candidate.effectiveTo === undefined || version.effectiveFrom <= candidate.effectiveTo) &&
+          (version.effectiveTo === undefined || candidate.effectiveFrom <= version.effectiveTo),
+      )
+    )
+      throw new Error(`Relationship program ${version.programId} has overlapping terms`);
+    db.insert(rewardRelationshipProgramVersions)
+      .values({ id: version.id, programId: version.programId, terms: version })
+      .run();
+    return version;
+  };
+
+  const listRewardRelationshipProfiles = async (): Promise<RewardRelationshipProfileDTO[]> =>
+    db
+      .select()
+      .from(rewardRelationshipProfiles)
+      .orderBy(asc(rewardRelationshipProfiles.programId), asc(rewardRelationshipProfiles.id))
+      .all()
+      .map(toRewardRelationshipProfileDTO);
+
+  const saveRewardRelationshipProfile = async (
+    input: SaveRewardRelationshipProfileInput,
+  ): Promise<RewardRelationshipProfileDTO> => {
+    const profile = parseRewardRelationshipProfile(input.profile);
+    const versions = relationshipProgramVersions().filter(
+      (version) => version.programId === profile.programId,
+    );
+    if (versions.length === 0)
+      throw new Error(`Unknown relationship program: ${profile.programId}`);
+    if (
+      profile.programVersionId &&
+      !versions.some((version) => version.id === profile.programVersionId)
+    )
+      throw new Error(`Unknown relationship program version: ${profile.programVersionId}`);
+    if (profile.evidenceMode === 'linked_accounts') {
+      const existingAccounts = db
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(inArray(accounts.id, [...profile.accountIds]))
+        .all();
+      if (existingAccounts.length !== profile.accountIds.length)
+        throw new Error('One or more linked relationship accounts do not exist');
+    }
+    const values = {
+      profileKey: profile.id,
+      programId: profile.programId,
+      programVersionId: profile.programVersionId ?? null,
+      effectiveFrom: profile.effectiveFrom,
+      effectiveTo: profile.effectiveTo ?? null,
+      ownershipScope: profile.ownershipScope,
+      evidenceMode: profile.evidenceMode,
+      balanceMinor: profile.evidenceMode === 'manual_balance' ? profile.balanceMinor : null,
+      currency: profile.evidenceMode === 'manual_balance' ? profile.currency : null,
+      measurementDate: profile.evidenceMode === 'linked_accounts' ? null : profile.measurementDate,
+      issuerTierId: profile.evidenceMode === 'issuer_reported_tier' ? profile.tierId : null,
+      notes: profile.notes ?? '',
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = db.transaction(() => {
+      const existing = input.id
+        ? db
+            .select()
+            .from(rewardRelationshipProfiles)
+            .where(eq(rewardRelationshipProfiles.id, input.id))
+            .get()
+        : undefined;
+      const row = existing
+        ? db
+            .update(rewardRelationshipProfiles)
+            .set(values)
+            .where(eq(rewardRelationshipProfiles.id, existing.id))
+            .returning()
+            .get()
+        : db.insert(rewardRelationshipProfiles).values(values).returning().get();
+      if (!row) throw new Error('Failed to save relationship profile');
+      db.delete(rewardRelationshipBalanceSamples)
+        .where(eq(rewardRelationshipBalanceSamples.profileId, row.id))
+        .run();
+      db.delete(rewardRelationshipProfileAccounts)
+        .where(eq(rewardRelationshipProfileAccounts.profileId, row.id))
+        .run();
+      if (profile.evidenceMode === 'linked_accounts') {
+        for (const accountId of profile.accountIds)
+          db.insert(rewardRelationshipProfileAccounts)
+            .values({ profileId: row.id, accountId })
+            .run();
+        for (const sample of profile.balanceSamples)
+          db.insert(rewardRelationshipBalanceSamples)
+            .values({ profileId: row.id, ...sample })
+            .run();
+      }
+      return row;
+    });
+    return toRewardRelationshipProfileDTO(saved);
+  };
+
+  const deleteRewardRelationshipProfile = async (id: number): Promise<void> => {
+    const result = db
+      .delete(rewardRelationshipProfiles)
+      .where(eq(rewardRelationshipProfiles.id, id))
+      .run();
+    if (result.changes === 0) throw new Error(`Relationship profile not found: ${id}`);
+  };
+
+  const toRewardAccountTermsRecordDTO = (
+    row: typeof rewardAccountTermsRecords.$inferSelect,
+  ): RewardAccountTermsRecordDTO =>
+    parseRewardAccountTermsRecord({
+      id: row.id,
+      accountId: row.accountId,
+      productId: row.productId,
+      ...(row.variantId ? { variantId: row.variantId } : {}),
+      effectiveFrom: row.effectiveFrom,
+      ...(row.effectiveTo ? { effectiveTo: row.effectiveTo } : {}),
+      observedAt: row.observedAt,
+      recordedAt: row.recordedAt,
+      provenance: row.provenance,
+      ...(row.source ? { source: row.source } : {}),
+      ...(row.accountOpenedDate ? { accountOpenedDate: row.accountOpenedDate } : {}),
+      ...(row.cardmemberYearAnchorDate
+        ? { cardmemberYearAnchorDate: row.cardmemberYearAnchorDate }
+        : {}),
+      ...(row.notes ? { notes: row.notes } : {}),
+      overrides: row.overrides,
+    });
+
+  const listRewardAccountTerms = async (
+    accountId?: number,
+  ): Promise<RewardAccountTermsRecordDTO[]> => {
+    const rows = accountId
+      ? db
+          .select()
+          .from(rewardAccountTermsRecords)
+          .where(eq(rewardAccountTermsRecords.accountId, accountId))
+          .all()
+      : db.select().from(rewardAccountTermsRecords).all();
+    return rows
+      .map(toRewardAccountTermsRecordDTO)
+      .sort((left, right) =>
+        `${left.accountId}|${left.productId}|${left.effectiveFrom}|${left.id}`.localeCompare(
+          `${right.accountId}|${right.productId}|${right.effectiveFrom}|${right.id}`,
+        ),
+      );
+  };
+
+  const createRewardAccountTerms = async (
+    input: CreateRewardAccountTermsRecordInput,
+  ): Promise<RewardAccountTermsRecordDTO> => {
+    const parsed = parseRewardAccountTermsRecord(input);
+    const link = db
+      .select()
+      .from(accountProductLinks)
+      .where(eq(accountProductLinks.accountId, parsed.accountId))
+      .get();
+    if (!link || link.productId !== parsed.productId)
+      throw new Error('Account terms must match the account product mapping');
+    const existing = await listRewardAccountTerms(parsed.accountId);
+    const issues = validateRewardAccountTermsRecords([...existing, parsed]);
+    if (issues.some((issue) => issue.severity === 'error'))
+      throw new Error(issues.map((issue) => issue.message).join('; '));
+    db.insert(rewardAccountTermsRecords)
+      .values({
+        id: parsed.id,
+        accountId: parsed.accountId,
+        productId: parsed.productId,
+        variantId: parsed.variantId ?? null,
+        effectiveFrom: parsed.effectiveFrom,
+        effectiveTo: parsed.effectiveTo ?? null,
+        observedAt: parsed.observedAt,
+        recordedAt: parsed.recordedAt,
+        provenance: parsed.provenance,
+        source: parsed.source ?? null,
+        accountOpenedDate: parsed.accountOpenedDate ?? null,
+        cardmemberYearAnchorDate: parsed.cardmemberYearAnchorDate ?? null,
+        notes: parsed.notes ?? '',
+        overrides: [...parsed.overrides],
+      })
+      .run();
+    const row = db
+      .select()
+      .from(rewardAccountTermsRecords)
+      .where(eq(rewardAccountTermsRecords.id, parsed.id))
+      .get();
+    if (!row) throw new Error('Failed to create account terms');
+    return toRewardAccountTermsRecordDTO(row);
+  };
+
+  const toRewardAccountOfferDTO = (
+    row: typeof rewardAccountOffers.$inferSelect,
+  ): RewardAccountOfferDTO => {
+    const offer = parseRewardAccountOffer(row.terms);
+    const stateRow = db
+      .select()
+      .from(rewardAccountOfferStates)
+      .where(eq(rewardAccountOfferStates.offerId, row.id))
+      .get();
+    const state = stateRow
+      ? parseRewardAccountOfferState({
+          offerId: stateRow.offerId,
+          accountId: stateRow.accountId,
+          received: stateRow.received,
+          accepted: stateRow.accepted,
+          ...(stateRow.acceptedAt ? { acceptedAt: stateRow.acceptedAt } : {}),
+          activated: stateRow.activated,
+          ...(stateRow.activatedAt ? { activatedAt: stateRow.activatedAt } : {}),
+          payoutStatus: stateRow.payoutStatus,
+          ...(stateRow.payoutReceivedDate
+            ? { payoutReceivedDate: stateRow.payoutReceivedDate }
+            : {}),
+        })
+      : null;
+    return {
+      offer,
+      state,
+      createdAt: row.createdAt,
+      updatedAt: stateRow?.updatedAt ?? null,
+    };
+  };
+
+  const listRewardAccountOffers = async (accountId?: number): Promise<RewardAccountOfferDTO[]> => {
+    const rows = accountId
+      ? db
+          .select()
+          .from(rewardAccountOffers)
+          .where(eq(rewardAccountOffers.accountId, accountId))
+          .all()
+      : db.select().from(rewardAccountOffers).all();
+    return rows
+      .map(toRewardAccountOfferDTO)
+      .sort((left, right) =>
+        `${left.offer.accountId}|${left.offer.priority}|${left.offer.id}`.localeCompare(
+          `${right.offer.accountId}|${right.offer.priority}|${right.offer.id}`,
+        ),
+      );
+  };
+
+  const createRewardAccountOffer = async (
+    input: CreateRewardAccountOfferInput,
+  ): Promise<RewardAccountOfferDTO> => {
+    const offer = parseRewardAccountOffer(input);
+    const link = db
+      .select()
+      .from(accountProductLinks)
+      .where(eq(accountProductLinks.accountId, offer.accountId))
+      .get();
+    if (!link || link.productId !== offer.productId)
+      throw new Error('Account offer must match the account product mapping');
+    db.insert(rewardAccountOffers)
+      .values({
+        id: offer.id,
+        accountId: offer.accountId,
+        productId: offer.productId,
+        terms: offer,
+      })
+      .run();
+    const row = db
+      .select()
+      .from(rewardAccountOffers)
+      .where(eq(rewardAccountOffers.id, offer.id))
+      .get();
+    if (!row) throw new Error('Failed to create account offer');
+    return toRewardAccountOfferDTO(row);
+  };
+
+  const saveRewardAccountOfferState = async (
+    input: SaveRewardAccountOfferStateInput,
+  ): Promise<RewardAccountOfferDTO> => {
+    const state = parseRewardAccountOfferState(input);
+    const offerRow = db
+      .select()
+      .from(rewardAccountOffers)
+      .where(eq(rewardAccountOffers.id, state.offerId))
+      .get();
+    if (!offerRow) throw new Error(`Account offer not found: ${state.offerId}`);
+    if (offerRow.accountId !== state.accountId)
+      throw new Error('Offer state does not belong to the offer account');
+    db.insert(rewardAccountOfferStates)
+      .values({
+        ...state,
+        acceptedAt: state.acceptedAt ?? null,
+        activatedAt: state.activatedAt ?? null,
+        payoutReceivedDate: state.payoutReceivedDate ?? null,
+        updatedAt: new Date().toISOString(),
+      })
+      .onConflictDoUpdate({
+        target: rewardAccountOfferStates.offerId,
+        set: {
+          received: state.received,
+          accepted: state.accepted,
+          acceptedAt: state.acceptedAt ?? null,
+          activated: state.activated,
+          activatedAt: state.activatedAt ?? null,
+          payoutStatus: state.payoutStatus,
+          payoutReceivedDate: state.payoutReceivedDate ?? null,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      .run();
+    return toRewardAccountOfferDTO(offerRow);
+  };
+
   const categoryElectionsForRun = (input: RewardOptimizerRunInput): RewardCategoryElection[] => {
     const source =
       input.categoryElections ??
@@ -1630,6 +2049,80 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     return { rows, profiles };
   };
 
+  const relationshipProfilesForRun = (
+    input: RewardOptimizerRunInput,
+  ): {
+    rows: RewardRelationshipProfileDTO[];
+    programVersions: RewardRelationshipProgramVersion[];
+    profile?: RewardRelationshipProfile;
+  } => {
+    const rows = input.relationshipProfilesSnapshot
+      ? input.relationshipProfilesSnapshot.map((row) => ({ ...row, profile: { ...row.profile } }))
+      : (() => {
+          const ids = [...new Set(input.relationshipProfileIds ?? [])];
+          if (ids.length === 0) return [];
+          if (ids.some((id) => !Number.isInteger(id) || id <= 0))
+            throw new Error('Relationship profile IDs must be positive integers');
+          const selected = db
+            .select()
+            .from(rewardRelationshipProfiles)
+            .where(inArray(rewardRelationshipProfiles.id, ids))
+            .all()
+            .sort((left, right) => ids.indexOf(left.id) - ids.indexOf(right.id));
+          if (selected.length !== ids.length)
+            throw new Error('One or more selected relationship profiles no longer exist');
+          return selected.map(toRewardRelationshipProfileDTO);
+        })();
+    if (rows.length > 1) throw new Error('One relationship profile may be applied per run');
+    const profile = rows[0]?.profile;
+    const programVersions = profile
+      ? (input.relationshipProgramVersionsSnapshot ?? relationshipProgramVersions()).filter(
+          (version) =>
+            version.programId === profile.programId &&
+            version.recordedAt.slice(0, 10) <= input.termsAsOf,
+        )
+      : [];
+    if (profile && programVersions.length === 0)
+      throw new Error(`No relationship program terms are known for ${profile.programId}`);
+    return { rows, programVersions, profile };
+  };
+
+  const accountTermsForRun = async (
+    input: RewardOptimizerRunInput,
+  ): Promise<RewardAccountTermsRecordDTO[]> => {
+    const rows = input.accountTermsSnapshot
+      ? input.accountTermsSnapshot.map((record) => parseRewardAccountTermsRecord(record))
+      : (
+          await Promise.all(input.accountIds.map((accountId) => listRewardAccountTerms(accountId)))
+        ).flat();
+    const selectedAccounts = new Set(input.accountIds);
+    if (rows.some((row) => !selectedAccounts.has(row.accountId)))
+      throw new Error('Account terms must belong to an account included in the run');
+    return rows;
+  };
+
+  const accountOffersForRun = async (
+    input: RewardOptimizerRunInput,
+  ): Promise<RewardAccountOfferDTO[]> => {
+    if (input.accountOffersSnapshot)
+      return input.accountOffersSnapshot.map((row) => ({
+        ...row,
+        offer: parseRewardAccountOffer(row.offer),
+        state: row.state ? parseRewardAccountOfferState(row.state) : null,
+      }));
+    const ids = [...new Set(input.accountOfferIds ?? [])];
+    if (ids.length === 0) return [];
+    const all = await listRewardAccountOffers();
+    const selected = ids.map((id) => all.find((row) => row.offer.id === id));
+    if (selected.some((row) => !row))
+      throw new Error('One or more selected account offers no longer exist');
+    const selectedAccounts = new Set(input.accountIds);
+    const rows = selected as RewardAccountOfferDTO[];
+    if (rows.some((row) => !selectedAccounts.has(row.offer.accountId)))
+      throw new Error('Account offers must belong to an account included in the run');
+    return rows;
+  };
+
   const cashFloorProfileForTimelines = (
     timelines: readonly RewardProductTimeline[],
   ): RewardValuationProfile | undefined => {
@@ -1707,6 +2200,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           .get(),
       )
       .filter((link): link is typeof accountProductLinks.$inferSelect => Boolean(link));
+    const accountTerms = await accountTermsForRun(input);
+    const accountOffers = await accountOffersForRun(input);
+    const relationshipContext = relationshipProfilesForRun(input);
     if (input.goal === 'one_other_card' || input.goal === 'acquisition') {
       productIds = [...new Set(input.candidateProductIds ?? [])];
       if (productIds.length === 0) throw new Error('Choose at least one candidate card');
@@ -1725,7 +2221,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       if (!product) throw new Error(`Unknown reward product: ${productId}`);
       return product;
     });
-    const productTimelines: RewardProductTimeline[] = productRecords.map((product) => {
+    let productTimelines: RewardProductTimeline[] = productRecords.map((product) => {
       const pinnedVersionId = pinnedVersions.get(product.id);
       if (pinnedVersionId) {
         const pinned = product.versions.find((version) => version.id === pinnedVersionId);
@@ -1739,7 +2235,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       if (link.pinnedVersionId && !currentPinnedVersions.has(link.productId))
         currentPinnedVersions.set(link.productId, link.pinnedVersionId);
     }
-    const currentProductTimelines: RewardProductTimeline[] =
+    let currentProductTimelines: RewardProductTimeline[] =
       input.goal !== 'current_cards'
         ? [...new Set(currentLinks.map((link) => link.productId))].map((productId) => {
             const product = loadRewardProduct(productId);
@@ -1754,6 +2250,44 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
             return { productId: product.id, versions: versionsKnownAsOf(product, input.termsAsOf) };
           })
         : [];
+    const termResolutions: RewardAccountTermsResolution[] = [];
+    const applyAccountTerms = (timelines: RewardProductTimeline[]): RewardProductTimeline[] =>
+      timelines.map((timeline) => {
+        const links = currentLinks.filter((link) => link.productId === timeline.productId);
+        const records = accountTerms.filter((record) => record.productId === timeline.productId);
+        if (records.length === 0 && !links.some((link) => link.variantId)) return timeline;
+        if (links.length > 1 && records.length > 0)
+          throw new Error(
+            `Account-specific terms for ${timeline.productId} require selecting one mapped account`,
+          );
+        const link = links[0];
+        if (!link) return timeline;
+        const mappedTimeline = link.variantId
+          ? {
+              ...timeline,
+              versions: timeline.versions.filter((version) => version.variantId === link.variantId),
+            }
+          : timeline;
+        const resolution = resolveRewardAccountTerms(
+          mappedTimeline,
+          records,
+          link.accountId,
+          input.projectionFrom,
+        );
+        termResolutions.push(resolution);
+        if (resolution.status === 'unavailable' || !resolution.effectiveProductVersion)
+          throw new Error(
+            resolution.issues.map((issue) => issue.message).join('; ') ||
+              `Account terms are unavailable for ${timeline.productId}`,
+          );
+        return {
+          productId: timeline.productId,
+          versions: [resolution.effectiveProductVersion],
+          pinnedVersionId: resolution.effectiveProductVersion.id,
+        };
+      });
+    if (input.goal === 'current_cards') productTimelines = applyAccountTerms(productTimelines);
+    else currentProductTimelines = applyAccountTerms(currentProductTimelines);
     const facts: Record<string, boolean | string | number> = {};
     for (const productId of [
       ...productTimelines.map((timeline) => timeline.productId),
@@ -1787,6 +2321,14 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       costTreatment: input.costTreatment ?? 'full',
       ...(selectedValuationProfiles.profile
         ? { valuationProfile: selectedValuationProfiles.profile }
+        : {}),
+      ...(input.maintainRelationship === true && relationshipContext.profile
+        ? {
+            relationship: {
+              programVersions: relationshipContext.programVersions,
+              profile: relationshipContext.profile,
+            },
+          }
         : {}),
     };
     const cashFloorContext = {
@@ -1892,6 +2434,39 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         warnings: optimized.warnings,
       };
     }
+    const accountOfferEvaluations = accountOffers.flatMap((row) => {
+      const resolution = termResolutions.find(
+        (candidate) =>
+          candidate.accountId === row.offer.accountId &&
+          candidate.productId === row.offer.productId,
+      );
+      const timeline = [...productTimelines, ...currentProductTimelines].find(
+        (candidate) => candidate.productId === row.offer.productId,
+      );
+      const offerProduct =
+        resolution?.effectiveProductVersion ??
+        timeline?.versions.find(
+          (version) =>
+            version.effectiveFrom <= input.projectionFrom &&
+            (!version.effectiveTo || version.effectiveTo >= input.projectionFrom),
+        ) ??
+        timeline?.versions.at(-1);
+      if (!offerProduct)
+        throw new Error(`No product terms are available for offer ${row.offer.id}`);
+      return evaluateRewardAccountOffers(
+        offerProduct,
+        spend,
+        [row.offer],
+        row.state ? [row.state] : [],
+        {
+          accountId: row.offer.accountId,
+          period: { from: input.projectionFrom, to: input.projectionTo },
+          ...(selectedValuationProfiles.profile
+            ? { valuationProfile: selectedValuationProfiles.profile }
+            : {}),
+        },
+      ).offers;
+    });
     const result: RewardOptimizerRunResult = {
       preview,
       products: productRecords.map((product) => rewardProductDTO(product)),
@@ -1902,6 +2477,22 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       cashFloorPortfolio,
       cashFloorBaselinePortfolio,
       acquisition,
+      relationship: {
+        engineVersion: 'relationship-rewards-v1',
+        maintained: input.maintainRelationship === true,
+        profiles: relationshipContext.rows,
+        programVersions: relationshipContext.programVersions,
+        evaluations: [
+          ...(portfolio.relationships ?? []),
+          ...(baselinePortfolio?.relationships ?? []),
+        ],
+      },
+      accountPrograms: {
+        terms: accountTerms,
+        termResolutions,
+        offers: accountOffers,
+        offerEvaluations: accountOfferEvaluations,
+      },
       valuationApplications: valuationApplicationsForPortfolio(portfolio),
       valuationProfiles: selectedValuationProfiles.rows.map(toRewardValuationProfileDTO),
       selectionRequirements: selectionRequirementsForTimelines(
@@ -1926,12 +2517,30 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         projectionTo: input.projectionTo,
         termsAsOf: input.termsAsOf,
         engineVersion:
-          input.goal === 'acquisition' ? 'rewards-acquisition-v1' : 'rewards-valuation-v1',
+          relationshipContext.rows.length > 0 || accountTerms.length > 0 || accountOffers.length > 0
+            ? 'relationship-rewards-v1'
+            : input.goal === 'acquisition'
+              ? 'rewards-acquisition-v1'
+              : 'rewards-valuation-v1',
         catalogHash: fnv1a64(
-          JSON.stringify({ productTimelines, currentProductTimelines, acquisition }),
+          JSON.stringify({
+            productTimelines,
+            currentProductTimelines,
+            acquisition,
+            relationship: relationshipContext,
+            accountTerms,
+            accountOffers,
+          }),
         ),
         // Persist the exact election context used by this immutable analysis.
-        request: { ...input, categoryElections },
+        request: {
+          ...input,
+          categoryElections,
+          relationshipProfilesSnapshot: relationshipContext.rows,
+          relationshipProgramVersionsSnapshot: relationshipContext.programVersions,
+          accountTermsSnapshot: accountTerms,
+          accountOffersSnapshot: accountOffers,
+        },
         result,
         label: input.label?.trim() ?? '',
       })
@@ -1978,16 +2587,23 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const rerunRewardOptimizerRun = async (
     id: number,
     termsAsOf = new Date().toISOString().slice(0, 10),
+    useCurrentState = false,
   ): Promise<RewardOptimizerRunDTO> => {
     const existing = db.select().from(optimizerRuns).where(eq(optimizerRuns.id, id)).get();
     if (!existing) throw new Error(`Optimizer run not found: ${id}`);
     const request = existing.request as RewardOptimizerRunInput;
     const rerunRequest = { ...request };
-    delete rerunRequest.categoryElections;
     const priorResult = existing.result as RewardOptimizerRunResult;
-    if (priorResult.acquisition?.profiles?.length) {
+    if (!useCurrentState && priorResult.acquisition?.profiles?.length) {
       rerunRequest.acquisitionProfilesSnapshot = priorResult.acquisition.profiles;
       delete rerunRequest.acquisitionProfileIds;
+    } else if (useCurrentState) {
+      delete rerunRequest.categoryElections;
+      delete rerunRequest.acquisitionProfilesSnapshot;
+      delete rerunRequest.relationshipProfilesSnapshot;
+      delete rerunRequest.relationshipProgramVersionsSnapshot;
+      delete rerunRequest.accountTermsSnapshot;
+      delete rerunRequest.accountOffersSnapshot;
     }
     return runRewardOptimizer({
       ...rerunRequest,
@@ -4056,7 +4672,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 12;
+  const EXPORT_VERSION = 13;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
@@ -4064,7 +4680,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // positions snapshots; v7 predates immutable import fingerprints; v9 adds
   // the card optimizer catalog, mappings, and saved runs; v10 adds category
   // mapping overrides; v11 adds effective-dated category elections; v12 adds
-  // acquisition application profiles.
+  // acquisition application profiles; v13 adds relationship evidence, account
+  // terms, and owned-account offers.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -4097,6 +4714,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     accountProductLinks: db.select().from(accountProductLinks).all(),
     accountRewardProfiles: db.select().from(accountRewardProfiles).all(),
     accountAcquisitionProfiles: db.select().from(accountAcquisitionProfiles).all(),
+    rewardRelationshipProfiles: db.select().from(rewardRelationshipProfiles).all(),
+    rewardRelationshipProgramVersions: db.select().from(rewardRelationshipProgramVersions).all(),
+    rewardRelationshipProfileAccounts: db.select().from(rewardRelationshipProfileAccounts).all(),
+    rewardRelationshipBalanceSamples: db.select().from(rewardRelationshipBalanceSamples).all(),
+    rewardAccountTermsRecords: db.select().from(rewardAccountTermsRecords).all(),
+    rewardAccountOffers: db.select().from(rewardAccountOffers).all(),
+    rewardAccountOfferStates: db.select().from(rewardAccountOfferStates).all(),
     optimizerRuns: db.select().from(optimizerRuns).all(),
     rewardCategoryOverrides: db.select().from(rewardCategoryOverrides).all(),
     rewardCategoryElections: db.select().from(rewardCategoryElections).all(),
@@ -4112,6 +4736,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       db.delete(rewardCategoryElections).run();
       db.delete(rewardCategoryOverrides).run();
       db.delete(accountAcquisitionProfiles).run();
+      db.delete(rewardAccountOfferStates).run();
+      db.delete(rewardAccountOffers).run();
+      db.delete(rewardAccountTermsRecords).run();
+      db.delete(rewardRelationshipBalanceSamples).run();
+      db.delete(rewardRelationshipProfileAccounts).run();
+      db.delete(rewardRelationshipProfiles).run();
+      db.delete(rewardRelationshipProgramVersions).run();
       db.delete(accountRewardProfiles).run();
       db.delete(accountProductLinks).run();
       db.delete(productVersionSources).run();
@@ -4241,6 +4872,32 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         bundle.accountAcquisitionProfiles,
       ))
         db.insert(accountAcquisitionProfiles).values(r).run();
+      for (const r of rows<typeof rewardRelationshipProfiles.$inferInsert>(
+        bundle.rewardRelationshipProfiles,
+      ))
+        db.insert(rewardRelationshipProfiles).values(r).run();
+      for (const r of rows<typeof rewardRelationshipProgramVersions.$inferInsert>(
+        bundle.rewardRelationshipProgramVersions,
+      ))
+        db.insert(rewardRelationshipProgramVersions).values(r).run();
+      for (const r of rows<typeof rewardRelationshipProfileAccounts.$inferInsert>(
+        bundle.rewardRelationshipProfileAccounts,
+      ))
+        db.insert(rewardRelationshipProfileAccounts).values(r).run();
+      for (const r of rows<typeof rewardRelationshipBalanceSamples.$inferInsert>(
+        bundle.rewardRelationshipBalanceSamples,
+      ))
+        db.insert(rewardRelationshipBalanceSamples).values(r).run();
+      for (const r of rows<typeof rewardAccountTermsRecords.$inferInsert>(
+        bundle.rewardAccountTermsRecords,
+      ))
+        db.insert(rewardAccountTermsRecords).values(r).run();
+      for (const r of rows<typeof rewardAccountOffers.$inferInsert>(bundle.rewardAccountOffers))
+        db.insert(rewardAccountOffers).values(r).run();
+      for (const r of rows<typeof rewardAccountOfferStates.$inferInsert>(
+        bundle.rewardAccountOfferStates,
+      ))
+        db.insert(rewardAccountOfferStates).values(r).run();
       for (const r of rows<typeof optimizerRuns.$inferInsert>(bundle.optimizerRuns))
         db.insert(optimizerRuns).values(r).run();
       for (const r of rows<typeof rewardCategoryOverrides.$inferInsert>(
@@ -4287,6 +4944,16 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     listRewardAcquisitionProfiles,
     saveRewardAcquisitionProfile,
     deleteRewardAcquisitionProfile,
+    listRewardRelationshipPrograms,
+    createRewardRelationshipProgramVersion,
+    listRewardRelationshipProfiles,
+    saveRewardRelationshipProfile,
+    deleteRewardRelationshipProfile,
+    listRewardAccountTerms,
+    createRewardAccountTerms,
+    listRewardAccountOffers,
+    createRewardAccountOffer,
+    saveRewardAccountOfferState,
     runRewardOptimizer,
     listRewardOptimizerRuns,
     getRewardOptimizerRun,

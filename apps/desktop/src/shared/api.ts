@@ -29,6 +29,14 @@ import type {
   RewardAcquisitionBonusStatus,
   RewardAcquisitionGoal,
   RewardAcquisitionOfferEvaluation,
+  RewardAccountOffer,
+  RewardAccountOfferEvaluation,
+  RewardAccountOfferState,
+  RewardAccountTermsRecord,
+  RewardAccountTermsResolution,
+  RewardRelationshipEvaluation,
+  RewardRelationshipProfile,
+  RewardRelationshipProgramVersion,
 } from '@shiso/core';
 
 export type {
@@ -105,6 +113,7 @@ export interface CreateCustomRewardProductInput extends CustomRewardProductVersi
 export interface AccountProductLinkDTO {
   accountId: number;
   productId: string;
+  variantId: string | null;
   pinnedVersionId: string | null;
   openedDate: string | null;
   label: string;
@@ -113,6 +122,7 @@ export interface AccountProductLinkDTO {
 
 export interface SetAccountProductLinkInput {
   productId: string;
+  variantId?: string | null;
   pinnedVersionId?: string | null;
   openedDate?: string | null;
   label?: string;
@@ -212,6 +222,30 @@ export interface SaveRewardAcquisitionProfileInput {
   notes?: string;
 }
 
+export interface RewardRelationshipProfileDTO {
+  id: number;
+  profile: RewardRelationshipProfile;
+  updatedAt: string;
+}
+
+export interface SaveRewardRelationshipProfileInput {
+  id?: number;
+  profile: RewardRelationshipProfile;
+}
+
+export type RewardAccountTermsRecordDTO = RewardAccountTermsRecord;
+export type CreateRewardAccountTermsRecordInput = RewardAccountTermsRecord;
+
+export interface RewardAccountOfferDTO {
+  offer: RewardAccountOffer;
+  state: RewardAccountOfferState | null;
+  createdAt: string;
+  updatedAt: string | null;
+}
+
+export type CreateRewardAccountOfferInput = RewardAccountOffer;
+export type SaveRewardAccountOfferStateInput = RewardAccountOfferState;
+
 export interface RewardSpendPreviewItemDTO {
   id: string;
   accountId: number;
@@ -257,7 +291,30 @@ export interface RewardOptimizerRunInput {
   acquisitionApplicationDate?: string;
   acquisitionMaxNewCards?: number;
   acquisitionMinimumMeaningfulGainMinor?: number;
+  /** Apply the selected relationship scenario only when the user explicitly maintains it. */
+  maintainRelationship?: boolean;
+  relationshipProfileIds?: number[];
+  relationshipProfilesSnapshot?: RewardRelationshipProfileDTO[];
+  relationshipProgramVersionsSnapshot?: RewardRelationshipProgramVersion[];
+  accountTermsSnapshot?: RewardAccountTermsRecordDTO[];
+  accountOfferIds?: string[];
+  accountOffersSnapshot?: RewardAccountOfferDTO[];
   label?: string;
+}
+
+export interface RewardRelationshipRunResult {
+  engineVersion: string;
+  maintained: boolean;
+  profiles: RewardRelationshipProfileDTO[];
+  programVersions: RewardRelationshipProgramVersion[];
+  evaluations: RewardRelationshipEvaluation[];
+}
+
+export interface RewardAccountProgramsRunResult {
+  terms: RewardAccountTermsRecordDTO[];
+  termResolutions: RewardAccountTermsResolution[];
+  offers: RewardAccountOfferDTO[];
+  offerEvaluations: RewardAccountOfferEvaluation[];
 }
 
 export interface RewardAcquisitionRunSelection {
@@ -308,6 +365,10 @@ export interface RewardOptimizerRunResult {
   valuationApplications?: RewardValuationApplication[];
   /** Acquisition economics and eligibility facts captured with this run. */
   acquisition?: RewardAcquisitionRunResult;
+  /** Exact private evidence and immutable program terms used by this saved run. */
+  relationship?: RewardRelationshipRunResult;
+  /** Exact account overrides and owned-account offer state used by this saved run. */
+  accountPrograms?: RewardAccountProgramsRunResult;
 }
 
 export interface RewardOptimizerRunDTO {
@@ -822,6 +883,13 @@ export interface ExportBundle {
   accountProductLinks?: unknown[];
   accountRewardProfiles?: unknown[];
   accountAcquisitionProfiles?: unknown[];
+  rewardRelationshipProfiles?: unknown[];
+  rewardRelationshipProgramVersions?: unknown[];
+  rewardRelationshipProfileAccounts?: unknown[];
+  rewardRelationshipBalanceSamples?: unknown[];
+  rewardAccountTermsRecords?: unknown[];
+  rewardAccountOffers?: unknown[];
+  rewardAccountOfferStates?: unknown[];
   optimizerRuns?: unknown[];
   rewardCategoryOverrides?: unknown[];
   rewardCategoryElections?: unknown[];
@@ -875,6 +943,24 @@ export interface ShisoApi {
     input: SaveRewardAcquisitionProfileInput,
   ): Promise<RewardAcquisitionProfileDTO>;
   deleteRewardAcquisitionProfile(id: number): Promise<void>;
+  listRewardRelationshipPrograms(): Promise<RewardRelationshipProgramVersion[]>;
+  createRewardRelationshipProgramVersion(
+    input: RewardRelationshipProgramVersion,
+  ): Promise<RewardRelationshipProgramVersion>;
+  listRewardRelationshipProfiles(): Promise<RewardRelationshipProfileDTO[]>;
+  saveRewardRelationshipProfile(
+    input: SaveRewardRelationshipProfileInput,
+  ): Promise<RewardRelationshipProfileDTO>;
+  deleteRewardRelationshipProfile(id: number): Promise<void>;
+  listRewardAccountTerms(accountId?: number): Promise<RewardAccountTermsRecordDTO[]>;
+  createRewardAccountTerms(
+    input: CreateRewardAccountTermsRecordInput,
+  ): Promise<RewardAccountTermsRecordDTO>;
+  listRewardAccountOffers(accountId?: number): Promise<RewardAccountOfferDTO[]>;
+  createRewardAccountOffer(input: CreateRewardAccountOfferInput): Promise<RewardAccountOfferDTO>;
+  saveRewardAccountOfferState(
+    input: SaveRewardAccountOfferStateInput,
+  ): Promise<RewardAccountOfferDTO>;
   /** Evaluate and persist a versioned baseline optimizer run. */
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
@@ -885,7 +971,11 @@ export interface ShisoApi {
   ): Promise<RewardOptimizerRunDTO>;
   deleteRewardOptimizerRun(id: number): Promise<void>;
   /** Re-run a saved request with the current catalog terms as a new immutable run. */
-  rerunRewardOptimizerRun(id: number, termsAsOf?: string): Promise<RewardOptimizerRunDTO>;
+  rerunRewardOptimizerRun(
+    id: number,
+    termsAsOf?: string,
+    useCurrentState?: boolean,
+  ): Promise<RewardOptimizerRunDTO>;
 
   // Adapters
   listAdapters(): Promise<AdapterDTO[]>;
@@ -1059,6 +1149,16 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'listRewardAcquisitionProfiles',
   'saveRewardAcquisitionProfile',
   'deleteRewardAcquisitionProfile',
+  'listRewardRelationshipPrograms',
+  'createRewardRelationshipProgramVersion',
+  'listRewardRelationshipProfiles',
+  'saveRewardRelationshipProfile',
+  'deleteRewardRelationshipProfile',
+  'listRewardAccountTerms',
+  'createRewardAccountTerms',
+  'listRewardAccountOffers',
+  'createRewardAccountOffer',
+  'saveRewardAccountOfferState',
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',

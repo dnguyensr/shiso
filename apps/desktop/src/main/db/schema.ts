@@ -572,6 +572,168 @@ export const accountAcquisitionProfiles = sqliteTable(
   }),
 );
 
+export const rewardRelationshipProgramVersions = sqliteTable(
+  'reward_relationship_program_versions',
+  {
+    id: text('id').primaryKey(),
+    programId: text('program_id').notNull(),
+    terms: text('terms', { mode: 'json' }).notNull(),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({ byProgram: index('idx_reward_relationship_program_versions_program').on(t.programId) }),
+);
+
+export const rewardRelationshipProfiles = sqliteTable(
+  'reward_relationship_profiles',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    profileKey: text('profile_key').notNull().unique(),
+    programId: text('program_id').notNull(),
+    programVersionId: text('program_version_id'),
+    effectiveFrom: text('effective_from').notNull(),
+    effectiveTo: text('effective_to'),
+    ownershipScope: text('ownership_scope', { enum: ['individual', 'household'] }).notNull(),
+    evidenceMode: text('evidence_mode', {
+      enum: ['linked_accounts', 'manual_balance', 'issuer_reported_tier'],
+    }).notNull(),
+    balanceMinor: integer('balance_minor'),
+    currency: text('currency'),
+    measurementDate: text('measurement_date'),
+    issuerTierId: text('issuer_tier_id'),
+    notes: text('notes').notNull().default(''),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    byProgram: index('idx_reward_relationship_profiles_program').on(t.programId, t.effectiveFrom),
+  }),
+);
+
+export const rewardRelationshipProfileAccounts = sqliteTable(
+  'reward_relationship_profile_accounts',
+  {
+    profileId: integer('profile_id')
+      .notNull()
+      .references(() => rewardRelationshipProfiles.id, { onDelete: 'cascade' }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+  },
+  (t) => ({
+    pk: uniqueIndex('uniq_reward_relationship_profile_account').on(t.profileId, t.accountId),
+  }),
+);
+
+export const rewardRelationshipBalanceSamples = sqliteTable(
+  'reward_relationship_balance_samples',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    profileId: integer('profile_id')
+      .notNull()
+      .references(() => rewardRelationshipProfiles.id, { onDelete: 'cascade' }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    accountKind: text('account_kind').notNull(),
+    currency: text('currency').notNull(),
+    date: text('sample_date').notNull(),
+    balanceMinor: integer('balance_minor').notNull(),
+  },
+  (t) => ({
+    uniqueSample: uniqueIndex('uniq_reward_relationship_sample').on(
+      t.profileId,
+      t.accountId,
+      t.date,
+    ),
+    byProfileDate: index('idx_reward_relationship_samples_profile_date').on(t.profileId, t.date),
+  }),
+);
+
+export const rewardAccountTermsRecords = sqliteTable(
+  'reward_account_terms_records',
+  {
+    id: text('id').primaryKey(),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => paymentProducts.id, { onDelete: 'restrict' }),
+    variantId: text('variant_id'),
+    effectiveFrom: text('effective_from').notNull(),
+    effectiveTo: text('effective_to'),
+    observedAt: text('observed_at').notNull(),
+    recordedAt: text('recorded_at').notNull(),
+    provenance: text('provenance', { enum: ['issuer_document', 'user_supplied'] }).notNull(),
+    source: text('source', { mode: 'json' }),
+    accountOpenedDate: text('account_opened_date'),
+    cardmemberYearAnchorDate: text('cardmember_year_anchor_date'),
+    notes: text('notes').notNull().default(''),
+    overrides: text('overrides', { mode: 'json' }).notNull().default('[]'),
+  },
+  (t) => ({
+    byAccountDate: index('idx_reward_account_terms_account_date').on(
+      t.accountId,
+      t.productId,
+      t.effectiveFrom,
+    ),
+  }),
+);
+
+export const rewardAccountOffers = sqliteTable(
+  'reward_account_offers',
+  {
+    id: text('id').primaryKey(),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => paymentProducts.id, { onDelete: 'restrict' }),
+    terms: text('terms', { mode: 'json' }).notNull(),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({ byAccount: index('idx_reward_account_offers_account').on(t.accountId, t.productId) }),
+);
+
+export const rewardAccountOfferStates = sqliteTable(
+  'reward_account_offer_states',
+  {
+    offerId: text('offer_id')
+      .primaryKey()
+      .references(() => rewardAccountOffers.id, { onDelete: 'cascade' }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    received: text('received', { enum: ['unknown', 'no', 'yes'] })
+      .notNull()
+      .default('unknown'),
+    accepted: text('accepted', { enum: ['unknown', 'no', 'yes'] })
+      .notNull()
+      .default('unknown'),
+    acceptedAt: text('accepted_at'),
+    activated: text('activated', { enum: ['unknown', 'no', 'yes'] })
+      .notNull()
+      .default('unknown'),
+    activatedAt: text('activated_at'),
+    payoutStatus: text('payout_status', {
+      enum: ['unknown', 'not_received', 'received'],
+    })
+      .notNull()
+      .default('unknown'),
+    payoutReceivedDate: text('payout_received_date'),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({ byAccount: index('idx_reward_account_offer_states_account').on(t.accountId) }),
+);
+
 export const optimizerRuns = sqliteTable(
   'optimizer_runs',
   {
@@ -701,3 +863,11 @@ export type CatalogSource = typeof catalogSources.$inferSelect;
 export type AccountProductLink = typeof accountProductLinks.$inferSelect;
 export type AccountRewardProfile = typeof accountRewardProfiles.$inferSelect;
 export type OptimizerRun = typeof optimizerRuns.$inferSelect;
+export type RewardRelationshipProfileRow = typeof rewardRelationshipProfiles.$inferSelect;
+export type RewardRelationshipProgramVersionRow =
+  typeof rewardRelationshipProgramVersions.$inferSelect;
+export type RewardRelationshipBalanceSampleRow =
+  typeof rewardRelationshipBalanceSamples.$inferSelect;
+export type RewardAccountTermsRecordRow = typeof rewardAccountTermsRecords.$inferSelect;
+export type RewardAccountOfferRow = typeof rewardAccountOffers.$inferSelect;
+export type RewardAccountOfferStateRow = typeof rewardAccountOfferStates.$inferSelect;

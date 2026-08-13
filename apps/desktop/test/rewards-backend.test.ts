@@ -438,7 +438,7 @@ describe('credit-card rewards backend', () => {
     const listed = await backend.listRewardCategoryOverrides();
     expect(listed).toHaveLength(2);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(12);
+    expect(bundle.version).toBe(13);
     expect(bundle.rewardCategoryOverrides).toHaveLength(2);
 
     await backend.deleteRewardCategoryOverride(updated.id);
@@ -529,7 +529,7 @@ describe('credit-card rewards backend', () => {
       includeCosts: false,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(12);
+    expect(bundle.version).toBe(13);
     expect(bundle.rewardCategoryElections).toHaveLength(1);
     const savedRequest = (
       bundle.optimizerRuns?.[0] as { request?: { categoryElections?: unknown[] } }
@@ -573,6 +573,195 @@ describe('credit-card rewards backend', () => {
     await backend.deleteRewardOptimizerRun(run.id);
     expect(await backend.getRewardOptimizerRun(run.id)).toBeNull();
     expect(await backend.getRewardOptimizerRun(rerun.id)).not.toBeNull();
+  });
+
+  it('persists and snapshots relationship terms, account overrides, and retention offers', async () => {
+    const card = await backend.createAccount({ name: 'Relationship card', type: 'credit_card' });
+    const checking = await backend.createAccount({
+      name: 'Relationship checking',
+      type: 'checking',
+    });
+    const custom = await backend.createCustomRewardProduct({
+      issuer: 'Local Fixture Bank',
+      displayName: 'Relationship Cash Card',
+      effectiveFrom: '2026-01-01',
+      baselineRateBps: 200,
+    });
+    await backend.setAccountProductLink(card.id, {
+      productId: custom.id,
+      openedDate: '2025-04-17',
+    });
+    await backend.createTransaction({
+      accountId: card.id,
+      postedDate: '2026-06-15',
+      amount: -10_000,
+      description: 'Relationship purchase',
+    });
+    const version = custom.versions[0]!;
+    const rule = version.rules[0]!;
+    await backend.createRewardRelationshipProgramVersion({
+      id: 'local-relationship-v1',
+      programId: 'local-relationship',
+      displayName: 'Local relationship program',
+      effectiveFrom: '2026-01-01',
+      recordedAt: '2026-01-01T00:00:00Z',
+      region: 'US',
+      currency: 'USD',
+      ownershipScope: 'individual',
+      qualifyingAccountKinds: ['checking'],
+      measurementPolicy: { method: 'current_balance' },
+      tiers: [
+        { id: 'base', label: 'Base', minimumBalanceMinor: 0, benefits: [] },
+        {
+          id: 'boosted',
+          label: 'Boosted',
+          minimumBalanceMinor: 100_000,
+          benefits: [
+            {
+              id: 'double-base',
+              kind: 'reward_multiplier',
+              productId: custom.id,
+              priority: 1,
+              ruleIds: [rule.id],
+              multiplier: { numerator: 2, denominator: 1 },
+            },
+          ],
+        },
+      ],
+      dataQuality: 'user_supplied',
+    });
+    const profile = await backend.saveRewardRelationshipProfile({
+      profile: {
+        id: 'local-profile',
+        programId: 'local-relationship',
+        programVersionId: 'local-relationship-v1',
+        effectiveFrom: '2026-01-01',
+        ownershipScope: 'individual',
+        evidenceMode: 'linked_accounts',
+        accountIds: [checking.id],
+        balanceSamples: [
+          {
+            accountId: checking.id,
+            accountKind: 'checking',
+            currency: 'USD',
+            date: '2026-06-01',
+            balanceMinor: 200_000,
+          },
+        ],
+      },
+    });
+    await backend.createRewardAccountTerms({
+      id: 'card-terms-v1',
+      accountId: card.id,
+      productId: custom.id,
+      effectiveFrom: '2026-01-01',
+      observedAt: '2026-01-02T00:00:00Z',
+      recordedAt: '2026-01-02T00:00:00Z',
+      provenance: 'user_supplied',
+      accountOpenedDate: '2025-04-17',
+      overrides: [
+        {
+          id: 'three-percent',
+          kind: 'rule_earn_rate',
+          ruleId: rule.id,
+          earnRate: { numerator: 3, denominator: 100 },
+          provenance: 'user_supplied',
+          observedAt: '2026-01-02T00:00:00Z',
+          effectiveFrom: '2026-01-01',
+        },
+      ],
+    });
+    await backend.createRewardAccountOffer({
+      id: 'retention-credit',
+      accountId: card.id,
+      productId: custom.id,
+      kind: 'retention',
+      label: 'Retention credit',
+      effectiveFrom: '2026-01-01',
+      effectiveTo: '2026-12-31',
+      windowAnchor: 'effective_from',
+      spendWindowDays: 365,
+      minimumSpendMinor: 10_000,
+      payout: { kind: 'statement_credit', amountMinor: 5_000 },
+      acceptanceRequired: false,
+      activationRequired: false,
+      stackingGroupId: 'retention',
+      stacking: 'stackable',
+      spendPolicy: 'exclusive',
+      priority: 1,
+      provenance: 'user_supplied',
+      observedAt: '2026-01-02T00:00:00Z',
+    });
+    await backend.saveRewardAccountOfferState({
+      offerId: 'retention-credit',
+      accountId: card.id,
+      received: 'yes',
+      accepted: 'unknown',
+      activated: 'unknown',
+      payoutStatus: 'not_received',
+    });
+
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-01-01',
+      observationTo: '2026-12-31',
+      projectionFrom: '2026-01-01',
+      projectionTo: '2026-12-31',
+      termsAsOf: '9999-12-31',
+      accountIds: [card.id],
+      relationshipProfileIds: [profile.id],
+      maintainRelationship: true,
+      accountOfferIds: ['retention-credit'],
+      includeCosts: false,
+    });
+    expect(run.engineVersion).toBe('relationship-rewards-v1');
+    expect(run.result.portfolio.grossRewardMinor).toBe(600);
+    expect(run.result.relationship).toMatchObject({
+      maintained: true,
+      engineVersion: 'relationship-rewards-v1',
+    });
+    expect(run.result.relationship?.evaluations[0]?.tierTimeline[0]?.tierId).toBe('boosted');
+    expect(run.result.accountPrograms?.terms[0]?.id).toBe('card-terms-v1');
+    expect(run.result.accountPrograms?.offerEvaluations[0]?.payoutValueMinor).toBe(5_000);
+
+    await backend.deleteRewardRelationshipProfile(profile.id);
+    await backend.saveRewardAccountOfferState({
+      offerId: 'retention-credit',
+      accountId: card.id,
+      received: 'yes',
+      accepted: 'unknown',
+      activated: 'unknown',
+      payoutStatus: 'received',
+      payoutReceivedDate: '2026-07-01',
+    });
+    const rerun = await backend.rerunRewardOptimizerRun(run.id, '9999-12-31');
+    expect(rerun.id).not.toBe(run.id);
+    expect(rerun.result.portfolio.grossRewardMinor).toBe(600);
+    expect(rerun.result.accountPrograms?.offerEvaluations[0]?.status).not.toBe('paid');
+    await expect(backend.rerunRewardOptimizerRun(run.id, '9999-12-31', true)).rejects.toThrow(
+      /relationship profiles no longer exist/i,
+    );
+    expect((await backend.getRewardOptimizerRun(run.id))?.result).toEqual(run.result);
+
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(13);
+    expect(bundle.rewardRelationshipProgramVersions).toHaveLength(1);
+    expect(bundle.rewardAccountTermsRecords).toHaveLength(1);
+    expect(bundle.rewardAccountOffers).toHaveLength(1);
+    expect(bundle.rewardAccountOfferStates).toHaveLength(1);
+    await backend.deleteAccount(card.id);
+    expect(await backend.getAccountProductLink(card.id)).toBeNull();
+    expect(await backend.listRewardAccountTerms(card.id)).toHaveLength(0);
+    expect(await backend.listRewardAccountOffers(card.id)).toHaveLength(0);
+    expect(await backend.getRewardOptimizerRun(run.id)).not.toBeNull();
+    await backend.importData(bundle);
+    expect(await backend.listRewardAccountTerms(card.id)).toHaveLength(1);
+    expect((await backend.listRewardAccountOffers(card.id))[0]?.state?.payoutStatus).toBe(
+      'received',
+    );
+    expect(await backend.getRewardOptimizerRun(run.id)).not.toBeNull();
+
+    await backend.deleteAccount(checking.id);
   });
 
   it('creates a custom legacy product and preserves appended terms versions', async () => {
@@ -700,7 +889,7 @@ describe('credit-card rewards backend', () => {
     expect(await backend.listRewardAcquisitionProfiles(account.id)).toHaveLength(1);
     expect(await backend.listRewardAcquisitionProfiles()).toHaveLength(1);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(12);
+    expect(bundle.version).toBe(13);
     expect(bundle.accountAcquisitionProfiles).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: profile.id, productId: product.id })]),
     );

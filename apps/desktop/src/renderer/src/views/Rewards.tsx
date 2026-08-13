@@ -8,6 +8,7 @@ import type {
   RewardCategoryOverrideScope,
   RewardProductDTO,
   RewardAcquisitionProfileDTO,
+  RewardAccountOfferDTO,
 } from '../../../shared/api';
 import type {
   RewardAcquisitionApplicationStatus,
@@ -18,6 +19,10 @@ import type {
   RewardRatio,
   RewardSelectionStatus,
   RewardSpendEligibility,
+  RewardRelationshipProfile,
+  RewardRelationshipProgramVersion,
+  RewardAccountOffer,
+  RewardAccountTermsRecord,
 } from '@shiso/core';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
@@ -153,6 +158,22 @@ export default function Rewards() {
     queryKey: ['rewardAcquisitionProfiles'],
     queryFn: () => api.listRewardAcquisitionProfiles(),
   });
+  const relationshipPrograms = useQuery({
+    queryKey: ['rewardRelationshipPrograms'],
+    queryFn: () => api.listRewardRelationshipPrograms(),
+  });
+  const relationshipProfiles = useQuery({
+    queryKey: ['rewardRelationshipProfiles'],
+    queryFn: () => api.listRewardRelationshipProfiles(),
+  });
+  const accountTerms = useQuery({
+    queryKey: ['rewardAccountTerms'],
+    queryFn: () => api.listRewardAccountTerms(),
+  });
+  const accountOffers = useQuery({
+    queryKey: ['rewardAccountOffers'],
+    queryFn: () => api.listRewardAccountOffers(),
+  });
   const cardAccounts = useMemo(
     () =>
       (accounts.data ?? []).filter(
@@ -177,6 +198,24 @@ export default function Rewards() {
   const [acquisitionMinimumGain, setAcquisitionMinimumGain] = useState('');
   const [acquisitionOfferIds, setAcquisitionOfferIds] = useState<Record<string, string>>({});
   const [selectedAcquisitionProfileIds, setSelectedAcquisitionProfileIds] = useState<number[]>([]);
+  const [selectedRelationshipProfileId, setSelectedRelationshipProfileId] = useState('');
+  const [maintainRelationship, setMaintainRelationship] = useState(false);
+  const [selectedAccountOfferIds, setSelectedAccountOfferIds] = useState<string[]>([]);
+  const [relationshipProgramJson, setRelationshipProgramJson] = useState('');
+  const [relationshipForm, setRelationshipForm] = useState({
+    programId: '',
+    evidenceMode: 'issuer_reported_tier' as RewardRelationshipProfile['evidenceMode'],
+    ownershipScope: 'individual' as 'individual' | 'household',
+    effectiveFrom: isoToday(),
+    tierId: '',
+    measurementDate: isoToday(),
+    manualBalance: '',
+    currency: 'USD',
+    linkedAccountIds: [] as number[],
+    linkedBalancesJson: '{}',
+  });
+  const [accountTermsJson, setAccountTermsJson] = useState('');
+  const [accountOfferJson, setAccountOfferJson] = useState('');
   const [acquisitionProfileForm, setAcquisitionProfileForm] = useState({
     productId: '',
     offerId: '',
@@ -323,6 +362,15 @@ export default function Rewards() {
     }
   }, [candidatesInitialized, products.data]);
   useEffect(() => {
+    const program = relationshipPrograms.data?.[0];
+    if (!relationshipForm.programId && program)
+      setRelationshipForm((current) => ({
+        ...current,
+        programId: program.programId,
+        tierId: program.tiers[0]?.id ?? '',
+      }));
+  }, [relationshipForm.programId, relationshipPrograms.data]);
+  useEffect(() => {
     if (goal !== 'acquisition' || acquisitionProducts.length === 0) return;
     setCandidateIds((current) => {
       const valid = new Set(acquisitionProducts.map((product) => product.id));
@@ -390,6 +438,11 @@ export default function Rewards() {
                 : {}),
             }
           : {}),
+        maintainRelationship,
+        relationshipProfileIds: selectedRelationshipProfileId
+          ? [Number(selectedRelationshipProfileId)]
+          : undefined,
+        accountOfferIds: selectedAccountOfferIds.length > 0 ? selectedAccountOfferIds : undefined,
         valuationProfileIds: selectedValuationProfileId
           ? [Number(selectedValuationProfileId)]
           : undefined,
@@ -524,6 +577,123 @@ export default function Rewards() {
       );
       acquisitionProfiles.refetch();
     },
+  });
+  const createRelationshipProgramMutation = useMutation({
+    mutationFn: () => {
+      const parsed: unknown = JSON.parse(relationshipProgramJson);
+      return api.createRewardRelationshipProgramVersion(parsed as RewardRelationshipProgramVersion);
+    },
+    onSuccess: (program) => {
+      setRelationshipForm((current) => ({ ...current, programId: program.programId }));
+      setRelationshipProgramJson('');
+      relationshipPrograms.refetch();
+    },
+  });
+  const saveRelationshipProfileMutation = useMutation({
+    mutationFn: () => {
+      const program = (relationshipPrograms.data ?? [])
+        .filter((candidate) => candidate.programId === relationshipForm.programId)
+        .sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom))[0];
+      if (!program) throw new Error('Choose a relationship program');
+      const common = {
+        id: `relationship-${Date.now()}`,
+        programId: program.programId,
+        programVersionId: program.id,
+        effectiveFrom: relationshipForm.effectiveFrom,
+        ownershipScope: relationshipForm.ownershipScope,
+      } as const;
+      let profile: RewardRelationshipProfile;
+      if (relationshipForm.evidenceMode === 'issuer_reported_tier') {
+        profile = {
+          ...common,
+          evidenceMode: 'issuer_reported_tier',
+          tierId: relationshipForm.tierId,
+          measurementDate: relationshipForm.measurementDate,
+        };
+      } else if (relationshipForm.evidenceMode === 'manual_balance') {
+        const balanceMinor = parseAmountToMinor(relationshipForm.manualBalance);
+        if (balanceMinor === null) throw new Error('Enter a valid relationship balance');
+        profile = {
+          ...common,
+          evidenceMode: 'manual_balance',
+          balanceMinor,
+          currency: relationshipForm.currency,
+          measurementDate: relationshipForm.measurementDate,
+        };
+      } else {
+        const raw: unknown = JSON.parse(relationshipForm.linkedBalancesJson);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+          throw new Error('Linked balances must be a JSON object keyed by account ID');
+        const balances = raw as Record<string, string | number>;
+        profile = {
+          ...common,
+          evidenceMode: 'linked_accounts',
+          accountIds: relationshipForm.linkedAccountIds,
+          balanceSamples: relationshipForm.linkedAccountIds.map((accountId) => {
+            const account = (accounts.data ?? []).find((candidate) => candidate.id === accountId);
+            const balanceMinor = parseAmountToMinor(String(balances[String(accountId)] ?? ''));
+            if (balanceMinor === null)
+              throw new Error(`Enter a linked balance for account ${accountId}`);
+            const supportedKinds = new Set([
+              'checking',
+              'savings',
+              'investment',
+              'retirement',
+              'cash_management',
+            ]);
+            return {
+              accountId,
+              accountKind: supportedKinds.has(account?.type ?? '')
+                ? (account!.type as
+                    'checking' | 'savings' | 'investment' | 'retirement' | 'cash_management')
+                : ('other' as const),
+              currency: account?.currency ?? relationshipForm.currency,
+              date: relationshipForm.measurementDate,
+              balanceMinor,
+            };
+          }),
+        };
+      }
+      return api.saveRewardRelationshipProfile({ profile });
+    },
+    onSuccess: (profile) => {
+      setSelectedRelationshipProfileId(String(profile.id));
+      relationshipProfiles.refetch();
+    },
+  });
+  const createAccountTermsMutation = useMutation({
+    mutationFn: () =>
+      api.createRewardAccountTerms(JSON.parse(accountTermsJson) as RewardAccountTermsRecord),
+    onSuccess: () => {
+      setAccountTermsJson('');
+      accountTerms.refetch();
+    },
+  });
+  const createAccountOfferMutation = useMutation({
+    mutationFn: () =>
+      api.createRewardAccountOffer(JSON.parse(accountOfferJson) as RewardAccountOffer),
+    onSuccess: (row: RewardAccountOfferDTO) => {
+      setAccountOfferJson('');
+      setSelectedAccountOfferIds((current) => [...new Set([...current, row.offer.id])]);
+      accountOffers.refetch();
+    },
+  });
+  const saveAccountOfferStateMutation = useMutation({
+    mutationFn: (row: RewardAccountOfferDTO) =>
+      api.saveRewardAccountOfferState({
+        offerId: row.offer.id,
+        accountId: row.offer.accountId,
+        received: 'yes',
+        accepted: row.offer.acceptanceRequired ? 'yes' : 'unknown',
+        ...(row.offer.acceptanceRequired ? { acceptedAt: isoToday() } : {}),
+        activated: row.offer.activationRequired ? 'yes' : 'unknown',
+        ...(row.offer.activationRequired ? { activatedAt: isoToday() } : {}),
+        payoutStatus: row.state?.payoutStatus ?? 'not_received',
+        ...(row.state?.payoutReceivedDate
+          ? { payoutReceivedDate: row.state.payoutReceivedDate }
+          : {}),
+      }),
+    onSuccess: () => accountOffers.refetch(),
   });
   const customMutation = useMutation({
     mutationFn: () => {
@@ -1443,6 +1613,264 @@ export default function Rewards() {
           )}
         </Card>
 
+        <Card title="Relationship and account-specific rewards">
+          <p className="text-sm text-slate-500">
+            Relationship balances and offer details stay on this device. Including a relationship is
+            a scenario assumption, not a recommendation to move money or increase assets.
+          </p>
+          <div className="mt-4 grid gap-3 md:grid-cols-4">
+            <Field label="Relationship program">
+              <select
+                className={inputClass}
+                value={relationshipForm.programId}
+                onChange={(event) => {
+                  const program = (relationshipPrograms.data ?? []).find(
+                    (candidate) => candidate.programId === event.target.value,
+                  );
+                  setRelationshipForm((current) => ({
+                    ...current,
+                    programId: event.target.value,
+                    tierId: program?.tiers[0]?.id ?? '',
+                  }));
+                }}
+              >
+                <option value="">Choose a program</option>
+                {(relationshipPrograms.data ?? []).map((program) => (
+                  <option key={program.id} value={program.programId}>
+                    {program.displayName} · {program.effectiveFrom}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Evidence method">
+              <select
+                className={inputClass}
+                value={relationshipForm.evidenceMode}
+                onChange={(event) =>
+                  setRelationshipForm((current) => ({
+                    ...current,
+                    evidenceMode: event.target.value as RewardRelationshipProfile['evidenceMode'],
+                  }))
+                }
+              >
+                <option value="issuer_reported_tier">Issuer-reported tier</option>
+                <option value="manual_balance">Manual balance</option>
+                <option value="linked_accounts">Linked accounts</option>
+              </select>
+            </Field>
+            {relationshipForm.evidenceMode === 'issuer_reported_tier' && (
+              <Field label="Reported tier">
+                <select
+                  className={inputClass}
+                  value={relationshipForm.tierId}
+                  onChange={(event) =>
+                    setRelationshipForm((current) => ({ ...current, tierId: event.target.value }))
+                  }
+                >
+                  {(relationshipPrograms.data ?? [])
+                    .filter((program) => program.programId === relationshipForm.programId)
+                    .flatMap((program) => program.tiers)
+                    .map((tier) => (
+                      <option key={tier.id} value={tier.id}>
+                        {tier.label}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+            )}
+            {relationshipForm.evidenceMode === 'manual_balance' && (
+              <Field label="Qualifying balance ($)">
+                <input
+                  className={inputClass}
+                  value={relationshipForm.manualBalance}
+                  onChange={(event) =>
+                    setRelationshipForm((current) => ({
+                      ...current,
+                      manualBalance: event.target.value,
+                    }))
+                  }
+                />
+              </Field>
+            )}
+            <Field label="Measurement date">
+              <input
+                className={inputClass}
+                type="date"
+                value={relationshipForm.measurementDate}
+                onChange={(event) =>
+                  setRelationshipForm((current) => ({
+                    ...current,
+                    measurementDate: event.target.value,
+                  }))
+                }
+              />
+            </Field>
+          </div>
+          {relationshipForm.evidenceMode === 'linked_accounts' && (
+            <div className="mt-3 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+              <p className="text-xs font-medium">Choose only accounts included by issuer terms</p>
+              <div className="mt-2 flex flex-wrap gap-3 text-sm">
+                {(accounts.data ?? [])
+                  .filter((account) => !cardAccounts.some((card) => card.id === account.id))
+                  .map((account) => (
+                    <label key={account.id} className="inline-flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={relationshipForm.linkedAccountIds.includes(account.id)}
+                        onChange={() =>
+                          setRelationshipForm((current) => ({
+                            ...current,
+                            linkedAccountIds: current.linkedAccountIds.includes(account.id)
+                              ? current.linkedAccountIds.filter((id) => id !== account.id)
+                              : [...current.linkedAccountIds, account.id],
+                          }))
+                        }
+                      />
+                      {account.name}
+                    </label>
+                  ))}
+              </div>
+              <Field label='Balances JSON, for example {"12":"25000.00"}'>
+                <textarea
+                  className={inputClass}
+                  value={relationshipForm.linkedBalancesJson}
+                  onChange={(event) =>
+                    setRelationshipForm((current) => ({
+                      ...current,
+                      linkedBalancesJson: event.target.value,
+                    }))
+                  }
+                />
+              </Field>
+            </div>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <Button
+              disabled={saveRelationshipProfileMutation.isPending || !relationshipForm.programId}
+              onClick={() => saveRelationshipProfileMutation.mutate()}
+            >
+              Save relationship evidence
+            </Button>
+            <select
+              className={inputClass}
+              value={selectedRelationshipProfileId}
+              onChange={(event) => setSelectedRelationshipProfileId(event.target.value)}
+              aria-label="Relationship profile for optimizer run"
+            >
+              <option value="">No relationship profile</option>
+              {(relationshipProfiles.data ?? []).map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.profile.programId} · {row.profile.evidenceMode} · {row.profile.effectiveFrom}
+                </option>
+              ))}
+            </select>
+            <label className="inline-flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={maintainRelationship}
+                onChange={(event) => setMaintainRelationship(event.target.checked)}
+              />
+              Maintain this relationship in the comparison scenario
+            </label>
+          </div>
+          {saveRelationshipProfileMutation.isError && (
+            <p className="mt-2 text-xs text-rose-600">
+              {String(saveRelationshipProfileMutation.error)}
+            </p>
+          )}
+          <details className="mt-4 rounded-lg border border-dashed border-slate-300 p-3 dark:border-slate-700">
+            <summary className="cursor-pointer text-sm font-medium">
+              Advanced local terms entry
+            </summary>
+            <p className="mt-2 text-xs text-slate-500">
+              Add a validated relationship-program version, immutable account terms record, or
+              targeted/retention offer as JSON. User-supplied provenance remains visible in results.
+            </p>
+            <div className="mt-3 grid gap-3 lg:grid-cols-3">
+              <Field label="Relationship program JSON">
+                <textarea
+                  className={inputClass}
+                  value={relationshipProgramJson}
+                  onChange={(event) => setRelationshipProgramJson(event.target.value)}
+                />
+                <Button
+                  disabled={!relationshipProgramJson || createRelationshipProgramMutation.isPending}
+                  onClick={() => createRelationshipProgramMutation.mutate()}
+                >
+                  Add program terms
+                </Button>
+              </Field>
+              <Field label="Account terms JSON">
+                <textarea
+                  className={inputClass}
+                  value={accountTermsJson}
+                  onChange={(event) => setAccountTermsJson(event.target.value)}
+                />
+                <Button
+                  disabled={!accountTermsJson || createAccountTermsMutation.isPending}
+                  onClick={() => createAccountTermsMutation.mutate()}
+                >
+                  Add immutable terms
+                </Button>
+              </Field>
+              <Field label="Targeted or retention offer JSON">
+                <textarea
+                  className={inputClass}
+                  value={accountOfferJson}
+                  onChange={(event) => setAccountOfferJson(event.target.value)}
+                />
+                <Button
+                  disabled={!accountOfferJson || createAccountOfferMutation.isPending}
+                  onClick={() => createAccountOfferMutation.mutate()}
+                >
+                  Add offer
+                </Button>
+              </Field>
+            </div>
+          </details>
+          {(accountTerms.data ?? []).length > 0 && (
+            <p className="mt-3 text-xs text-slate-500">
+              Account terms:{' '}
+              {accountTerms.data!.map((record) => `${record.id} (${record.provenance})`).join(', ')}
+            </p>
+          )}
+          {(accountOffers.data ?? []).length > 0 && (
+            <div className="mt-3 space-y-2">
+              {accountOffers.data!.map((row) => (
+                <label
+                  key={row.offer.id}
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 p-3 text-sm dark:border-slate-800"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedAccountOfferIds.includes(row.offer.id)}
+                    onChange={() =>
+                      setSelectedAccountOfferIds((current) =>
+                        current.includes(row.offer.id)
+                          ? current.filter((id) => id !== row.offer.id)
+                          : [...current, row.offer.id],
+                      )
+                    }
+                  />
+                  <span className="font-medium">{row.offer.label}</span>
+                  <span>{row.offer.kind.replaceAll('_', ' ')}</span>
+                  <span>
+                    State: {row.state?.received === 'yes' ? 'confirmed received' : 'unconfirmed'}
+                  </span>
+                  <span>Provenance: {row.offer.provenance.replaceAll('_', ' ')}</span>
+                  <button
+                    type="button"
+                    className="text-xs text-blue-600 hover:underline dark:text-blue-400"
+                    onClick={() => saveAccountOfferStateMutation.mutate(row)}
+                  >
+                    confirm receipt / activation
+                  </button>
+                </label>
+              ))}
+            </div>
+          )}
+        </Card>
+
         <Card title="Run a baseline optimizer">
           <div className="grid gap-4 md:grid-cols-4">
             <Field label="Observed from">
@@ -2071,6 +2499,81 @@ export default function Rewards() {
                   baseline {formatCurrency(runResult.result.baselinePortfolio.netRewardMinor)}.
                 </p>
               )}
+              {runResult.result.relationship && (
+                <div
+                  className="mt-4 rounded-lg border border-violet-200 bg-white/70 p-3 dark:border-violet-900 dark:bg-slate-900/50"
+                  data-testid="reward-relationship-summary"
+                >
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Relationship scenario:{' '}
+                    {runResult.result.relationship.maintained ? 'included' : 'not maintained'}
+                  </p>
+                  {runResult.result.relationship.evaluations.length === 0 ? (
+                    <p className="mt-1 text-xs text-slate-500">
+                      No relationship value was applied. This can be a valid zero-value or
+                      not-maintained scenario.
+                    </p>
+                  ) : (
+                    <div className="mt-2 space-y-2 text-xs">
+                      {runResult.result.relationship.evaluations.map((evaluation) => {
+                        const latest = evaluation.tierTimeline.at(-1);
+                        return (
+                          <div key={`${evaluation.productId}:${evaluation.programId}`}>
+                            <p>
+                              <span className="font-medium">{evaluation.productId}</span> · tier{' '}
+                              {latest?.tierLabel ?? latest?.tierId ?? 'unresolved'} · status{' '}
+                              {evaluation.status}
+                            </p>
+                            <p className="text-slate-500">
+                              Reward delta {formatCurrency(evaluation.rewardValueDeltaMinor)}; fee
+                              benefit {formatCurrency(evaluation.feeBenefitMinor)}.
+                              {latest?.shortfallMinor !== undefined &&
+                                ` Next-tier shortfall ${formatCurrency(latest.shortfallMinor)}.`}
+                            </p>
+                            {latest?.balanceWindow && (
+                              <p className="text-slate-500">
+                                Measurement coverage {latest.balanceWindow.from} through{' '}
+                                {latest.balanceWindow.to}; confidence {latest.confidence}.
+                              </p>
+                            )}
+                            {latest?.warnings[0] && (
+                              <p className="text-amber-700">{latest.warnings[0].message}</p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+              {runResult.result.accountPrograms &&
+                (runResult.result.accountPrograms.terms.length > 0 ||
+                  runResult.result.accountPrograms.offerEvaluations.length > 0) && (
+                  <div
+                    className="mt-4 rounded-lg border border-indigo-200 bg-white/70 p-3 dark:border-indigo-900 dark:bg-slate-900/50"
+                    data-testid="reward-account-programs-summary"
+                  >
+                    <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                      Account-specific terms and offers
+                    </p>
+                    {runResult.result.accountPrograms.terms.map((record) => (
+                      <p key={record.id} className="mt-1 text-xs text-slate-500">
+                        {record.id}: effective {record.effectiveFrom}
+                        {record.effectiveTo ? ` through ${record.effectiveTo}` : ''}; provenance{' '}
+                        {record.provenance.replaceAll('_', ' ')}; overrides{' '}
+                        {record.overrides.length}.
+                      </p>
+                    ))}
+                    {runResult.result.accountPrograms.offerEvaluations.map((offer) => (
+                      <p key={offer.offerId} className="mt-1 text-xs text-slate-500">
+                        {offer.kind.replaceAll('_', ' ')} {offer.offerId}: {offer.status};
+                        qualifying spend {formatCurrency(offer.qualifyingSpendMinor)}; remaining
+                        value {formatCurrency(offer.remainingValueMinor)}.
+                        {offer.warnings[0] ? ` ${offer.warnings[0].message}` : ''}
+                      </p>
+                    ))}
+                  </div>
+                )}
               {runResult.result.acquisition && (
                 <div
                   className="mt-4 rounded-lg border border-sky-200 bg-white/70 p-3 dark:border-sky-900 dark:bg-slate-900/50"

@@ -17,6 +17,13 @@ import {
   accountProductLinks,
   accountRewardProfiles,
   accountAcquisitionProfiles,
+  rewardRelationshipProfiles,
+  rewardRelationshipProgramVersions,
+  rewardRelationshipProfileAccounts,
+  rewardRelationshipBalanceSamples,
+  rewardAccountTermsRecords,
+  rewardAccountOffers,
+  rewardAccountOfferStates,
   catalogSources,
   optimizerRuns,
   paymentProducts,
@@ -38,8 +45,8 @@ import {
 } from './db/schema.js';
 import type { ExportBundle } from '../shared/api.js';
 
-const EXPORT_VERSION = 12;
-export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+const EXPORT_VERSION = 13;
+export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
 
 type BundleTable = Exclude<keyof ExportBundle, 'version' | 'exportedAt'>;
 type ColumnShape = {
@@ -79,6 +86,13 @@ const BUNDLE_TABLES = [
   ['accountProductLinks', accountProductLinks, 9],
   ['accountRewardProfiles', accountRewardProfiles, 9],
   ['accountAcquisitionProfiles', accountAcquisitionProfiles, 12],
+  ['rewardRelationshipProfiles', rewardRelationshipProfiles, 13],
+  ['rewardRelationshipProgramVersions', rewardRelationshipProgramVersions, 13],
+  ['rewardRelationshipProfileAccounts', rewardRelationshipProfileAccounts, 13],
+  ['rewardRelationshipBalanceSamples', rewardRelationshipBalanceSamples, 13],
+  ['rewardAccountTermsRecords', rewardAccountTermsRecords, 13],
+  ['rewardAccountOffers', rewardAccountOffers, 13],
+  ['rewardAccountOfferStates', rewardAccountOfferStates, 13],
   ['optimizerRuns', optimizerRuns, 9],
   ['rewardCategoryOverrides', rewardCategoryOverrides, 10],
   ['rewardCategoryElections', rewardCategoryElections, 11],
