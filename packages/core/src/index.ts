@@ -160,6 +160,7 @@ export {
   findRewardCatalogReviewDue,
   findRewardRelationshipCatalogReviewDue,
   evaluateRewardProduct,
+  projectRewardSpend,
   rewardCapPeriodKey,
   optimizeCatchAllPortfolio,
   optimizeCatchAllPortfolioTimeline,
@@ -355,6 +356,14 @@ export {
   type RewardCategoryMapping,
   type RewardCategoryMappingInput,
   type RewardCategoryMappingSource,
+  type RewardProjectionInput,
+  type RewardProjectionResult,
+  type RewardProjectionItem,
+  type RewardProjectionSourceKind,
+  type RewardProjectionWarning,
+  type RewardProjectionSourceTotal,
+  type RewardBudgetProjectionSource,
+  type RewardRecurringProjectionSource,
 } from './rewards/index.js';
 export {
   REWARD_CATEGORIES,

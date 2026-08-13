@@ -138,6 +138,17 @@ test('exposes reward-readiness explanations and local threshold controls', async
   await win.getByTestId('save-reward-alert-preferences').click();
 });
 
+test('builds a separate prospective reward-spend scenario', async () => {
+  await win.getByTestId('nav-rewards').click();
+  await win.getByText('Prospective scenario', { exact: true }).click();
+  await expect(win.getByTestId('prospective-planning')).toBeVisible();
+  await expect(
+    win.getByText(/historical ledger rows are not mixed into this scenario/i),
+  ).toBeVisible();
+  await win.getByTestId('build-prospective-projection').click();
+  await expect(win.getByText(/Projection: .* dated items/)).toBeVisible();
+});
+
 test('imports and reconciles a local issuer reward statement without rewriting catalog state', async () => {
   await win.getByTestId('nav-rewards').click();
   const accountId = await win.evaluate(async () => {

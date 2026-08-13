@@ -170,6 +170,84 @@ describe('credit-card rewards backend', () => {
     );
   });
 
+  it('builds a prospective projection without ledger rows and preserves sensitivity inputs', async () => {
+    const account = await backend.createAccount({ name: 'Prospective card', type: 'credit_card' });
+    await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });
+    const projection = await backend.previewRewardProjection({
+      from: '2026-09-01',
+      to: '2026-09-30',
+      budgets: [
+        {
+          id: 'budget:groceries:2026-09',
+          month: '2026-09',
+          amountMinor: 10_000,
+          categoryName: 'Groceries',
+          rewardCategoryId: 'groceries',
+          rewardCategoryConfidenceBps: 9_400,
+          accountId: account.id,
+        },
+      ],
+      recurring: [
+        {
+          id: 'recurring:unknown',
+          label: 'Variable merchant',
+          cadence: 'monthly',
+          intervalDays: 30,
+          amountMinor: 5_000,
+          nextDate: '2026-09-15',
+          accountId: account.id,
+        },
+      ],
+    });
+    expect(projection.items).toHaveLength(2);
+    expect(projection.totalMinor).toBe(15_000);
+    expect(projection.warnings).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'unknown-category' })]),
+    );
+
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2020-01-01',
+      observationTo: '2020-01-31',
+      projectionFrom: '2026-09-01',
+      projectionTo: '2026-09-30',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      spendMode: 'prospective',
+      projectionSnapshot: [...projection.items],
+      projectionWarningsSnapshot: [...projection.warnings],
+      includeCosts: false,
+    });
+    expect(run.result.projection?.items.map((item) => item.id)).toEqual(
+      projection.items.map((item) => item.id),
+    );
+    expect(run.result.preview.items.every((item) => item.id.startsWith('projection:'))).toBe(true);
+    expect(run.result.projectionSensitivity).toMatchObject({
+      uncertainItemCount: 1,
+      uncertainAmountMinor: 5_000,
+    });
+    expect(run.result.portfolio.eligibleSpendMinor).toBe(10_000);
+    expect(run.result.projection?.warnings.length).toBeGreaterThan(0);
+
+    const rerun = await backend.rerunRewardOptimizerRun(run.id, '2026-08-12');
+    expect(rerun.result.projection?.totalMinor).toBe(15_000);
+    const bundle = await backend.exportData();
+    const savedProjectionRequest = (
+      bundle.optimizerRuns?.find((row) => (row as { id?: number }).id === run.id) as {
+        request?: { spendMode?: string; projectionSnapshot?: unknown[] };
+      }
+    )?.request;
+    expect(savedProjectionRequest).toMatchObject({
+      spendMode: 'prospective',
+      projectionSnapshot: expect.any(Array),
+    });
+    await backend.deleteRewardOptimizerRun(run.id);
+    await backend.importData(bundle);
+    expect((await backend.getRewardOptimizerRun(run.id))?.result.projection?.totalMinor).toBe(
+      15_000,
+    );
+  });
+
   it('persists foreign evidence and FX assumptions, then replays their immutable snapshots', async () => {
     const account = await backend.createAccount({
       name: 'Euro cash card',

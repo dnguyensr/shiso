@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 6E engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
+Status: Phase 6F engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -47,6 +47,11 @@ Phase 6E adds evaluator-backed reward-cap-near/reached alerts, explicit local
 readiness thresholds, persisted dismissal and restore lifecycle, evidence-date
 explanations, and local Rewards/Settings deep links without recommending a
 financial action.
+Phase 6F adds explicit budget and recurring-spend projection items, cadence-aware
+expansion with signed credits and inflation assumptions, immutable prospective
+optimizer snapshots, and inclusive-versus-eligible-only sensitivity ranges for
+uncertain future eligibility. Historical ledger rows remain separate from
+prospective scenarios.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
@@ -1331,6 +1336,14 @@ gates remain deferred and are not reopened by Phase 6 engineering.
     expose unknown category/eligibility assumptions, and remain reproducible as
     of a saved input snapshot.
 
+    - **Engineering complete:** the pure projection builder expands selected
+      monthly budgets and weekly/biweekly/monthly/quarterly/yearly recurring
+      sources into dated signed items with stable source links, end dates,
+      deterministic inflation overrides, and explicit unknown-category warnings.
+      Credits/refunds remain negative and source totals conserve every generated
+      amount; raw transaction descriptions are never copied into projection
+      payloads.
+
 12. **Slice 6.12 - prospective comparison and Phase 6 release gate**
     - Run current-card, candidate, relationship, acquisition, and renewal
       comparisons against an explicitly selected historical or prospective mode.
@@ -1342,6 +1355,14 @@ gates remain deferred and are not reopened by Phase 6 engineering.
     **Exit criteria:** automated gates pass, Phase 6 inputs/results rerun from
     immutable snapshots, runtime remains offline, and a manual reviewer signs off
     on accuracy, privacy, accessibility, and advice boundaries.
+
+    - **Engineering complete; reviewer gate deferred:** the Rewards workflow can
+      preview and select local budget/recurring sources, run the optimizer against
+      an immutable prospective snapshot, and show source totals, assumptions, and
+      inclusive-versus-eligible-only sensitivity for ambiguous eligibility. Historical rows
+      are not mixed into prospective runs; backup compatibility uses the existing
+      optimizer JSON payload. Core, backend, renderer, typecheck, lint, and build
+      coverage pass; native Electron E2E execution remains environment-dependent.
 
 **Manual commit boundary:** `feat: add prospective reward planning`.
 

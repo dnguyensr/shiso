@@ -50,6 +50,10 @@ import type {
   RewardStatementTotals,
   AlertDismissal,
   AlertPreferences,
+  RewardProjectionInput,
+  RewardProjectionResult,
+  RewardProjectionItem,
+  RewardProjectionWarning,
 } from '@shiso/core';
 
 export type {
@@ -68,6 +72,10 @@ export interface AlertDismissalDTO extends AlertDismissal {
 }
 
 export type AlertPreferencesDTO = AlertPreferences;
+export type RewardProjectionRequest = RewardProjectionInput;
+export type RewardProjectionDTO = RewardProjectionResult;
+export type RewardProjectionItemDTO = RewardProjectionItem;
+export type RewardProjectionWarningDTO = RewardProjectionWarning;
 
 /**
  * The IPC contract shared by the main process (implementation), the preload
@@ -470,6 +478,11 @@ export interface RewardOptimizerRunInput {
   candidateProductIds?: string[];
   includeCosts?: boolean;
   costTreatment?: 'full' | 'prorated';
+  /** `prospective` evaluates only the explicit future-spend snapshot below. */
+  spendMode?: 'historical' | 'prospective';
+  /** Immutable dated scenario items returned by previewRewardProjection. */
+  projectionSnapshot?: RewardProjectionItemDTO[];
+  projectionWarningsSnapshot?: RewardProjectionWarningDTO[];
   factsByProduct?: Record<string, Record<string, boolean | string | number | undefined>>;
   eligibilityOverrides?: Record<string, RewardSpendEligibility>;
   categoryElections?: RewardCategoryElection[];
@@ -572,6 +585,18 @@ export interface RewardOptimizerRunResult {
   accountPrograms?: RewardAccountProgramsRunResult;
   /** Exact foreign transaction evidence and local FX assumptions used by this run. */
   foreign?: RewardForeignRunResult;
+  /** Exact prospective source expansion used by this run, when applicable. */
+  projection?: RewardProjectionDTO;
+  /** Sensitivity range when projected items have uncertain eligibility. */
+  projectionSensitivity?: RewardProjectionSensitivity;
+}
+
+export interface RewardProjectionSensitivity {
+  uncertainItemCount: number;
+  uncertainAmountMinor: number;
+  inclusiveNetRewardMinor: number;
+  eligibleOnlyNetRewardMinor: number;
+  explanation: string;
 }
 
 export interface RewardOptimizerRunDTO {
@@ -1133,6 +1158,7 @@ export interface ShisoApi {
   deleteAccountProductLink(accountId: number): Promise<void>;
   /** Classify ledger purchases for a baseline rewards run without persisting a run. */
   previewRewardSpend(request: RewardSpendPreviewRequest): Promise<RewardSpendPreviewDTO>;
+  previewRewardProjection(input: RewardProjectionRequest): Promise<RewardProjectionDTO>;
   listRewardCategoryOverrides(): Promise<RewardCategoryOverrideDTO[]>;
   saveRewardCategoryOverride(
     input: SaveRewardCategoryOverrideInput,
@@ -1380,6 +1406,7 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'setAccountProductLink',
   'deleteAccountProductLink',
   'previewRewardSpend',
+  'previewRewardProjection',
   'listRewardCategoryOverrides',
   'saveRewardCategoryOverride',
   'deleteRewardCategoryOverride',

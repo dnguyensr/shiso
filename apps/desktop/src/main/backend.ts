@@ -28,6 +28,7 @@ import {
   buildAlerts,
   rewardCapPeriodKey,
   buildRewardSelectionRequirements,
+  projectRewardSpend,
   computeCostBasis,
   investmentIncome,
   QUANTITY_SCALE,
@@ -216,6 +217,9 @@ import type {
   RewardSpendPreviewDTO,
   RewardSpendPreviewItemDTO,
   RewardSpendPreviewRequest,
+  RewardProjectionDTO,
+  RewardProjectionRequest,
+  RewardProjectionSensitivity,
   SetAccountProductLinkInput,
   RewardValuationProfileDTO,
   SaveRewardValuationProfileInput,
@@ -2625,6 +2629,167 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     };
   };
 
+  const previewRewardProjection = async (
+    input: RewardProjectionRequest,
+  ): Promise<RewardProjectionDTO> => {
+    const enriched: RewardProjectionRequest = {
+      ...input,
+      budgets: input.budgets?.map((source) => {
+        if (source.rewardCategoryId) return source;
+        const mapping = resolveRewardCategory({ categoryName: source.categoryName });
+        return {
+          ...source,
+          rewardCategoryId: mapping.categoryId,
+          rewardCategoryConfidenceBps: mapping.confidenceBps,
+        };
+      }),
+      recurring: input.recurring?.map((source) => {
+        if (source.rewardCategoryId) return source;
+        const mapping = resolveRewardCategory({ merchant: source.label });
+        return {
+          ...source,
+          rewardCategoryId: mapping.categoryId,
+          rewardCategoryConfidenceBps: mapping.confidenceBps,
+        };
+      }),
+    };
+    return projectRewardSpend(enriched);
+  };
+
+  const projectionFromSnapshot = (
+    input: RewardOptimizerRunInput,
+  ): RewardProjectionDTO | undefined => {
+    if (input.spendMode !== 'prospective' && input.projectionSnapshot !== undefined)
+      throw new Error('A projection snapshot requires prospective spend mode');
+    if (input.spendMode === 'prospective' && !input.projectionSnapshot)
+      throw new Error('Prospective spend mode requires a projection snapshot');
+    if (!input.projectionSnapshot) return undefined;
+    const items = input.projectionSnapshot.map((item) => ({ ...item }));
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (typeof item.id !== 'string' || !item.id || seen.has(item.id))
+        throw new Error('Projection item IDs must be unique strings');
+      seen.add(item.id);
+      const parsedDate = Date.parse(`${item.date}T00:00:00Z`);
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(item.date) ||
+        !Number.isFinite(parsedDate) ||
+        new Date(parsedDate).toISOString().slice(0, 10) !== item.date
+      )
+        throw new Error(`Projection item ${item.id} has an invalid date`);
+      if (item.date < input.projectionFrom || item.date > input.projectionTo)
+        throw new Error(`Projection item ${item.id} falls outside the projection range`);
+      if (!Number.isSafeInteger(item.amountMinor))
+        throw new Error(`Projection item ${item.id} has an invalid amount`);
+      if (
+        typeof item.currency !== 'string' ||
+        typeof item.sourceId !== 'string' ||
+        typeof item.sourceLabel !== 'string' ||
+        !item.currency.trim() ||
+        !item.sourceId.trim() ||
+        !item.sourceLabel.trim()
+      )
+        throw new Error(`Projection item ${item.id} is missing source identity`);
+      if (!['budget', 'recurring'].includes(item.sourceKind))
+        throw new Error(`Projection item ${item.id} has an invalid source kind`);
+      if (!['eligible', 'excluded', 'ambiguous'].includes(item.eligibility))
+        throw new Error(`Projection item ${item.id} has an invalid eligibility state`);
+      if (
+        !Array.isArray(item.assumptions) ||
+        item.assumptions.some((assumption) => typeof assumption !== 'string')
+      )
+        throw new Error(`Projection item ${item.id} has invalid assumptions`);
+      if (item.accountId !== undefined && !input.accountIds.includes(item.accountId))
+        throw new Error('Projection items must belong to an account included in the run');
+    }
+    const sourceTotals = new Map<string, RewardProjectionDTO['sourceTotals'][number]>();
+    for (const item of items) {
+      const key = `${item.sourceKind}:${item.sourceId}`;
+      const existing = sourceTotals.get(key);
+      if (existing) {
+        existing.occurrences++;
+        existing.totalMinor += item.amountMinor;
+      } else {
+        sourceTotals.set(key, {
+          sourceKind: item.sourceKind,
+          sourceId: item.sourceId,
+          sourceLabel: item.sourceLabel,
+          occurrences: 1,
+          totalMinor: item.amountMinor,
+        });
+      }
+    }
+    const totalMinor = items.reduce((sum, item) => sum + item.amountMinor, 0);
+    const warnings = input.projectionWarningsSnapshot ?? [];
+    for (const warning of warnings) {
+      if (
+        !['unknown-category', 'invalid-source', 'empty-source'].includes(warning.code) ||
+        typeof warning.message !== 'string' ||
+        (warning.sourceId !== undefined && typeof warning.sourceId !== 'string')
+      )
+        throw new Error('Projection warnings have an invalid shape');
+    }
+    return {
+      from: input.projectionFrom,
+      to: input.projectionTo,
+      items,
+      totalMinor,
+      expenseMinor: items
+        .filter((item) => item.amountMinor > 0)
+        .reduce((sum, item) => sum + item.amountMinor, 0),
+      creditMinor: items
+        .filter((item) => item.amountMinor < 0)
+        .reduce((sum, item) => sum + Math.abs(item.amountMinor), 0),
+      sourceTotals: [...sourceTotals.values()].sort(
+        (left, right) =>
+          left.sourceKind.localeCompare(right.sourceKind) ||
+          left.sourceId.localeCompare(right.sourceId),
+      ),
+      warnings: warnings.map((warning) => ({ ...warning })),
+    };
+  };
+
+  const projectionPreview = (
+    projection: RewardProjectionDTO,
+    accountIds: readonly number[],
+  ): RewardSpendPreviewDTO => {
+    const fallbackAccountId = accountIds[0];
+    if (fallbackAccountId === undefined) throw new Error('At least one account is required');
+    const items: RewardSpendPreviewItemDTO[] = projection.items.map((item) => ({
+      id: item.id,
+      accountId: item.accountId ?? fallbackAccountId,
+      date: item.date,
+      description: `Projected: ${item.sourceLabel}`,
+      amountMinor: item.amountMinor,
+      currency: item.currency,
+      eligibility: item.eligibility,
+      reason: item.assumptions.join('; ') || null,
+      ...(item.rewardCategoryId
+        ? {
+            rewardCategory: {
+              ...resolveRewardCategory({ override: item.rewardCategoryId }),
+              confidenceBps: item.rewardCategoryConfidenceBps ?? 0,
+              ambiguous: item.eligibility === 'ambiguous',
+            },
+          }
+        : {}),
+    }));
+    return {
+      from: projection.from,
+      to: projection.to,
+      items,
+      totalEligibleMinor: items
+        .filter((item) => item.eligibility === 'eligible' && item.amountMinor > 0)
+        .reduce((sum, item) => sum + item.amountMinor, 0),
+      excludedMinor: items
+        .filter((item) => item.eligibility === 'excluded' && item.amountMinor > 0)
+        .reduce((sum, item) => sum + item.amountMinor, 0),
+      ambiguousMinor: items
+        .filter((item) => item.eligibility === 'ambiguous')
+        .reduce((sum, item) => sum + Math.abs(item.amountMinor), 0),
+    };
+  };
+
   const versionsKnownAsOf = (
     product: RewardCatalogProduct,
     termsAsOf: string,
@@ -3278,12 +3443,15 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (input.accountIds.length === 0) throw new Error('At least one account is required');
     const categoryElections = categoryElectionsForRun(input);
     const foreignContext = foreignContextForRun(input);
-    const classifiedPreview = await previewRewardSpend({
-      from: input.observationFrom,
-      to: input.observationTo,
-      accountIds: input.accountIds,
-      eligibilityOverrides: input.eligibilityOverrides,
-    });
+    const projection = projectionFromSnapshot(input);
+    const classifiedPreview = projection
+      ? projectionPreview(projection, input.accountIds)
+      : await previewRewardSpend({
+          from: input.observationFrom,
+          to: input.observationTo,
+          accountIds: input.accountIds,
+          eligibilityOverrides: input.eligibilityOverrides,
+        });
     const evidenceByTransaction = new Map(
       foreignContext.evidence.map((row) => [String(row.transactionId), row.details]),
     );
@@ -3413,8 +3581,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .filter((item) => item.amountMinor !== 0)
       .map((item) => ({
         id: item.id,
-        date: projectRewardDate(item.date, input.observationFrom, input.projectionFrom),
-        originalDate: item.date,
+        date: projection
+          ? item.date
+          : projectRewardDate(item.date, input.observationFrom, input.projectionFrom),
+        ...(projection ? {} : { originalDate: item.date }),
         amountMinor: item.amountMinor,
         currency: item.currency,
         eligibility: item.eligibility,
@@ -3464,6 +3634,29 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       input.goal !== 'current_cards' && currentProductTimelines.length > 0
         ? optimizeCatchAllPortfolioTimeline(currentProductTimelines, spend, cashFloorContext)
         : undefined;
+    let projectionSensitivity: RewardProjectionSensitivity | undefined;
+    if (projection) {
+      const uncertain = spend.filter((item) => item.eligibility === 'ambiguous');
+      if (uncertain.length > 0) {
+        const conservativeSpend = spend.filter((item) => item.eligibility === 'eligible');
+        const conservativePortfolio = optimizeCatchAllPortfolioTimeline(
+          productTimelines,
+          conservativeSpend,
+          evaluationContext,
+        );
+        projectionSensitivity = {
+          uncertainItemCount: uncertain.length,
+          uncertainAmountMinor: uncertain.reduce(
+            (sum, item) => sum + Math.abs(item.amountMinor),
+            0,
+          ),
+          inclusiveNetRewardMinor: portfolio.netRewardMinor,
+          eligibleOnlyNetRewardMinor: conservativePortfolio.netRewardMinor,
+          explanation:
+            'The inclusive side evaluates ambiguous projected items; the eligible-only side excludes them. The band is directional for signed credits and neither side is a guaranteed issuer outcome.',
+        };
+      }
+    }
     let acquisition: RewardAcquisitionRunResult | undefined;
     if (input.goal === 'acquisition') {
       const acquisitionProfiles = acquisitionProfilesForRun(input);
@@ -3612,6 +3805,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         evidence: foreignContext.evidence,
         fxRates: foreignContext.fxRates,
       },
+      ...(projection ? { projection } : {}),
+      ...(projectionSensitivity ? { projectionSensitivity } : {}),
       valuationApplications: valuationApplicationsForPortfolio(portfolio),
       valuationProfiles: selectedValuationProfiles.rows.map(toRewardValuationProfileDTO),
       selectionRequirements: selectionRequirementsForTimelines(
@@ -3655,6 +3850,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         // Persist the exact election context used by this immutable analysis.
         request: {
           ...input,
+          ...(projection
+            ? {
+                spendMode: 'prospective' as const,
+                projectionSnapshot: projection.items.map((item) => ({ ...item })),
+                projectionWarningsSnapshot: projection.warnings.map((warning) => ({ ...warning })),
+              }
+            : {}),
           categoryElections,
           relationshipProfilesSnapshot: relationshipContext.rows,
           relationshipProgramVersionsSnapshot: relationshipContext.programVersions,
@@ -6305,6 +6507,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     setAccountProductLink,
     deleteAccountProductLink,
     previewRewardSpend,
+    previewRewardProjection,
     listRewardCategoryOverrides,
     saveRewardCategoryOverride,
     deleteRewardCategoryOverride,

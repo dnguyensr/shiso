@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { parseAmountToMinor, REWARD_CATEGORIES, type RewardCategoryId } from '@shiso/core';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Empty, Field, PageHeader, inputClass, queryState } from '../components/ui';
@@ -30,10 +30,24 @@ import type {
   RewardRoundingMode,
   RewardRenewalEvidenceStatus,
 } from '@shiso/core';
+import type { RewardProjectionDTO, RewardProjectionItemDTO } from '../../../shared/api';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
 const isoYearAgo = () =>
   new Date(Date.parse(`${isoToday()}T00:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10);
+
+function monthKeys(from: string, to: string): string[] {
+  const start = Date.parse(`${from.slice(0, 7)}-01T00:00:00Z`);
+  const end = Date.parse(`${to.slice(0, 7)}-01T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return [];
+  const keys: string[] = [];
+  const cursor = new Date(start);
+  while (cursor.getTime() <= end && keys.length < 120) {
+    keys.push(cursor.toISOString().slice(0, 7));
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+  }
+  return keys;
+}
 
 function sourceAgeDays(reviewedAt: string, asOf: string): number | null {
   const reviewed = Date.parse(reviewedAt);
@@ -208,6 +222,10 @@ export default function Rewards() {
     queryKey: ['alerts'],
     queryFn: () => api.listAlerts(),
   });
+  const recurring = useQuery({
+    queryKey: ['recurring'],
+    queryFn: () => api.listRecurring(),
+  });
   const cardAccounts = useMemo(
     () =>
       (accounts.data ?? []).filter(
@@ -221,6 +239,89 @@ export default function Rewards() {
   const [projectionTo, setProjectionTo] = useState(() =>
     new Date(Date.parse(`${isoToday()}T00:00:00Z`) + 365 * 86_400_000).toISOString().slice(0, 10),
   );
+  const [spendMode, setSpendMode] = useState<'historical' | 'prospective'>('historical');
+  const [projectionInflation, setProjectionInflation] = useState('0');
+  const [selectedProjectionBudgetIds, setSelectedProjectionBudgetIds] = useState<string[]>([]);
+  const [selectedProjectionRecurringIds, setSelectedProjectionRecurringIds] = useState<string[]>(
+    [],
+  );
+  const [projectionBudgetSelectionInitialized, setProjectionBudgetSelectionInitialized] =
+    useState(false);
+  const [projectionRecurringSelectionInitialized, setProjectionRecurringSelectionInitialized] =
+    useState(false);
+  const [projectionResult, setProjectionResult] = useState<RewardProjectionDTO | null>(null);
+  const projectionMonths = useMemo(
+    () => monthKeys(projectionFrom, projectionTo),
+    [projectionFrom, projectionTo],
+  );
+  const projectionBudgetQueries = useQueries({
+    queries: projectionMonths.map((month) => ({
+      queryKey: ['budgets', month],
+      queryFn: () => api.listBudgets(month),
+    })),
+  });
+  const projectionBudgets = useMemo(
+    () =>
+      projectionBudgetQueries.flatMap((query, index) =>
+        (query.data ?? []).map((budget) => ({
+          ...budget,
+          sourceId: `${budget.categoryId}:${projectionMonths[index]}`,
+        })),
+      ),
+    [projectionBudgetQueries, projectionMonths],
+  );
+  const projectionRecurring = recurring.data ?? [];
+  const projectionBudgetKeys = useMemo(
+    () => projectionBudgets.map((budget) => budget.sourceId),
+    [projectionBudgets],
+  );
+  const projectionRecurringKeys = useMemo(
+    () => projectionRecurring.map((row) => row.merchant),
+    [projectionRecurring],
+  );
+  const projectionRecurringDefaultKeys = useMemo(
+    () => projectionRecurring.filter((row) => row.typicalAmount < 0).map((row) => row.merchant),
+    [projectionRecurring],
+  );
+  useEffect(() => {
+    setSelectedProjectionBudgetIds((current) => {
+      const next =
+        !projectionBudgetSelectionInitialized && projectionBudgetKeys.length > 0
+          ? projectionBudgetKeys
+          : current.filter((id) => projectionBudgetKeys.includes(id));
+      return next.length === current.length && next.every((id, index) => id === current[index])
+        ? current
+        : next;
+    });
+    if (!projectionBudgetSelectionInitialized && projectionBudgetKeys.length > 0)
+      setProjectionBudgetSelectionInitialized(true);
+  }, [projectionBudgetKeys, projectionBudgetSelectionInitialized]);
+  useEffect(() => {
+    setSelectedProjectionRecurringIds((current) => {
+      const next =
+        !projectionRecurringSelectionInitialized && projectionRecurringKeys.length > 0
+          ? projectionRecurringDefaultKeys
+          : current.filter((id) => projectionRecurringKeys.includes(id));
+      return next.length === current.length && next.every((id, index) => id === current[index])
+        ? current
+        : next;
+    });
+    if (!projectionRecurringSelectionInitialized && projectionRecurringKeys.length > 0)
+      setProjectionRecurringSelectionInitialized(true);
+  }, [
+    projectionRecurringDefaultKeys,
+    projectionRecurringKeys,
+    projectionRecurringSelectionInitialized,
+  ]);
+  useEffect(() => {
+    setProjectionResult(null);
+  }, [
+    projectionFrom,
+    projectionTo,
+    projectionInflation,
+    selectedProjectionBudgetIds,
+    selectedProjectionRecurringIds,
+  ]);
   const [goal, setGoal] = useState<'current_cards' | 'one_other_card' | 'acquisition'>(
     'current_cards',
   );
@@ -497,9 +598,53 @@ export default function Rewards() {
       }),
     onSuccess: setPreview,
   });
+  const projectionInput = useMemo(
+    () => ({
+      from: projectionFrom,
+      to: projectionTo,
+      inflationBps: Number(projectionInflation || 0) * 100,
+      budgets: projectionBudgets
+        .filter((budget) => selectedProjectionBudgetIds.includes(budget.sourceId))
+        .map((budget) => ({
+          id: `budget:${budget.sourceId}`,
+          month: budget.month,
+          amountMinor: budget.amount,
+          categoryId: budget.categoryId,
+          categoryName: budget.categoryName,
+          currency: 'USD',
+        })),
+      recurring: projectionRecurring
+        .filter((row) => selectedProjectionRecurringIds.includes(row.merchant))
+        .map((row) => ({
+          id: `recurring:${row.merchant}`,
+          label: row.merchant,
+          cadence: row.cadence,
+          intervalDays: row.intervalDays,
+          amountMinor: -row.typicalAmount,
+          nextDate: row.nextDate,
+          currency: 'USD',
+          rewardCategoryConfidenceBps: 0,
+        })),
+    }),
+    [
+      projectionFrom,
+      projectionTo,
+      projectionInflation,
+      projectionBudgets,
+      selectedProjectionBudgetIds,
+      projectionRecurring,
+      selectedProjectionRecurringIds,
+    ],
+  );
+  const projectionMutation = useMutation({
+    mutationFn: () => api.previewRewardProjection(projectionInput),
+    onSuccess: setProjectionResult,
+  });
   const runMutation = useMutation({
-    mutationFn: () =>
-      api.runRewardOptimizer({
+    mutationFn: () => {
+      if (spendMode === 'prospective' && !projectionResult)
+        throw new Error('Build the prospective spend projection before running the optimizer');
+      return api.runRewardOptimizer({
         goal,
         observationFrom,
         observationTo,
@@ -507,6 +652,13 @@ export default function Rewards() {
         projectionTo,
         termsAsOf: isoToday(),
         accountIds: selectedIds,
+        spendMode,
+        ...(spendMode === 'prospective' && projectionResult
+          ? {
+              projectionSnapshot: [...projectionResult.items] as RewardProjectionItemDTO[],
+              projectionWarningsSnapshot: [...projectionResult.warnings],
+            }
+          : {}),
         candidateProductIds: goal === 'one_other_card' ? candidateIds : undefined,
         ...(goal === 'acquisition'
           ? {
@@ -544,7 +696,8 @@ export default function Rewards() {
         })(),
         includeCosts: true,
         costTreatment: 'prorated',
-      }),
+      });
+    },
     onSuccess: (result) => {
       setRunResult(result);
       setPreview(result.result.preview);
@@ -3178,6 +3331,140 @@ export default function Rewards() {
         </Card>
 
         <Card title="Run a baseline optimizer">
+          <div className="mb-5 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-4 text-sm">
+              <span className="font-medium">Spend source</span>
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  checked={spendMode === 'historical'}
+                  onChange={() => setSpendMode('historical')}
+                />{' '}
+                Historical ledger
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  checked={spendMode === 'prospective'}
+                  onChange={() => setSpendMode('prospective')}
+                />{' '}
+                Prospective scenario
+              </label>
+            </div>
+            {spendMode === 'prospective' && (
+              <div className="mt-4" data-testid="prospective-planning">
+                <p className="text-xs text-slate-500">
+                  Future items are generated only from the selected budgets and recurring sources;
+                  historical ledger rows are not mixed into this scenario. Uncertain categories
+                  remain provisional and receive a sensitivity range in the result.
+                </p>
+                <div className="mt-3 grid gap-3 md:grid-cols-4">
+                  <Field label="Scenario inflation (%)">
+                    <input
+                      className={inputClass}
+                      type="number"
+                      min="-100"
+                      max="10000"
+                      step="0.1"
+                      value={projectionInflation}
+                      onChange={(event) => setProjectionInflation(event.target.value)}
+                      aria-label="Scenario inflation percent"
+                    />
+                  </Field>
+                  <div className="md:col-span-3 flex items-end">
+                    <button
+                      type="button"
+                      className="rounded border border-slate-300 px-3 py-2 text-sm hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                      onClick={() => projectionMutation.mutate()}
+                      disabled={projectionMutation.isPending || selectedIds.length === 0}
+                      data-testid="build-prospective-projection"
+                    >
+                      {projectionMutation.isPending ? 'Building…' : 'Build prospective projection'}
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-4 grid gap-4 md:grid-cols-2">
+                  <div>
+                    <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-400">
+                      Budget sources
+                    </p>
+                    <div className="max-h-36 space-y-1 overflow-auto">
+                      {projectionBudgets.length === 0 && (
+                        <p className="text-xs text-slate-500">
+                          No budgets in the projection range.
+                        </p>
+                      )}
+                      {projectionBudgets.map((budget) => (
+                        <label key={budget.sourceId} className="flex items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={selectedProjectionBudgetIds.includes(budget.sourceId)}
+                            onChange={() =>
+                              setSelectedProjectionBudgetIds((current) =>
+                                current.includes(budget.sourceId)
+                                  ? current.filter((id) => id !== budget.sourceId)
+                                  : [...current, budget.sourceId],
+                              )
+                            }
+                          />
+                          <span>
+                            {budget.categoryName} · {budget.month} · {formatCurrency(budget.amount)}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-400">
+                      Recurring sources
+                    </p>
+                    <p className="mb-2 text-[11px] text-slate-500">
+                      Expense series start selected; income/credit series remain available as
+                      explicit signed credits.
+                    </p>
+                    <div className="max-h-36 space-y-1 overflow-auto">
+                      {projectionRecurring.length === 0 && (
+                        <p className="text-xs text-slate-500">No recurring sources detected.</p>
+                      )}
+                      {projectionRecurring.map((row) => (
+                        <label key={row.merchant} className="flex items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={selectedProjectionRecurringIds.includes(row.merchant)}
+                            onChange={() =>
+                              setSelectedProjectionRecurringIds((current) =>
+                                current.includes(row.merchant)
+                                  ? current.filter((id) => id !== row.merchant)
+                                  : [...current, row.merchant],
+                              )
+                            }
+                          />
+                          <span>
+                            {row.merchant} · {row.cadence} · {formatCurrency(-row.typicalAmount)}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                {projectionResult && (
+                  <div className="mt-4 rounded border border-emerald-200 bg-emerald-50/60 p-3 text-xs dark:border-emerald-900 dark:bg-emerald-950/20">
+                    Projection: {projectionResult.items.length} dated items ·{' '}
+                    {formatCurrency(projectionResult.expenseMinor)} expenses ·{' '}
+                    {formatCurrency(projectionResult.creditMinor)} credits
+                    {projectionResult.warnings.length > 0 && (
+                      <span className="ml-2 text-amber-700 dark:text-amber-300">
+                        {projectionResult.warnings.length} input warning(s)
+                      </span>
+                    )}
+                  </div>
+                )}
+                {projectionMutation.isError && (
+                  <p className="mt-2 text-xs text-rose-600">{String(projectionMutation.error)}</p>
+                )}
+              </div>
+            )}
+          </div>
           <div className="grid gap-4 md:grid-cols-4">
             <Field label="Observed from">
               <input
@@ -3684,6 +3971,7 @@ export default function Rewards() {
               disabled={
                 runMutation.isPending ||
                 selectedIds.length === 0 ||
+                (spendMode === 'prospective' && !projectionResult) ||
                 ((goal === 'one_other_card' || goal === 'acquisition') && candidateIds.length === 0)
               }
               onClick={() => runMutation.mutate()}
@@ -3788,11 +4076,13 @@ export default function Rewards() {
               <p className="text-sm font-semibold">
                 {runResult.result.incrementalNetRewardMinor != null
                   ? `Incremental net value: ${formatCurrency(runResult.result.incrementalNetRewardMinor)}`
-                  : `Projected net rewards: ${formatCurrency(runResult.result.portfolio.netRewardMinor)}`}
+                  : `${runResult.result.projection ? 'Scenario' : 'Projected'} net rewards: ${formatCurrency(runResult.result.portfolio.netRewardMinor)}`}
               </p>
               <p className="mt-1 text-xs text-slate-500">
                 Gross rewards {formatCurrency(runResult.result.portfolio.grossRewardMinor)} less
                 modeled costs {formatCurrency(runResult.result.portfolio.costsMinor)}.
+                {runResult.result.projection &&
+                  ' This is a local scenario, not a guaranteed issuer outcome.'}
               </p>
               {runResult.result.evaluatedVersionIds && (
                 <p className="mt-1 text-xs text-slate-500">
@@ -3804,6 +4094,46 @@ export default function Rewards() {
                   Candidate {formatCurrency(runResult.result.portfolio.netRewardMinor)} vs current
                   baseline {formatCurrency(runResult.result.baselinePortfolio.netRewardMinor)}.
                 </p>
+              )}
+              {runResult.result.projection && (
+                <div
+                  className="mt-4 rounded-lg border border-amber-200 bg-white/70 p-3 dark:border-amber-900 dark:bg-slate-900/50"
+                  data-testid="reward-projection-summary"
+                >
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Prospective spend scenario
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {runResult.result.projection.items.length} dated items from{' '}
+                    {runResult.result.projection.sourceTotals.length} local source(s);{' '}
+                    {formatCurrency(runResult.result.projection.expenseMinor)} expenses and{' '}
+                    {formatCurrency(runResult.result.projection.creditMinor)} credits. Historical
+                    transactions were not mixed into this run.
+                  </p>
+                  {runResult.result.projectionSensitivity && (
+                    <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+                      Eligibility sensitivity:{' '}
+                      {runResult.result.projectionSensitivity.uncertainItemCount} uncertain item(s),{' '}
+                      {formatCurrency(runResult.result.projectionSensitivity.uncertainAmountMinor)}{' '}
+                      of activity. Inclusive versus eligible-only net values:{' '}
+                      {formatCurrency(
+                        runResult.result.projectionSensitivity.inclusiveNetRewardMinor,
+                      )}{' '}
+                      versus{' '}
+                      {formatCurrency(
+                        runResult.result.projectionSensitivity.eligibleOnlyNetRewardMinor,
+                      )}
+                      . {runResult.result.projectionSensitivity.explanation}
+                    </p>
+                  )}
+                  {runResult.result.projection.warnings.length > 0 && (
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-700 dark:text-amber-300">
+                      {runResult.result.projection.warnings.map((warning) => (
+                        <li key={`${warning.code}:${warning.sourceId ?? ''}`}>{warning.message}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
               {runResult.result.foreign && (
                 <div

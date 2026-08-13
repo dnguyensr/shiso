@@ -5,6 +5,17 @@ export {
   optimizeCatchAllPortfolioTimeline,
 } from './evaluate.js';
 export {
+  projectRewardSpend,
+  type RewardProjectionInput,
+  type RewardProjectionResult,
+  type RewardProjectionItem,
+  type RewardProjectionSourceKind,
+  type RewardProjectionWarning,
+  type RewardProjectionSourceTotal,
+  type RewardBudgetProjectionSource,
+  type RewardRecurringProjectionSource,
+} from './planning.js';
+export {
   evaluateAcquisitionOffer,
   evaluateRewardAcquisitionOffer,
   optimizeAcquisitionGoals,
