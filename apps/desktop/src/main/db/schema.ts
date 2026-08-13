@@ -929,6 +929,28 @@ export const rewardStatementReconciliations = sqliteTable(
   }),
 );
 
+/** Immutable renewal-cycle decision analyses, including exact input snapshots. */
+export const rewardRenewalPlans = sqliteTable(
+  'reward_renewal_plans',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    input: text('input', { mode: 'json' }).notNull(),
+    result: text('result', { mode: 'json' }).notNull(),
+    label: text('label').notNull().default(''),
+    archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    byAccount: index('idx_reward_renewal_plans_account').on(t.accountId),
+    byCreated: index('idx_reward_renewal_plans_created').on(t.createdAt),
+  }),
+);
+
 /** User-owned reward-category mappings, kept separate from budgeting categories. */
 export const rewardCategoryOverrides = sqliteTable(
   'reward_category_overrides',
@@ -1050,3 +1072,4 @@ export type RewardStatementImportRow = typeof rewardStatementImports.$inferSelec
 export type RewardStatementPeriodRow = typeof rewardStatementPeriods.$inferSelect;
 export type RewardStatementLineRow = typeof rewardStatementLines.$inferSelect;
 export type RewardStatementReconciliationRow = typeof rewardStatementReconciliations.$inferSelect;
+export type RewardRenewalPlanRow = typeof rewardRenewalPlans.$inferSelect;

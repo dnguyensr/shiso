@@ -85,6 +85,19 @@ export {
   type RewardStatementTotals,
 } from './statements.js';
 export {
+  evaluateRewardRenewal,
+  parseRewardRenewalScenario,
+  rewardRenewalScenarioSchema,
+  type RewardRenewalAnalysis,
+  type RewardRenewalEvaluation,
+  type RewardRenewalEvidenceStatus,
+  type RewardRenewalFeeEvent,
+  type RewardRenewalScenario,
+  type RewardRenewalScenarioKind,
+  type RewardRenewalWarning,
+  type RewardRenewalWarningCode,
+} from './renewal.js';
+export {
   REWARD_CATEGORIES,
   resolveRewardCategory,
   type RewardCategoryCandidate,

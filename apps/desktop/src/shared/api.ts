@@ -39,6 +39,10 @@ import type {
   RewardRelationshipProgramVersion,
   RewardForeignTransactionDetails,
   RewardFxRateAssumption,
+  RewardRenewalAnalysis,
+  RewardRenewalEvidenceStatus,
+  RewardRenewalFeeEvent,
+  RewardRenewalScenarioKind,
   RewardReconciliationStatus,
   RewardStatementLine,
   RewardStatementPeriod,
@@ -341,6 +345,74 @@ export interface RewardStatementReconciliationDTO {
   status: RewardReconciliationStatus;
   result: RewardStatementReconciliation;
   createdAt: string;
+}
+
+export interface RewardRenewalFactsInput {
+  anniversaryDate: string;
+  nextFeeDate?: string;
+  nextFeeMinor?: number;
+  retentionCreditStatus: RewardRenewalEvidenceStatus;
+  retentionCreditMinor?: number;
+  retentionCreditDate?: string;
+  forfeitureStatus: RewardRenewalEvidenceStatus;
+  forfeitureMinor?: number;
+  forfeitureDate?: string;
+  notes?: string;
+}
+
+export interface RewardRenewalScenarioInput {
+  id: string;
+  kind: RewardRenewalScenarioKind;
+  label: string;
+  productId?: string;
+  productVersionId?: string;
+  /** Captured product terms make a saved renewal run replayable after catalog updates. */
+  productSnapshot?: RewardProductVersion;
+  switchDate?: string;
+  feeStatus: RewardRenewalEvidenceStatus;
+  feeEvents?: RewardRenewalFeeEvent[];
+  creditStatus: RewardRenewalEvidenceStatus;
+  creditMinor?: number;
+  creditDate?: string;
+  forfeitureStatus: RewardRenewalEvidenceStatus;
+  forfeitureMinor?: number;
+  forfeitureDate?: string;
+  provenance: 'issuer_document' | 'user_supplied';
+  notes?: string;
+}
+
+export interface RewardRenewalRunInput {
+  accountId: number;
+  horizonFrom: string;
+  horizonTo: string;
+  termsAsOf: string;
+  facts: RewardRenewalFactsInput;
+  scenarios: RewardRenewalScenarioInput[];
+  categoryElections?: RewardCategoryElection[];
+  valuationProfileIds?: number[];
+  valuationProfilesSnapshot?: RewardValuationProfileDTO[];
+  relationshipProfileIds?: number[];
+  relationshipProfilesSnapshot?: RewardRelationshipProfileDTO[];
+  relationshipProgramVersionsSnapshot?: RewardRelationshipProgramVersion[];
+  foreignSpendEvidenceSnapshot?: RewardForeignSpendEvidenceDTO[];
+  fxRateAssumptionsSnapshot?: RewardFxRateAssumption[];
+  spendSnapshot?: RewardSpendPreviewItemDTO[];
+  label?: string;
+}
+
+export interface RewardRenewalPlanDTO {
+  id: number;
+  accountId: number;
+  input: RewardRenewalRunInput;
+  result: RewardRenewalAnalysis;
+  label: string;
+  archived: boolean;
+  createdAt: string;
+}
+
+export interface UpdateRewardRenewalPlanInput {
+  label?: string;
+  archived?: boolean;
 }
 
 export interface ReconcileRewardStatementInput {
@@ -1019,6 +1091,7 @@ export interface ExportBundle {
   rewardStatementPeriods?: unknown[];
   rewardStatementLines?: unknown[];
   rewardStatementReconciliations?: unknown[];
+  rewardRenewalPlans?: unknown[];
   optimizerRuns?: unknown[];
   rewardCategoryOverrides?: unknown[];
   rewardCategoryElections?: unknown[];
@@ -1110,6 +1183,15 @@ export interface ShisoApi {
   listRewardStatementReconciliations(
     periodId?: number,
   ): Promise<RewardStatementReconciliationDTO[]>;
+  runRewardRenewal(input: RewardRenewalRunInput): Promise<RewardRenewalPlanDTO>;
+  listRewardRenewalPlans(accountId?: number): Promise<RewardRenewalPlanDTO[]>;
+  getRewardRenewalPlan(id: number): Promise<RewardRenewalPlanDTO | null>;
+  updateRewardRenewalPlan(
+    id: number,
+    patch: UpdateRewardRenewalPlanInput,
+  ): Promise<RewardRenewalPlanDTO>;
+  deleteRewardRenewalPlan(id: number): Promise<void>;
+  rerunRewardRenewalPlan(id: number): Promise<RewardRenewalPlanDTO>;
   /** Evaluate and persist a versioned baseline optimizer run. */
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
@@ -1320,6 +1402,12 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'listRewardStatementPeriods',
   'reconcileRewardStatement',
   'listRewardStatementReconciliations',
+  'runRewardRenewal',
+  'listRewardRenewalPlans',
+  'getRewardRenewalPlan',
+  'updateRewardRenewalPlan',
+  'deleteRewardRenewalPlan',
+  'rerunRewardRenewalPlan',
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',

@@ -337,6 +337,14 @@ export {
   type RewardStatementPeriodStatus,
   type RewardStatementReconciliation,
   type RewardStatementTotals,
+  type RewardRenewalAnalysis,
+  type RewardRenewalEvaluation,
+  type RewardRenewalEvidenceStatus,
+  type RewardRenewalFeeEvent,
+  type RewardRenewalScenario,
+  type RewardRenewalScenarioKind,
+  type RewardRenewalWarning,
+  type RewardRenewalWarningCode,
   type RewardCategoryCandidate,
   type RewardCategoryDefinition,
   type RewardCategoryId,
@@ -362,6 +370,9 @@ export {
   rewardStatementLineSchema,
   rewardStatementPeriodSchema,
   rewardStatementRedemptionSchema,
+  evaluateRewardRenewal,
+  parseRewardRenewalScenario,
+  rewardRenewalScenarioSchema,
 } from './rewards/index.js';
 // Categories
 export { DEFAULT_CATEGORIES, type SeedCategory } from './categories.js';

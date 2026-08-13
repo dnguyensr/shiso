@@ -47,11 +47,14 @@ import {
   parseRewardRelationshipProgramVersion,
   parseRewardValuationProfile,
   parseRewardStatementImport,
+  parseRewardProductVersion,
+  parseRewardRenewalScenario,
   reconcileRewardStatement as reconcileRewardStatementCore,
   resolveRewardCategory,
   resolveRewardAccountTerms,
   validateRewardAccountTermsRecords,
   evaluateRewardAccountOffers,
+  evaluateRewardRenewal,
   fnv1a64,
   type Rule,
   type RuleMatcher,
@@ -80,6 +83,8 @@ import {
   type RewardFxRateAssumption,
   type RewardStatementLine,
   type RewardStatementPeriod,
+  type RewardRenewalAnalysis,
+  type RewardRenewalScenario,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -100,6 +105,7 @@ import {
   rewardStatementPeriods,
   rewardStatementLines,
   rewardStatementReconciliations,
+  rewardRenewalPlans,
   adapters,
   attachments,
   bills,
@@ -221,6 +227,10 @@ import type {
   RewardStatementLineDTO,
   RewardStatementReconciliationDTO,
   ReconcileRewardStatementInput,
+  RewardRenewalPlanDTO,
+  RewardRenewalRunInput,
+  RewardRenewalScenarioInput,
+  UpdateRewardRenewalPlanInput,
 } from '../shared/api.js';
 
 /**
@@ -2867,6 +2877,386 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     result: row.result as RewardOptimizerRunResult,
   });
 
+  const toRewardRenewalPlanDTO = (
+    row: typeof rewardRenewalPlans.$inferSelect,
+  ): RewardRenewalPlanDTO => ({
+    id: row.id,
+    accountId: row.accountId,
+    input: row.input as RewardRenewalRunInput,
+    result: row.result as RewardRenewalAnalysis,
+    label: row.label,
+    archived: row.archived,
+    createdAt: row.createdAt,
+  });
+
+  const renewalProductVersion = (
+    productId: string | undefined,
+    productVersionId: string | undefined,
+    productSnapshot: RewardProductVersion | undefined,
+    termsAsOf: string,
+    effectiveDate: string,
+    accountType: AcctType,
+  ): RewardProductVersion | undefined => {
+    if (productSnapshot) {
+      const parsed = parseRewardProductVersion(productSnapshot);
+      if (parsed.productKind !== accountType)
+        throw new Error(`Renewal product ${parsed.productId} does not match the account type`);
+      return parsed;
+    }
+    if (!productId) return undefined;
+    const product = loadRewardProduct(productId);
+    if (!product) throw new Error(`Unknown reward product: ${productId}`);
+    const known = versionsKnownAsOf(product, termsAsOf);
+    if (productVersionId) {
+      const selected = known.find((version) => version.id === productVersionId);
+      if (!selected)
+        throw new Error(`Product version ${productVersionId} is not known as of ${termsAsOf}`);
+      if (selected.productKind !== accountType)
+        throw new Error(`Renewal product ${productId} does not match the account type`);
+      return selected;
+    }
+    const active =
+      known
+        .filter(
+          (version) =>
+            version.effectiveFrom <= effectiveDate &&
+            (!version.effectiveTo || version.effectiveTo >= effectiveDate),
+        )
+        .sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom))[0] ??
+      known.at(-1);
+    if (!active) throw new Error(`No product version is available for ${productId}`);
+    if (active.productKind !== accountType)
+      throw new Error(`Renewal product ${productId} does not match the account type`);
+    return active;
+  };
+
+  const renewalValuationProfilesForRun = (
+    input: RewardRenewalRunInput,
+  ): { rows: RewardValuationProfileDTO[]; profile?: RewardValuationProfile } => {
+    if (input.valuationProfilesSnapshot) {
+      const rows = input.valuationProfilesSnapshot.map((row) => ({
+        ...row,
+        valuations: { ...row.valuations },
+        facts: { ...row.facts },
+        ...(row.allowedRedemptionOptionIds
+          ? { allowedRedemptionOptionIds: [...row.allowedRedemptionOptionIds] }
+          : {}),
+      }));
+      const selectedAccounts = new Set([input.accountId]);
+      for (const row of rows) {
+        if (!selectedAccounts.has(row.accountId))
+          throw new Error('Valuation profiles must belong to the renewal account');
+        if (
+          row.validFrom > input.horizonFrom ||
+          (row.validTo !== null && row.validTo < input.horizonTo)
+        )
+          throw new Error(`Valuation profile ${row.id} does not cover the renewal horizon`);
+      }
+      const valuations: Record<string, RewardRatio> = {};
+      let allowedRedemptionOptionIds: Set<string> | undefined;
+      for (const row of rows) {
+        for (const [key, value] of Object.entries(row.valuations)) valuations[key] = value;
+        if (row.allowedRedemptionOptionIds) {
+          const current = new Set(row.allowedRedemptionOptionIds);
+          allowedRedemptionOptionIds = allowedRedemptionOptionIds
+            ? new Set([...allowedRedemptionOptionIds].filter((id) => current.has(id)))
+            : current;
+        }
+      }
+      return {
+        rows,
+        profile:
+          rows.length > 0
+            ? {
+                id: `account-profiles:${rows.map((row) => row.id).join(',')}`,
+                label: 'Selected account valuation profiles',
+                valuations,
+                ...(allowedRedemptionOptionIds
+                  ? { allowedRedemptionOptionIds: [...allowedRedemptionOptionIds].sort() }
+                  : {}),
+              }
+            : undefined,
+      };
+    }
+    const helper = valuationProfilesForRun({
+      goal: 'current_cards',
+      observationFrom: input.horizonFrom,
+      observationTo: input.horizonTo,
+      projectionFrom: input.horizonFrom,
+      projectionTo: input.horizonTo,
+      termsAsOf: input.termsAsOf,
+      accountIds: [input.accountId],
+      valuationProfileIds: input.valuationProfileIds,
+    });
+    return { rows: helper.rows.map(toRewardValuationProfileDTO), profile: helper.profile };
+  };
+
+  const prepareRewardRenewal = async (
+    input: RewardRenewalRunInput,
+  ): Promise<{ normalizedInput: RewardRenewalRunInput; result: RewardRenewalAnalysis }> => {
+    assertDateRange(input.horizonFrom, input.horizonTo, 'Renewal horizon');
+    assertDateRange(input.termsAsOf, input.termsAsOf, 'Terms');
+    assertDateRange(input.facts.anniversaryDate, input.facts.anniversaryDate, 'Anniversary');
+    if (input.facts.nextFeeDate) {
+      assertDateRange(input.facts.nextFeeDate, input.facts.nextFeeDate, 'Next fee');
+      if (input.facts.nextFeeMinor === undefined)
+        throw new Error('Next fee amount is required when a next fee date is supplied');
+    }
+    if (input.facts.nextFeeMinor !== undefined && !input.facts.nextFeeDate)
+      throw new Error('Next fee date is required when a next fee amount is supplied');
+    const account = db.select().from(accounts).where(eq(accounts.id, input.accountId)).get();
+    if (!account) throw new Error(`Account not found: ${input.accountId}`);
+    if (account.type !== 'credit_card' && account.type !== 'debit_card')
+      throw new Error('Renewal analysis requires a credit-card or debit-card account');
+    if (input.scenarios.length === 0) throw new Error('At least one renewal scenario is required');
+    const link = db
+      .select()
+      .from(accountProductLinks)
+      .where(eq(accountProductLinks.accountId, input.accountId))
+      .get();
+    const categoryElections = categoryElectionsForRun({
+      goal: 'current_cards',
+      observationFrom: input.horizonFrom,
+      observationTo: input.horizonTo,
+      projectionFrom: input.horizonFrom,
+      projectionTo: input.horizonTo,
+      termsAsOf: input.termsAsOf,
+      accountIds: [input.accountId],
+      ...(input.categoryElections ? { categoryElections: input.categoryElections } : {}),
+    });
+    const renewalScenarios: RewardRenewalScenario[] = input.scenarios.map((raw) => {
+      const scenario = { ...raw };
+      if (scenario.kind === 'keep' && !scenario.productId && !scenario.productSnapshot) {
+        if (!link) throw new Error('Map the account to a reward product before analyzing renewal');
+        scenario.productId = link.productId;
+        scenario.productVersionId = scenario.productVersionId ?? link.pinnedVersionId ?? undefined;
+      }
+      if (scenario.kind !== 'close' && !scenario.productId && !scenario.productSnapshot)
+        throw new Error(`Scenario ${scenario.id} requires a reward product`);
+      const product = renewalProductVersion(
+        scenario.productId,
+        scenario.productVersionId,
+        scenario.productSnapshot,
+        input.termsAsOf,
+        scenario.switchDate ?? input.horizonFrom,
+        account.type as AcctType,
+      );
+      const next: RewardRenewalScenarioInput = {
+        ...scenario,
+        ...(product
+          ? { productId: product.productId, productVersionId: product.id, productSnapshot: product }
+          : {}),
+      };
+      if (next.kind === 'keep') {
+        if (
+          next.feeStatus === 'unknown' &&
+          input.facts.nextFeeDate &&
+          input.facts.nextFeeMinor !== undefined
+        ) {
+          next.feeStatus = 'known';
+          next.feeEvents = [
+            {
+              id: 'next-renewal-fee',
+              date: input.facts.nextFeeDate,
+              amountMinor: input.facts.nextFeeMinor,
+              label: 'Next annual fee',
+            },
+          ];
+        }
+        if (next.creditStatus === 'unknown' && input.facts.retentionCreditStatus !== 'unknown') {
+          next.creditStatus = input.facts.retentionCreditStatus;
+          next.creditMinor = input.facts.retentionCreditMinor;
+          next.creditDate = input.facts.retentionCreditDate;
+        }
+        if (next.forfeitureStatus === 'unknown' && input.facts.forfeitureStatus !== 'unknown') {
+          next.forfeitureStatus = input.facts.forfeitureStatus;
+          next.forfeitureMinor = input.facts.forfeitureMinor;
+          next.forfeitureDate = input.facts.forfeitureDate;
+        }
+      }
+      return parseRewardRenewalScenario({
+        ...next,
+        ...(product ? { product } : {}),
+      });
+    });
+    const helperInput: RewardOptimizerRunInput = {
+      goal: 'current_cards',
+      observationFrom: input.horizonFrom,
+      observationTo: input.horizonTo,
+      projectionFrom: input.horizonFrom,
+      projectionTo: input.horizonTo,
+      termsAsOf: input.termsAsOf,
+      accountIds: [input.accountId],
+      ...(input.relationshipProfileIds
+        ? { relationshipProfileIds: input.relationshipProfileIds }
+        : {}),
+      ...(input.relationshipProfilesSnapshot
+        ? { relationshipProfilesSnapshot: input.relationshipProfilesSnapshot }
+        : {}),
+      ...(input.relationshipProgramVersionsSnapshot
+        ? { relationshipProgramVersionsSnapshot: input.relationshipProgramVersionsSnapshot }
+        : {}),
+      ...(input.foreignSpendEvidenceSnapshot
+        ? { foreignSpendEvidenceSnapshot: input.foreignSpendEvidenceSnapshot }
+        : {}),
+      ...(input.fxRateAssumptionsSnapshot
+        ? { fxRateAssumptionsSnapshot: input.fxRateAssumptionsSnapshot }
+        : {}),
+    };
+    const relationshipContext = relationshipProfilesForRun(helperInput);
+    const foreignContext = foreignContextForRun(helperInput);
+    const valuationContext = renewalValuationProfilesForRun(input);
+    const classifiedPreview = input.spendSnapshot
+      ? {
+          from: input.horizonFrom,
+          to: input.horizonTo,
+          items: input.spendSnapshot.map((item) => ({ ...item })),
+          totalEligibleMinor: input.spendSnapshot
+            .filter((item) => item.eligibility === 'eligible' && item.amountMinor > 0)
+            .reduce((sum, item) => sum + item.amountMinor, 0),
+          excludedMinor: 0,
+          ambiguousMinor: 0,
+        }
+      : await previewRewardSpend({
+          from: input.horizonFrom,
+          to: input.horizonTo,
+          accountIds: [input.accountId],
+        });
+    const evidenceByTransaction = new Map(
+      foreignContext.evidence.map((row) => [String(row.transactionId), row.details]),
+    );
+    const previewItems = classifiedPreview.items.map((item) => {
+      const foreignTransaction = evidenceByTransaction.get(item.id);
+      if (foreignTransaction) return { ...item, foreignTransaction };
+      if (input.foreignSpendEvidenceSnapshot) {
+        const withoutForeign = { ...item };
+        delete withoutForeign.foreignTransaction;
+        return withoutForeign;
+      }
+      return item;
+    });
+    const spend: RewardSpendItem[] = previewItems
+      .filter((item) => item.eligibility === 'eligible' || item.eligibility === 'ambiguous')
+      .filter((item) => item.amountMinor !== 0)
+      .map((item) => ({
+        id: item.id,
+        date: item.date,
+        originalDate: item.date,
+        amountMinor: item.amountMinor,
+        currency: item.currency,
+        eligibility: item.eligibility,
+        ...(item.foreignTransaction ? { foreignTransaction: item.foreignTransaction } : {}),
+        rewardCategoryId: item.rewardCategory?.categoryId,
+        rewardCategoryConfidenceBps: item.rewardCategory?.confidenceBps,
+      }));
+    const evaluationContext = {
+      facts: {},
+      categoryElections,
+      ...(valuationContext.profile ? { valuationProfile: valuationContext.profile } : {}),
+      ...(relationshipContext.profile
+        ? {
+            relationship: {
+              profile: relationshipContext.profile,
+              programVersions: relationshipContext.programVersions,
+            },
+          }
+        : {}),
+      ...(foreignContext.fxRates.length > 0 ? { fxRates: foreignContext.fxRates } : {}),
+    };
+    const result = evaluateRewardRenewal(
+      { from: input.horizonFrom, to: input.horizonTo },
+      spend,
+      renewalScenarios,
+      evaluationContext,
+    );
+    const normalizedInput: RewardRenewalRunInput = {
+      ...input,
+      scenarios: renewalScenarios.map(({ product, feeEvents, ...scenario }) => ({
+        ...scenario,
+        ...(feeEvents ? { feeEvents: [...feeEvents] } : {}),
+        ...(product ? { productSnapshot: product } : {}),
+      })),
+      categoryElections,
+      ...(valuationContext.rows.length > 0
+        ? { valuationProfilesSnapshot: valuationContext.rows }
+        : {}),
+      ...(relationshipContext.rows.length > 0
+        ? {
+            relationshipProfilesSnapshot: relationshipContext.rows,
+            relationshipProgramVersionsSnapshot: relationshipContext.programVersions,
+          }
+        : {}),
+      foreignSpendEvidenceSnapshot: foreignContext.evidence,
+      fxRateAssumptionsSnapshot: foreignContext.fxRates,
+      spendSnapshot: previewItems,
+    };
+    return { normalizedInput, result };
+  };
+
+  const runRewardRenewal = async (input: RewardRenewalRunInput): Promise<RewardRenewalPlanDTO> => {
+    const { normalizedInput, result } = await prepareRewardRenewal(input);
+    const [row] = db
+      .insert(rewardRenewalPlans)
+      .values({
+        accountId: normalizedInput.accountId,
+        input: normalizedInput,
+        result,
+        label: normalizedInput.label?.trim() ?? '',
+      })
+      .returning()
+      .all();
+    if (!row) throw new Error('Failed to save renewal analysis');
+    return toRewardRenewalPlanDTO(row);
+  };
+
+  const listRewardRenewalPlans = async (accountId?: number): Promise<RewardRenewalPlanDTO[]> => {
+    const rows =
+      accountId === undefined
+        ? db.select().from(rewardRenewalPlans).orderBy(desc(rewardRenewalPlans.id)).all()
+        : db
+            .select()
+            .from(rewardRenewalPlans)
+            .where(eq(rewardRenewalPlans.accountId, accountId))
+            .orderBy(desc(rewardRenewalPlans.id))
+            .all();
+    return rows.map(toRewardRenewalPlanDTO);
+  };
+
+  const getRewardRenewalPlan = async (id: number): Promise<RewardRenewalPlanDTO | null> => {
+    const row = db.select().from(rewardRenewalPlans).where(eq(rewardRenewalPlans.id, id)).get();
+    return row ? toRewardRenewalPlanDTO(row) : null;
+  };
+
+  const updateRewardRenewalPlan = async (
+    id: number,
+    patch: UpdateRewardRenewalPlanInput,
+  ): Promise<RewardRenewalPlanDTO> => {
+    if (patch.label === undefined && patch.archived === undefined)
+      throw new Error('A plan label or archive state is required');
+    const [updated] = db
+      .update(rewardRenewalPlans)
+      .set({
+        ...(patch.label !== undefined ? { label: patch.label.trim() } : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+      })
+      .where(eq(rewardRenewalPlans.id, id))
+      .returning()
+      .all();
+    if (!updated) throw new Error(`Renewal analysis not found: ${id}`);
+    return toRewardRenewalPlanDTO(updated);
+  };
+
+  const deleteRewardRenewalPlan = async (id: number): Promise<void> => {
+    const result = db.delete(rewardRenewalPlans).where(eq(rewardRenewalPlans.id, id)).run();
+    if (result.changes === 0) throw new Error(`Renewal analysis not found: ${id}`);
+  };
+
+  const rerunRewardRenewalPlan = async (id: number): Promise<RewardRenewalPlanDTO> => {
+    const row = db.select().from(rewardRenewalPlans).where(eq(rewardRenewalPlans.id, id)).get();
+    if (!row) throw new Error(`Renewal analysis not found: ${id}`);
+    return runRewardRenewal(row.input as RewardRenewalRunInput);
+  };
+
   const runRewardOptimizer = async (
     input: RewardOptimizerRunInput,
   ): Promise<RewardOptimizerRunDTO> => {
@@ -5394,7 +5784,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 15;
+  const EXPORT_VERSION = 16;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
@@ -5404,7 +5794,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // mapping overrides; v11 adds effective-dated category elections; v12 adds
   // acquisition application profiles; v13 adds relationship evidence, account
   // terms, and owned-account offers; v14 adds foreign-spend evidence and local
-  // FX-rate assumptions; v15 adds local issuer statement imports and reconciliations.
+  // FX-rate assumptions; v15 adds local issuer statement imports and reconciliations;
+  // v16 adds immutable renewal-cycle decision analyses.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -5450,6 +5841,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     rewardStatementPeriods: db.select().from(rewardStatementPeriods).all(),
     rewardStatementLines: db.select().from(rewardStatementLines).all(),
     rewardStatementReconciliations: db.select().from(rewardStatementReconciliations).all(),
+    rewardRenewalPlans: db.select().from(rewardRenewalPlans).all(),
     optimizerRuns: db.select().from(optimizerRuns).all(),
     rewardCategoryOverrides: db.select().from(rewardCategoryOverrides).all(),
     rewardCategoryElections: db.select().from(rewardCategoryElections).all(),
@@ -5461,6 +5853,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const rows = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
     db.transaction(() => {
       db.delete(transactionTags).run();
+      db.delete(rewardRenewalPlans).run();
       db.delete(rewardStatementReconciliations).run();
       db.delete(rewardStatementLines).run();
       db.delete(rewardStatementPeriods).run();
@@ -5657,6 +6050,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         bundle.rewardStatementReconciliations,
       ))
         db.insert(rewardStatementReconciliations).values(r).run();
+      for (const r of rows<typeof rewardRenewalPlans.$inferInsert>(bundle.rewardRenewalPlans))
+        db.insert(rewardRenewalPlans).values(r).run();
       for (const r of rows<typeof rewardCategoryOverrides.$inferInsert>(
         bundle.rewardCategoryOverrides,
       ))
@@ -5723,6 +6118,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     listRewardStatementPeriods,
     reconcileRewardStatement,
     listRewardStatementReconciliations,
+    runRewardRenewal,
+    listRewardRenewalPlans,
+    getRewardRenewalPlan,
+    updateRewardRenewalPlan,
+    deleteRewardRenewalPlan,
+    rerunRewardRenewalPlan,
     runRewardOptimizer,
     listRewardOptimizerRuns,
     getRewardOptimizerRun,

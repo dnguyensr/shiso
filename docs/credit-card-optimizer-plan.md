@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 6C engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
+Status: Phase 6D engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -40,6 +40,9 @@ Phase 6C adds adapter-neutral issuer statement imports, raw-row audit
 preservation, deterministic deduplication, and local estimated-versus-actual
 reconciliation; statement descriptions and unknown reward mappings never mutate
 catalog terms or optimizer history.
+Phase 6D adds exact renewal-cycle keep/downgrade/close economics, explicit fee,
+credit, forfeiture, and switch-date evidence, private account-level snapshots,
+and an accessible local decision table with immutable reruns and backup restore.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
@@ -1245,6 +1248,12 @@ gates remain deferred and are not reopened by Phase 6 engineering.
    **Exit criteria:** exact fixtures cover fee timing, credits, point forfeiture,
    overlapping relationship effects, break-even, and no-fee downgrade paths.
 
+   - **Engineering complete:** the core renewal evaluator compares immutable
+     keep, downgrade, and close scenarios over one horizon with exact reward,
+     fee, credit, forfeiture, net-delta, and break-even fields. Missing fees,
+     credits, forfeiture, product terms, or switch dates remain typed
+     provisional warnings; relationship fee benefits reuse the existing evaluator.
+
 8. **Slice 6.8 - renewal review workflow**
    - Persist private account-level renewal facts and selected alternatives with
      `user_supplied` provenance unless backed by reviewed account documents.
@@ -1255,6 +1264,12 @@ gates remain deferred and are not reopened by Phase 6 engineering.
    **Exit criteria:** a user can compare, save, and rerun keep/downgrade/close
    scenarios locally; no result predicts eligibility or recommends closing an
    account as personalized credit advice.
+
+   - **Engineering complete:** SQLite migration 20 and backup version 16 persist
+     private renewal facts, selected alternatives, product/valuation/relationship
+     snapshots, spend previews, and exact results. Rewards exposes an accessible
+     comparison table, advice boundary, saved-plan list, and snapshot rerun path;
+     export/import restores plans without network access.
 
 **Manual commit boundary:** `feat: add renewal and downgrade analysis`.
 

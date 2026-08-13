@@ -10,6 +10,7 @@ import type {
   RewardAcquisitionProfileDTO,
   RewardAccountOfferDTO,
   RewardStatementImportDTO,
+  RewardRenewalPlanDTO,
 } from '../../../shared/api';
 import type {
   RewardAcquisitionApplicationStatus,
@@ -27,6 +28,7 @@ import type {
   RewardForeignTransactionProvenance,
   RewardForeignTransactionStatus,
   RewardRoundingMode,
+  RewardRenewalEvidenceStatus,
 } from '@shiso/core';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
@@ -198,6 +200,10 @@ export default function Rewards() {
     queryKey: ['rewardStatementReconciliations'],
     queryFn: () => api.listRewardStatementReconciliations(),
   });
+  const renewalPlans = useQuery({
+    queryKey: ['rewardRenewalPlans'],
+    queryFn: () => api.listRewardRenewalPlans(),
+  });
   const cardAccounts = useMemo(
     () =>
       (accounts.data ?? []).filter(
@@ -266,6 +272,29 @@ export default function Rewards() {
   const [selectedStatementRunId, setSelectedStatementRunId] = useState('');
   const [statementEstimatedUnitsJson, setStatementEstimatedUnitsJson] = useState('');
   const [statementValueKnown, setStatementValueKnown] = useState(true);
+  const [renewalForm, setRenewalForm] = useState({
+    accountId: 0,
+    horizonFrom: isoToday(),
+    horizonTo: new Date(Date.parse(`${isoToday()}T00:00:00Z`) + 365 * 86_400_000)
+      .toISOString()
+      .slice(0, 10),
+    anniversaryDate: isoToday(),
+    nextFeeDate: '',
+    nextFeeAmount: '',
+    feeStatus: 'known' as RewardRenewalEvidenceStatus,
+    retentionCreditStatus: 'unknown' as RewardRenewalEvidenceStatus,
+    retentionCreditAmount: '',
+    retentionCreditDate: '',
+    forfeitureStatus: 'unknown' as RewardRenewalEvidenceStatus,
+    forfeitureAmount: '',
+    forfeitureDate: '',
+    downgradeProductId: '',
+    downgradeSwitchDate: '',
+    closeSwitchDate: '',
+    label: '',
+  });
+  const renewalCurrency =
+    cardAccounts.find((account) => account.id === renewalForm.accountId)?.currency ?? 'USD';
   const [acquisitionProfileForm, setAcquisitionProfileForm] = useState({
     productId: '',
     offerId: '',
@@ -322,6 +351,7 @@ export default function Rewards() {
   const [runResult, setRunResult] = useState<Awaited<
     ReturnType<typeof api.runRewardOptimizer>
   > | null>(null);
+  const [renewalResult, setRenewalResult] = useState<RewardRenewalPlanDTO | null>(null);
   const [customForm, setCustomForm] = useState({
     issuer: '',
     displayName: '',
@@ -401,6 +431,10 @@ export default function Rewards() {
       setAccountsInitialized(true);
     }
   }, [accountsInitialized, cardAccounts]);
+  useEffect(() => {
+    if (renewalForm.accountId === 0 && cardAccounts[0])
+      setRenewalForm((current) => ({ ...current, accountId: cardAccounts[0]!.id }));
+  }, [cardAccounts, renewalForm.accountId]);
   useEffect(() => {
     if (valuationProfileForm.accountId === 0 && cardAccounts[0])
       setValuationProfileForm((current) => ({ ...current, accountId: cardAccounts[0]!.id }));
@@ -511,6 +545,128 @@ export default function Rewards() {
       setRunResult(result);
       setPreview(result.result.preview);
       runs.refetch();
+    },
+  });
+  const runRenewalMutation = useMutation({
+    mutationFn: () => {
+      if (!renewalForm.accountId) throw new Error('Choose a card account');
+      if (!renewalForm.downgradeProductId)
+        throw new Error(
+          'Choose a downgrade product, or use the close-only scenarios from the saved result',
+        );
+      const feeMinor = renewalForm.nextFeeAmount
+        ? parseAmountToMinor(renewalForm.nextFeeAmount)
+        : null;
+      const creditMinor = renewalForm.retentionCreditAmount
+        ? parseAmountToMinor(renewalForm.retentionCreditAmount)
+        : null;
+      const forfeitureMinor = renewalForm.forfeitureAmount
+        ? parseAmountToMinor(renewalForm.forfeitureAmount)
+        : null;
+      if (renewalForm.feeStatus === 'known' && (feeMinor === null || !renewalForm.nextFeeDate))
+        throw new Error('Known renewal fees require a date and amount');
+      if (
+        renewalForm.retentionCreditStatus === 'known' &&
+        (creditMinor === null || !renewalForm.retentionCreditDate)
+      )
+        throw new Error('Known retention credits require a date and amount');
+      if (
+        renewalForm.forfeitureStatus === 'known' &&
+        (forfeitureMinor === null || !renewalForm.forfeitureDate)
+      )
+        throw new Error('Known forfeiture requires a date and amount');
+      const categoryElectionSnapshot = (categoryElections.data ?? []).map(
+        ({ id: _id, createdAt: _createdAt, ...election }) => election,
+      );
+      return api.runRewardRenewal({
+        accountId: renewalForm.accountId,
+        horizonFrom: renewalForm.horizonFrom,
+        horizonTo: renewalForm.horizonTo,
+        termsAsOf: isoToday(),
+        facts: {
+          anniversaryDate: renewalForm.anniversaryDate,
+          ...(renewalForm.nextFeeDate ? { nextFeeDate: renewalForm.nextFeeDate } : {}),
+          ...(feeMinor === null ? {} : { nextFeeMinor: feeMinor }),
+          retentionCreditStatus: renewalForm.retentionCreditStatus,
+          ...(creditMinor === null ? {} : { retentionCreditMinor: creditMinor }),
+          ...(renewalForm.retentionCreditDate
+            ? { retentionCreditDate: renewalForm.retentionCreditDate }
+            : {}),
+          forfeitureStatus: renewalForm.forfeitureStatus,
+          ...(forfeitureMinor === null ? {} : { forfeitureMinor: forfeitureMinor }),
+          ...(renewalForm.forfeitureDate ? { forfeitureDate: renewalForm.forfeitureDate } : {}),
+        },
+        categoryElections: categoryElectionSnapshot,
+        valuationProfileIds: selectedValuationProfileId
+          ? [Number(selectedValuationProfileId)]
+          : undefined,
+        scenarios: [
+          {
+            id: 'keep',
+            kind: 'keep',
+            label: 'Keep current card',
+            feeStatus: renewalForm.feeStatus,
+            ...(renewalForm.feeStatus === 'known' && feeMinor !== null
+              ? {
+                  feeEvents: [
+                    {
+                      id: 'next-renewal-fee',
+                      date: renewalForm.nextFeeDate,
+                      amountMinor: feeMinor,
+                      label: 'Next annual fee',
+                    },
+                  ],
+                }
+              : {}),
+            creditStatus: renewalForm.retentionCreditStatus,
+            ...(creditMinor === null ? {} : { creditMinor }),
+            ...(renewalForm.retentionCreditDate
+              ? { creditDate: renewalForm.retentionCreditDate }
+              : {}),
+            forfeitureStatus: renewalForm.forfeitureStatus,
+            ...(forfeitureMinor === null ? {} : { forfeitureMinor }),
+            ...(renewalForm.forfeitureDate ? { forfeitureDate: renewalForm.forfeitureDate } : {}),
+            provenance: 'user_supplied' as const,
+          },
+          {
+            id: 'downgrade',
+            kind: 'downgrade',
+            label: 'Downgrade to selected product',
+            productId: renewalForm.downgradeProductId,
+            ...(renewalForm.downgradeSwitchDate
+              ? { switchDate: renewalForm.downgradeSwitchDate }
+              : {}),
+            feeStatus: 'unknown' as const,
+            creditStatus: 'unknown' as const,
+            forfeitureStatus: 'unknown' as const,
+            provenance: 'user_supplied' as const,
+          },
+          {
+            id: 'close',
+            kind: 'close',
+            label: 'Close account',
+            ...(renewalForm.closeSwitchDate ? { switchDate: renewalForm.closeSwitchDate } : {}),
+            feeStatus: 'unknown' as const,
+            creditStatus: 'unknown' as const,
+            forfeitureStatus: renewalForm.forfeitureStatus,
+            ...(forfeitureMinor === null ? {} : { forfeitureMinor }),
+            ...(renewalForm.forfeitureDate ? { forfeitureDate: renewalForm.forfeitureDate } : {}),
+            provenance: 'user_supplied' as const,
+          },
+        ],
+        label: renewalForm.label || undefined,
+      });
+    },
+    onSuccess: (result) => {
+      setRenewalResult(result);
+      renewalPlans.refetch();
+    },
+  });
+  const rerunRenewalMutation = useMutation({
+    mutationFn: (planId: number) => api.rerunRewardRenewalPlan(planId),
+    onSuccess: (result) => {
+      setRenewalResult(result);
+      renewalPlans.refetch();
     },
   });
   const rerunMutation = useMutation({
@@ -2398,6 +2554,393 @@ export default function Rewards() {
                 </div>
               )}
             </div>
+          </div>
+        </Card>
+
+        <Card title="Renewal decision analysis">
+          <div data-testid="reward-renewal-workflow">
+            <p className="text-sm text-slate-500">
+              Compare keeping the current card, downgrading, or closing it over one fixed horizon.
+              Private account facts are saved with the result; unknown alternative terms remain
+              provisional. This is scenario analysis only and does not predict approval,
+              eligibility, credit-score impact, tax treatment, or whether you should close an
+              account.
+            </p>
+            <div className="mt-4 grid gap-3 md:grid-cols-4">
+              <Field label="Card account">
+                <select
+                  className={inputClass}
+                  value={renewalForm.accountId || ''}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      accountId: Number(event.target.value),
+                    }))
+                  }
+                  aria-label="Renewal card account"
+                >
+                  <option value="">Choose a card</option>
+                  {cardAccounts.map((account) => (
+                    <option key={account.id} value={account.id}>
+                      {account.name} ({account.currency})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Horizon from">
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={renewalForm.horizonFrom}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({ ...current, horizonFrom: event.target.value }))
+                  }
+                />
+              </Field>
+              <Field label="Horizon to">
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={renewalForm.horizonTo}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({ ...current, horizonTo: event.target.value }))
+                  }
+                />
+              </Field>
+              <Field label="Card anniversary">
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={renewalForm.anniversaryDate}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      anniversaryDate: event.target.value,
+                    }))
+                  }
+                />
+              </Field>
+              <Field label="Next fee evidence">
+                <select
+                  className={inputClass}
+                  value={renewalForm.feeStatus}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      feeStatus: event.target.value as RewardRenewalEvidenceStatus,
+                    }))
+                  }
+                >
+                  <option value="known">Known</option>
+                  <option value="unknown">Unknown</option>
+                  <option value="none">None</option>
+                </select>
+              </Field>
+              <Field label="Next fee date">
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={renewalForm.nextFeeDate}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({ ...current, nextFeeDate: event.target.value }))
+                  }
+                />
+              </Field>
+              <Field label={`Next fee (${renewalCurrency})`}>
+                <input
+                  className={inputClass}
+                  inputMode="decimal"
+                  value={renewalForm.nextFeeAmount}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({ ...current, nextFeeAmount: event.target.value }))
+                  }
+                  placeholder="95.00"
+                />
+              </Field>
+              <Field label="Retention credit evidence">
+                <select
+                  className={inputClass}
+                  value={renewalForm.retentionCreditStatus}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      retentionCreditStatus: event.target.value as RewardRenewalEvidenceStatus,
+                    }))
+                  }
+                >
+                  <option value="known">Known</option>
+                  <option value="unknown">Unknown</option>
+                  <option value="none">None</option>
+                </select>
+              </Field>
+              <Field label={`Retention credit (${renewalCurrency})`}>
+                <input
+                  className={inputClass}
+                  inputMode="decimal"
+                  value={renewalForm.retentionCreditAmount}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      retentionCreditAmount: event.target.value,
+                    }))
+                  }
+                  placeholder="0.00"
+                />
+              </Field>
+              <Field label="Credit date">
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={renewalForm.retentionCreditDate}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      retentionCreditDate: event.target.value,
+                    }))
+                  }
+                />
+              </Field>
+              <Field label="Forfeiture evidence">
+                <select
+                  className={inputClass}
+                  value={renewalForm.forfeitureStatus}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      forfeitureStatus: event.target.value as RewardRenewalEvidenceStatus,
+                    }))
+                  }
+                >
+                  <option value="known">Known</option>
+                  <option value="unknown">Unknown</option>
+                  <option value="none">None</option>
+                </select>
+              </Field>
+              <Field label={`Forfeiture (${renewalCurrency})`}>
+                <input
+                  className={inputClass}
+                  inputMode="decimal"
+                  value={renewalForm.forfeitureAmount}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      forfeitureAmount: event.target.value,
+                    }))
+                  }
+                  placeholder="0.00"
+                />
+              </Field>
+              <Field label="Forfeiture date">
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={renewalForm.forfeitureDate}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      forfeitureDate: event.target.value,
+                    }))
+                  }
+                />
+              </Field>
+              <Field label="Downgrade product">
+                <select
+                  className={inputClass}
+                  value={renewalForm.downgradeProductId}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      downgradeProductId: event.target.value,
+                    }))
+                  }
+                  aria-label="Renewal downgrade product"
+                >
+                  <option value="">Choose a product</option>
+                  {(products.data ?? [])
+                    .filter(
+                      (product) =>
+                        product.productKind ===
+                        (cardAccounts.find((account) => account.id === renewalForm.accountId)
+                          ?.type === 'debit_card'
+                          ? 'debit_card'
+                          : 'credit_card'),
+                    )
+                    .map((product) => (
+                      <option key={product.id} value={product.id}>
+                        {product.issuer} · {product.versions[0]?.displayName ?? product.slug}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+              <Field label="Downgrade switch date">
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={renewalForm.downgradeSwitchDate}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      downgradeSwitchDate: event.target.value,
+                    }))
+                  }
+                />
+              </Field>
+              <Field label="Close date">
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={renewalForm.closeSwitchDate}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({
+                      ...current,
+                      closeSwitchDate: event.target.value,
+                    }))
+                  }
+                />
+              </Field>
+              <Field label="Saved label">
+                <input
+                  className={inputClass}
+                  value={renewalForm.label}
+                  onChange={(event) =>
+                    setRenewalForm((current) => ({ ...current, label: event.target.value }))
+                  }
+                  placeholder="August renewal review"
+                />
+              </Field>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <Button
+                testId="run-renewal-analysis"
+                disabled={
+                  runRenewalMutation.isPending ||
+                  !renewalForm.accountId ||
+                  !renewalForm.downgradeProductId
+                }
+                onClick={() => runRenewalMutation.mutate()}
+              >
+                {runRenewalMutation.isPending ? 'Analyzing…' : 'Run renewal analysis'}
+              </Button>
+              <span className="text-xs text-slate-500">
+                Alternatives without exact fee, credit, forfeiture, or switch-date evidence are
+                marked provisional.
+              </span>
+            </div>
+            {runRenewalMutation.isError && (
+              <p className="mt-2 text-xs text-rose-600">{String(runRenewalMutation.error)}</p>
+            )}
+            {renewalResult && (
+              <div className="mt-5 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table
+                  className="min-w-full text-left text-sm"
+                  aria-label="Renewal scenario comparison"
+                >
+                  <caption className="p-3 text-left text-xs text-slate-500">
+                    {renewalResult.result.status} · horizon {renewalResult.result.horizon.from}{' '}
+                    through {renewalResult.result.horizon.to}
+                  </caption>
+                  <thead className="bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/60">
+                    <tr>
+                      <th scope="col" className="px-3 py-2">
+                        Scenario
+                      </th>
+                      <th scope="col" className="px-3 py-2">
+                        Gross rewards
+                      </th>
+                      <th scope="col" className="px-3 py-2">
+                        Fees
+                      </th>
+                      <th scope="col" className="px-3 py-2">
+                        Credits
+                      </th>
+                      <th scope="col" className="px-3 py-2">
+                        Forfeiture
+                      </th>
+                      <th scope="col" className="px-3 py-2">
+                        Net delta
+                      </th>
+                      <th scope="col" className="px-3 py-2">
+                        Status / assumptions
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {renewalResult.result.scenarios.map((scenario) => (
+                      <tr
+                        key={scenario.id}
+                        className="border-t border-slate-100 dark:border-slate-800"
+                      >
+                        <th scope="row" className="px-3 py-2 font-medium">
+                          {scenario.label}
+                          {scenario.id === renewalResult.result.baselineScenarioId
+                            ? ' (baseline)'
+                            : ''}
+                        </th>
+                        <td className="px-3 py-2">
+                          {formatCurrency(scenario.grossRewardMinor, renewalCurrency)}
+                        </td>
+                        <td className="px-3 py-2">
+                          {formatCurrency(scenario.feeMinor, renewalCurrency)}
+                        </td>
+                        <td className="px-3 py-2">
+                          {formatCurrency(scenario.creditMinor, renewalCurrency)}
+                        </td>
+                        <td className="px-3 py-2">
+                          {formatCurrency(scenario.forfeitureMinor, renewalCurrency)}
+                        </td>
+                        <td className="px-3 py-2 font-medium">
+                          {formatCurrency(scenario.netDeltaMinor, renewalCurrency)}
+                        </td>
+                        <td className="px-3 py-2 text-xs">
+                          <span>{scenario.status}</span>
+                          {scenario.assumptions.length > 0 && (
+                            <ul className="mt-1 list-disc pl-4 text-slate-500">
+                              {scenario.assumptions.map((assumption) => (
+                                <li key={assumption}>{assumption}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {scenario.warnings.length > 0 && (
+                            <ul className="mt-1 list-disc pl-4 text-amber-600">
+                              {scenario.warnings.map((warning) => (
+                                <li key={`${warning.code}-${warning.message}`}>
+                                  {warning.message}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {(renewalPlans.data ?? []).length > 0 && (
+              <div className="mt-5">
+                <p className="text-sm font-semibold">Saved renewal analyses</p>
+                <div className="mt-2 space-y-2">
+                  {(renewalPlans.data ?? []).slice(0, 5).map((plan) => (
+                    <div
+                      key={plan.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-2 text-xs dark:border-slate-700"
+                    >
+                      <span>
+                        #{plan.id} {plan.label || 'Untitled'} · {plan.result.status} ·{' '}
+                        {plan.createdAt}
+                      </span>
+                      <Button
+                        variant="ghost"
+                        disabled={rerunRenewalMutation.isPending}
+                        onClick={() => rerunRenewalMutation.mutate(plan.id)}
+                      >
+                        Re-run snapshot
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </Card>
 

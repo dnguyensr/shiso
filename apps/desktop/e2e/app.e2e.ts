@@ -443,7 +443,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(15);
+  expect(bundle.version).toBe(16);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

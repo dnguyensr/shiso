@@ -30,6 +30,7 @@ import {
   rewardStatementPeriods,
   rewardStatementLines,
   rewardStatementReconciliations,
+  rewardRenewalPlans,
   catalogSources,
   optimizerRuns,
   paymentProducts,
@@ -51,9 +52,9 @@ import {
 } from './db/schema.js';
 import type { ExportBundle } from '../shared/api.js';
 
-const EXPORT_VERSION = 15;
+const EXPORT_VERSION = 16;
 export const SUPPORTED_IMPORT_VERSIONS = new Set([
-  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
 ]);
 
 type BundleTable = Exclude<keyof ExportBundle, 'version' | 'exportedAt'>;
@@ -107,6 +108,7 @@ const BUNDLE_TABLES = [
   ['rewardStatementPeriods', rewardStatementPeriods, 15],
   ['rewardStatementLines', rewardStatementLines, 15],
   ['rewardStatementReconciliations', rewardStatementReconciliations, 15],
+  ['rewardRenewalPlans', rewardRenewalPlans, 16],
   ['optimizerRuns', optimizerRuns, 9],
   ['rewardCategoryOverrides', rewardCategoryOverrides, 10],
   ['rewardCategoryElections', rewardCategoryElections, 11],

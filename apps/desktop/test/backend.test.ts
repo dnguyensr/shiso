@@ -212,7 +212,7 @@ describe('investment import (brokerage phase step 2)', () => {
   it('round-trips securities and investment_transactions through export/import', async () => {
     await importSchwab();
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(15);
+    expect(bundle.version).toBe(16);
     expect(bundle.securities).toHaveLength(2);
     expect(bundle.investmentTransactions).toHaveLength(4);
 
@@ -1677,7 +1677,7 @@ describe('bills', () => {
     });
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(15);
+    expect(bundle.version).toBe(16);
     await backend.deleteBill(bill.id);
     expect(await backend.listBills()).toHaveLength(0);
 
@@ -1842,7 +1842,7 @@ describe('attachments', () => {
       data: HELLO,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(15);
+    expect(bundle.version).toBe(16);
     expect(bundle.attachments).toHaveLength(1);
 
     await backend.importData(bundle);

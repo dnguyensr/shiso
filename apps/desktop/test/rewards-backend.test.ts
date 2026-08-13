@@ -565,7 +565,7 @@ describe('credit-card rewards backend', () => {
     const listed = await backend.listRewardCategoryOverrides();
     expect(listed).toHaveLength(2);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(15);
+    expect(bundle.version).toBe(16);
     expect(bundle.rewardCategoryOverrides).toHaveLength(2);
 
     await backend.deleteRewardCategoryOverride(updated.id);
@@ -656,7 +656,7 @@ describe('credit-card rewards backend', () => {
       includeCosts: false,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(15);
+    expect(bundle.version).toBe(16);
     expect(bundle.rewardCategoryElections).toHaveLength(1);
     const savedRequest = (
       bundle.optimizerRuns?.[0] as { request?: { categoryElections?: unknown[] } }
@@ -871,7 +871,7 @@ describe('credit-card rewards backend', () => {
     expect((await backend.getRewardOptimizerRun(run.id))?.result).toEqual(run.result);
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(15);
+    expect(bundle.version).toBe(16);
     expect(bundle.rewardRelationshipProgramVersions).toHaveLength(1);
     expect(bundle.rewardAccountTermsRecords).toHaveLength(1);
     expect(bundle.rewardAccountOffers).toHaveLength(1);
@@ -1016,7 +1016,7 @@ describe('credit-card rewards backend', () => {
     expect(await backend.listRewardAcquisitionProfiles(account.id)).toHaveLength(1);
     expect(await backend.listRewardAcquisitionProfiles()).toHaveLength(1);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(15);
+    expect(bundle.version).toBe(16);
     expect(bundle.accountAcquisitionProfiles).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: profile.id, productId: product.id })]),
     );
@@ -1151,5 +1151,91 @@ describe('credit-card rewards backend', () => {
         ],
       }),
     ).rejects.toThrow(/known reward currency/);
+  });
+
+  it('compares keep, downgrade, and close scenarios with immutable renewal snapshots', async () => {
+    const account = await backend.createAccount({ name: 'Renewal card', type: 'credit_card' });
+    await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-03-15',
+      amount: -10_000,
+      description: 'Renewal groceries',
+    });
+
+    const plan = await backend.runRewardRenewal({
+      accountId: account.id,
+      horizonFrom: '2026-01-01',
+      horizonTo: '2026-12-31',
+      termsAsOf: '2026-08-09',
+      facts: {
+        anniversaryDate: '2026-01-01',
+        nextFeeDate: '2026-01-01',
+        nextFeeMinor: 9_500,
+        retentionCreditStatus: 'known',
+        retentionCreditMinor: 1_000,
+        retentionCreditDate: '2026-01-15',
+        forfeitureStatus: 'none',
+      },
+      scenarios: [
+        {
+          id: 'keep',
+          kind: 'keep',
+          label: 'Keep current card',
+          feeStatus: 'known',
+          feeEvents: [
+            { id: 'annual-fee', date: '2026-01-01', amountMinor: 9_500, label: 'Annual fee' },
+          ],
+          creditStatus: 'known',
+          creditMinor: 1_000,
+          creditDate: '2026-01-15',
+          forfeitureStatus: 'none',
+          provenance: 'user_supplied',
+        },
+        {
+          id: 'downgrade',
+          kind: 'downgrade',
+          label: 'Downgrade to Freedom',
+          productId: 'chase-freedom-unlimited',
+          switchDate: '2026-07-01',
+          feeStatus: 'unknown',
+          creditStatus: 'unknown',
+          forfeitureStatus: 'unknown',
+          provenance: 'user_supplied',
+        },
+        {
+          id: 'close',
+          kind: 'close',
+          label: 'Close account',
+          switchDate: '2026-07-01',
+          feeStatus: 'none',
+          creditStatus: 'none',
+          forfeitureStatus: 'known',
+          forfeitureMinor: 500,
+          forfeitureDate: '2026-07-01',
+          provenance: 'user_supplied',
+        },
+      ],
+      label: 'Renewal test',
+    });
+    expect(plan.result.scenarios).toHaveLength(3);
+    expect(plan.result.baselineScenarioId).toBe('keep');
+    expect(plan.result.status).toBe('provisional');
+    expect(plan.input.scenarios[0]?.productSnapshot?.productId).toBe('wells-fargo-active-cash');
+    expect(plan.input.spendSnapshot).toHaveLength(1);
+    expect((await backend.listRewardRenewalPlans(account.id)).map((row) => row.id)).toContain(
+      plan.id,
+    );
+
+    const rerun = await backend.rerunRewardRenewalPlan(plan.id);
+    expect(rerun.id).not.toBe(plan.id);
+    expect(rerun.result).toEqual(plan.result);
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(16);
+    expect(bundle.rewardRenewalPlans).toHaveLength(2);
+    await backend.deleteRewardRenewalPlan(plan.id);
+    await backend.importData(bundle);
+    expect(await backend.getRewardRenewalPlan(plan.id)).not.toBeNull();
+    expect(await backend.getRewardRenewalPlan(rerun.id)).not.toBeNull();
   });
 });

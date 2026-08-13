@@ -704,6 +704,22 @@ CREATE INDEX idx_reward_statement_reconciliations_period
   ON reward_statement_reconciliations(period_id);
 `;
 
+const RENEWAL_DECISION_ANALYSIS = /* sql */ `
+CREATE TABLE reward_renewal_plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  input TEXT NOT NULL,
+  result TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_reward_renewal_plans_account
+  ON reward_renewal_plans(account_id);
+CREATE INDEX idx_reward_renewal_plans_created
+  ON reward_renewal_plans(created_at);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -724,4 +740,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 17, name: 'relationship-rewards-workflow', sql: RELATIONSHIP_REWARDS_WORKFLOW },
   { version: 18, name: 'foreign-spend-rewards-workflow', sql: FOREIGN_SPEND_REWARDS_WORKFLOW },
   { version: 19, name: 'reward-statement-reconciliation', sql: REWARD_STATEMENT_RECONCILIATION },
+  { version: 20, name: 'renewal-decision-analysis', sql: RENEWAL_DECISION_ANALYSIS },
 ];
