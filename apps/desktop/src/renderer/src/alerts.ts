@@ -12,6 +12,8 @@ export const ALERT_TARGET: Record<AlertKind, View> = {
   'low-balance': 'accounts',
   'reward-election-due': 'rewards',
   'reward-selection-missing': 'rewards',
+  'reward-cap-near': 'rewards',
+  'reward-cap-reached': 'rewards',
 };
 
 /** A one-line human summary shared by the feed, dashboard, and notifications. */
@@ -37,5 +39,9 @@ export function alertMessage(a: AlertDTO): string {
       return `${a.title}${a.date ? ` for ${a.date}` : ''}${when ? ` (${when})` : ''}.`;
     case 'reward-selection-missing':
       return `Select reward categories for ${a.title}${when ? ` (${when})` : ' for the current period'}.`;
+    case 'reward-cap-near':
+      return `${a.title} is near its evaluated cap — ${money} remaining.`;
+    case 'reward-cap-reached':
+      return `${a.title} has reached its evaluated cap for ${a.evidenceDate ?? 'this period'}.`;
   }
 }

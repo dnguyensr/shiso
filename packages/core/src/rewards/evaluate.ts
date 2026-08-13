@@ -686,7 +686,10 @@ function foreignFeeForItem(
   };
 }
 
-function periodKey(date: string, cap: NonNullable<RewardRule['cap']>): string | null {
+export function rewardCapPeriodKey(
+  date: string,
+  cap: NonNullable<RewardRule['cap']>,
+): string | null {
   switch (cap.period) {
     case 'none':
       return 'all';
@@ -1096,7 +1099,7 @@ function applyPositiveSpend(
     let poolId: string | undefined;
     let capacity = remaining;
     if (rule.cap && rule.cap.period !== 'none') {
-      capPeriodKey = periodKey(item.date, rule.cap);
+      capPeriodKey = rewardCapPeriodKey(item.date, rule.cap);
       if (!capPeriodKey) {
         warnings.push(
           warning(

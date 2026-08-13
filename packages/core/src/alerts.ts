@@ -8,9 +8,19 @@
  * (so no currency/locale formatting leaks in here). No I/O.
  */
 
-import type { RewardSelectionRequirement } from './rewards/types.js';
+import type { RewardCapUsage, RewardSelectionRequirement } from './rewards/types.js';
 
 export type AlertSeverity = 'critical' | 'warning' | 'info';
+
+export interface AlertDismissal {
+  alertId: string;
+  dismissedAt: string;
+}
+
+export interface AlertPreferences {
+  rewardElectionDueDays: number;
+  rewardCapNearFraction: number;
+}
 
 export type AlertKind =
   | 'bill-overdue'
@@ -20,7 +30,9 @@ export type AlertKind =
   | 'goal-off-track'
   | 'low-balance'
   | 'reward-election-due'
-  | 'reward-selection-missing';
+  | 'reward-selection-missing'
+  | 'reward-cap-near'
+  | 'reward-cap-reached';
 
 /**
  * One actionable notice. `amount`'s meaning depends on `kind` (documented per
@@ -38,6 +50,10 @@ export interface Alert {
   amount: number;
   date: string | null;
   days: number | null;
+  /** Why this alert fired; kept structured so the UI can explain the input boundary. */
+  reason?: string;
+  /** Date through which local evidence was evaluated, when applicable. */
+  evidenceDate?: string | null;
 }
 
 export interface AlertBillInput {
@@ -88,6 +104,18 @@ export interface AlertRewardElectionInput {
 
 export type AlertRewardSelectionInput = RewardSelectionRequirement;
 
+export interface AlertRewardCapInput extends RewardCapUsage {
+  accountId: number;
+  accountName: string;
+  productId: string;
+  productVersionId: string;
+  productName: string;
+  /** False means the evaluator could not establish a complete cap state. */
+  complete: boolean;
+  /** Last local transaction date included in the cap calculation. */
+  evidenceDate: string;
+}
+
 export interface AlertInputs {
   bills: AlertBillInput[];
   budgets: AlertBudgetInput[];
@@ -95,6 +123,7 @@ export interface AlertInputs {
   accounts: AlertAccountInput[];
   rewardElections?: AlertRewardElectionInput[];
   rewardSelections?: AlertRewardSelectionInput[];
+  rewardCaps?: AlertRewardCapInput[];
 }
 
 export interface AlertOptions {
@@ -107,6 +136,8 @@ export interface AlertOptions {
   lowBalanceThreshold?: number;
   /** A reward-category election starting or ending within this window warns. Default 14. */
   rewardElectionDueDays?: number;
+  /** A cap consumed to at least this fraction (but not yet reached) is an info alert. */
+  rewardCapNearFraction?: number;
 }
 
 /** Account types where a negative balance is normal (you owe), so it never warns. */
@@ -128,6 +159,7 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
   const nearFraction = options.budgetNearFraction ?? 0.9;
   const lowBalance = options.lowBalanceThreshold ?? 0;
   const rewardElectionDueDays = options.rewardElectionDueDays ?? 14;
+  const rewardCapNearFraction = options.rewardCapNearFraction ?? 0.9;
 
   const alerts: Alert[] = [];
 
@@ -225,6 +257,8 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
         amount: 0,
         date: election.effectiveFrom,
         days: startsIn,
+        reason: 'Review the saved reward-category election before it becomes active.',
+        evidenceDate: election.effectiveFrom,
       });
     } else if (election.effectiveFrom <= today && election.effectiveTo) {
       const expiresIn = daysBetween(today, election.effectiveTo);
@@ -237,6 +271,8 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
           amount: 0,
           date: election.effectiveTo,
           days: expiresIn,
+          reason: 'Review the saved reward-category election before its active period ends.',
+          evidenceDate: election.effectiveTo,
         });
       }
     }
@@ -264,6 +300,37 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
       amount: 0,
       date: selection.effectiveFrom,
       days: startsIn,
+      reason:
+        'The evaluator has no saved category choice for this upcoming reward period; review the election input.',
+      evidenceDate: selection.effectiveFrom,
+    });
+  }
+
+  const capCandidates = new Map<string, AlertRewardCapInput>();
+  for (const cap of inputs.rewardCaps ?? []) {
+    if (!cap.complete || !Number.isSafeInteger(cap.limitMinor) || cap.limitMinor <= 0) continue;
+    if (!Number.isSafeInteger(cap.usedMinor) || cap.usedMinor < 0) continue;
+    const key = `${cap.accountId}:${cap.poolId}:${cap.periodKey}`;
+    const existing = capCandidates.get(key);
+    if (!existing || cap.remainingMinor < existing.remainingMinor) capCandidates.set(key, cap);
+  }
+  for (const cap of capCandidates.values()) {
+    const reached = cap.usedMinor >= cap.limitMinor;
+    const near = cap.usedMinor / cap.limitMinor >= rewardCapNearFraction;
+    if (!reached && !near) continue;
+    const kind: AlertKind = reached ? 'reward-cap-reached' : 'reward-cap-near';
+    alerts.push({
+      id: `${kind}:${cap.accountId}:${cap.poolId}:${cap.periodKey}`,
+      kind,
+      severity: reached ? 'warning' : 'info',
+      title: `${cap.accountName}: ${cap.productName} reward cap`,
+      amount: reached ? 0 : cap.remainingMinor,
+      date: cap.evidenceDate,
+      days: null,
+      reason: reached
+        ? `The evaluator recorded ${cap.usedMinor} of ${cap.limitMinor} minor units for ${cap.periodKey}; review the cap and eligible-spend inputs.`
+        : `The evaluator recorded ${cap.usedMinor} of ${cap.limitMinor} minor units for ${cap.periodKey}; review cap and eligible-spend inputs before the remaining ${cap.remainingMinor} minor units are used.`,
+      evidenceDate: cap.evidenceDate,
     });
   }
 

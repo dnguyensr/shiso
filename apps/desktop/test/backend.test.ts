@@ -212,7 +212,7 @@ describe('investment import (brokerage phase step 2)', () => {
   it('round-trips securities and investment_transactions through export/import', async () => {
     await importSchwab();
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(16);
+    expect(bundle.version).toBe(17);
     expect(bundle.securities).toHaveLength(2);
     expect(bundle.investmentTransactions).toHaveLength(4);
 
@@ -1677,7 +1677,7 @@ describe('bills', () => {
     });
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(16);
+    expect(bundle.version).toBe(17);
     await backend.deleteBill(bill.id);
     expect(await backend.listBills()).toHaveLength(0);
 
@@ -1758,6 +1758,54 @@ describe('alerts', () => {
       severity: 'warning',
       title: 'U.S. Bank Cash+: U.S. Bank Cash+ quarterly category selection',
     });
+  });
+
+  it('surfaces evaluator-backed cap readiness, persists dismissal, and restores it from backup', async () => {
+    const account = await backend.createAccount({ name: 'Cap card', type: 'credit_card' });
+    await backend.setAccountProductLink(account.id, { productId: 'amex-blue-cash-everyday' });
+    await backend.createTransaction({
+      accountId: account.id,
+      postedDate: iso(0),
+      amount: -540_000,
+      description: 'Whole Foods Market',
+    });
+    const cap = (await backend.listAlerts()).find((alert) => alert.kind === 'reward-cap-near');
+    expect(cap).toMatchObject({
+      severity: 'info',
+      title: 'Cap card: Blue Cash Everyday Card reward cap',
+      amount: 60_000,
+      evidenceDate: iso(0),
+    });
+    expect(cap?.reason).toContain('cap');
+    await backend.dismissAlert(cap!.id);
+    expect((await backend.listAlerts()).some((alert) => alert.id === cap!.id)).toBe(false);
+    expect((await backend.listAlertDismissals()).map((row) => row.alertId)).toContain(cap!.id);
+    await backend.restoreAlert(cap!.id);
+    expect((await backend.listAlerts()).some((alert) => alert.id === cap!.id)).toBe(true);
+    await backend.dismissAlert(cap!.id);
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(17);
+    expect(bundle.alertDismissals).toEqual(
+      expect.arrayContaining([expect.objectContaining({ alertId: cap!.id })]),
+    );
+    await backend.importData({ ...bundle, alertDismissals: [] });
+    expect(await backend.listAlertDismissals()).toEqual([]);
+    await backend.importData(bundle);
+    expect((await backend.listAlertDismissals()).map((row) => row.alertId)).toContain(cap!.id);
+    expect((await backend.listAlerts()).some((alert) => alert.id === cap!.id)).toBe(false);
+  });
+
+  it('stores explicit local reward-readiness alert preferences', async () => {
+    expect(await backend.getAlertPreferences()).toEqual({
+      rewardElectionDueDays: 14,
+      rewardCapNearFraction: 0.9,
+    });
+    expect(
+      await backend.saveAlertPreferences({ rewardElectionDueDays: 30, rewardCapNearFraction: 0.8 }),
+    ).toEqual({ rewardElectionDueDays: 30, rewardCapNearFraction: 0.8 });
+    await expect(backend.saveAlertPreferences({ rewardCapNearFraction: 1.1 })).rejects.toThrow(
+      /threshold/i,
+    );
   });
 
   it('returns nothing when all is well', async () => {
@@ -1842,7 +1890,7 @@ describe('attachments', () => {
       data: HELLO,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(16);
+    expect(bundle.version).toBe(17);
     expect(bundle.attachments).toHaveLength(1);
 
     await backend.importData(bundle);

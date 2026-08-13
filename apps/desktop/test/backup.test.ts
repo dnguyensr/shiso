@@ -37,7 +37,7 @@ afterEach(async () => {
 });
 
 const emptyBundle = (exportedAt: string): ExportBundle => ({
-  version: 16,
+  version: 17,
   exportedAt,
   accounts: [],
   adapters: [],
@@ -82,6 +82,7 @@ const emptyBundle = (exportedAt: string): ExportBundle => ({
   rewardStatementLines: [],
   rewardStatementReconciliations: [],
   rewardRenewalPlans: [],
+  alertDismissals: [],
   optimizerRuns: [],
   rewardCategoryOverrides: [],
   rewardCategoryElections: [],
@@ -126,11 +127,12 @@ describe('automatic backups', () => {
       rewardStatementLines: 15,
       rewardStatementReconciliations: 15,
       rewardRenewalPlans: 16,
+      alertDismissals: 17,
       optimizerRuns: 9,
       rewardCategoryOverrides: 10,
       rewardCategoryElections: 11,
     };
-    for (let version = 1; version <= 16; version++) {
+    for (let version = 1; version <= 17; version++) {
       const legacy = {
         ...emptyBundle(`2026-08-${String(version).padStart(2, '0')}`),
         version,

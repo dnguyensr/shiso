@@ -353,6 +353,15 @@ export const settings = sqliteTable('settings', {
   value: text('value').notNull(),
 });
 
+/** Device-local alert dismissals. Alert IDs include the relevant period/state, so
+ * a new election or cap period naturally creates a new notice. */
+export const alertDismissals = sqliteTable('alert_dismissals', {
+  alertId: text('alert_id').primaryKey(),
+  dismissedAt: text('dismissed_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
 /** Stable identity for a credit/debit payment product. Economic terms live in
  * immutable paymentProductVersions rows so a later issuer change cannot alter
  * a saved optimizer run. */
@@ -1045,6 +1054,7 @@ export type NewHoldingSnapshotItem = typeof holdingSnapshotItems.$inferInsert;
 export type InvestmentTransaction = typeof investmentTransactions.$inferSelect;
 export type NewInvestmentTransaction = typeof investmentTransactions.$inferInsert;
 export type SettingRow = typeof settings.$inferSelect;
+export type AlertDismissalRow = typeof alertDismissals.$inferSelect;
 export type PaymentProduct = typeof paymentProducts.$inferSelect;
 export type NewPaymentProduct = typeof paymentProducts.$inferInsert;
 export type PaymentProductVersion = typeof paymentProductVersions.$inferSelect;

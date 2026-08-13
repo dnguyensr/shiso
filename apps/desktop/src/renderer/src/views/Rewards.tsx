@@ -204,6 +204,10 @@ export default function Rewards() {
     queryKey: ['rewardRenewalPlans'],
     queryFn: () => api.listRewardRenewalPlans(),
   });
+  const rewardAlerts = useQuery({
+    queryKey: ['alerts'],
+    queryFn: () => api.listAlerts(),
+  });
   const cardAccounts = useMemo(
     () =>
       (accounts.data ?? []).filter(
@@ -2942,6 +2946,66 @@ export default function Rewards() {
               </div>
             )}
           </div>
+        </Card>
+
+        <Card id="reward-readiness-setup" title="Reward-readiness inputs">
+          <p className="text-sm text-slate-500">
+            Cap notices use the same local evaluator state as reward runs. They surface the cap
+            period, the evidence date, and the remaining input to review; they do not recommend
+            changing spending or opening, closing, or moving a card.
+          </p>
+          {(rewardAlerts.data ?? []).filter(
+            (alert) => alert.kind === 'reward-cap-near' || alert.kind === 'reward-cap-reached',
+          ).length > 0 ? (
+            <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+              <table className="min-w-full text-left text-sm" aria-label="Reward cap readiness">
+                <thead className="bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800/60">
+                  <tr>
+                    <th scope="col" className="px-3 py-2">
+                      Card / cap
+                    </th>
+                    <th scope="col" className="px-3 py-2">
+                      Status
+                    </th>
+                    <th scope="col" className="px-3 py-2">
+                      Evidence
+                    </th>
+                    <th scope="col" className="px-3 py-2">
+                      Input to review
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(rewardAlerts.data ?? [])
+                    .filter(
+                      (alert) =>
+                        alert.kind === 'reward-cap-near' || alert.kind === 'reward-cap-reached',
+                    )
+                    .map((alert) => (
+                      <tr
+                        key={alert.id}
+                        className="border-t border-slate-100 dark:border-slate-800"
+                      >
+                        <th scope="row" className="px-3 py-2 font-medium">
+                          {alert.title}
+                        </th>
+                        <td className="px-3 py-2">
+                          {alert.kind === 'reward-cap-reached' ? 'Reached' : 'Near'}
+                        </td>
+                        <td className="px-3 py-2 text-slate-500">
+                          {alert.evidenceDate ?? 'Unknown'}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-slate-500">{alert.reason}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="mt-4 text-xs text-slate-500">
+              No complete evaluator-backed cap state currently crosses your saved threshold.
+            </p>
+          )}
         </Card>
 
         <Card title="Issuer reward statements">

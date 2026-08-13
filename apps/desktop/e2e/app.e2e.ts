@@ -126,6 +126,18 @@ test('maps a credit card and exposes the accessible baseline optimizer workflow'
   await expect(product).toHaveValue('wells-fargo-active-cash');
 });
 
+test('exposes reward-readiness explanations and local threshold controls', async () => {
+  await win.getByTestId('nav-rewards').click();
+  await expect(win.getByRole('heading', { name: 'Reward-readiness inputs' })).toBeVisible();
+  await expect(win.getByText(/same local evaluator state as reward runs/i)).toBeVisible();
+
+  await win.getByTestId('nav-settings').click();
+  await expect(win.getByRole('heading', { name: 'Reward-readiness alerts' })).toBeVisible();
+  await expect(win.getByLabel('Reward election alert lead days')).toHaveValue('14');
+  await expect(win.getByLabel('Reward cap near threshold percent')).toHaveValue('90');
+  await win.getByTestId('save-reward-alert-preferences').click();
+});
+
 test('imports and reconciles a local issuer reward statement without rewriting catalog state', async () => {
   await win.getByTestId('nav-rewards').click();
   const accountId = await win.evaluate(async () => {
@@ -443,7 +455,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(16);
+  expect(bundle.version).toBe(17);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

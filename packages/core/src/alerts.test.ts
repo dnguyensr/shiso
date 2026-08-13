@@ -277,6 +277,100 @@ describe('buildAlerts — missing reward selections', () => {
   });
 });
 
+describe('buildAlerts — reward caps', () => {
+  it('surfaces near and reached caps with evaluator evidence and deduplicates shared pools', () => {
+    const alerts = buildAlerts(
+      {
+        ...EMPTY,
+        rewardCaps: [
+          {
+            accountId: 1,
+            accountName: 'Cash card',
+            productId: 'cash-card',
+            productVersionId: 'cash-card-v1',
+            productName: 'Cash card',
+            capId: 'groceries-cap',
+            poolId: 'shared-groceries',
+            periodKey: '2026-07',
+            limitMinor: 100_000,
+            usedMinor: 92_000,
+            remainingMinor: 8_000,
+            complete: true,
+            evidenceDate: TODAY,
+          },
+          {
+            accountId: 1,
+            accountName: 'Cash card',
+            productId: 'cash-card',
+            productVersionId: 'cash-card-v1',
+            productName: 'Cash card',
+            capId: 'shared-cap-duplicate',
+            poolId: 'shared-groceries',
+            periodKey: '2026-07',
+            limitMinor: 100_000,
+            usedMinor: 94_000,
+            remainingMinor: 6_000,
+            complete: true,
+            evidenceDate: TODAY,
+          },
+          {
+            accountId: 2,
+            accountName: 'Incomplete card',
+            productId: 'other',
+            productVersionId: 'other-v1',
+            productName: 'Other',
+            capId: 'other-cap',
+            poolId: 'other-cap',
+            periodKey: '2026-07',
+            limitMinor: 100_000,
+            usedMinor: 100_000,
+            remainingMinor: 0,
+            complete: false,
+            evidenceDate: TODAY,
+          },
+        ],
+      },
+      { today: TODAY, rewardCapNearFraction: 0.9 },
+    );
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      id: 'reward-cap-near:1:shared-groceries:2026-07',
+      kind: 'reward-cap-near',
+      amount: 6_000,
+      evidenceDate: TODAY,
+    });
+    expect(alerts[0]?.reason).toContain('94000');
+  });
+
+  it('uses a reached warning and stays quiet below the configured near threshold', () => {
+    const cap = {
+      accountId: 1,
+      accountName: 'Cash card',
+      productId: 'cash-card',
+      productVersionId: 'cash-card-v1',
+      productName: 'Cash card',
+      capId: 'cap',
+      poolId: 'cap',
+      periodKey: '2026',
+      limitMinor: 100_000,
+      usedMinor: 100_000,
+      remainingMinor: 0,
+      complete: true,
+      evidenceDate: TODAY,
+    } as const;
+    expect(buildAlerts({ ...EMPTY, rewardCaps: [cap] }, { today: TODAY })[0]).toMatchObject({
+      kind: 'reward-cap-reached',
+      severity: 'warning',
+    });
+    expect(
+      buildAlerts(
+        { ...EMPTY, rewardCaps: [{ ...cap, usedMinor: 50_000, remainingMinor: 50_000 }] },
+        { today: TODAY, rewardCapNearFraction: 0.75 },
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe('buildAlerts — ranking', () => {
   it('orders by severity, then soonest date, dateless last, then name', () => {
     const alerts = buildAlerts(

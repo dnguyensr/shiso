@@ -64,6 +64,9 @@ export {
   type AlertAccountInput,
   type AlertRewardElectionInput,
   type AlertRewardSelectionInput,
+  type AlertRewardCapInput,
+  type AlertDismissal,
+  type AlertPreferences,
 } from './alerts.js';
 // Domain types
 export type {
@@ -157,6 +160,7 @@ export {
   findRewardCatalogReviewDue,
   findRewardRelationshipCatalogReviewDue,
   evaluateRewardProduct,
+  rewardCapPeriodKey,
   optimizeCatchAllPortfolio,
   optimizeCatchAllPortfolioTimeline,
   evaluateAcquisitionOffer,

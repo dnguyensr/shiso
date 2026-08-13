@@ -26,6 +26,7 @@ import {
   billStatus as calcBillStatus,
   nextDueDate,
   buildAlerts,
+  rewardCapPeriodKey,
   buildRewardSelectionRequirements,
   computeCostBasis,
   investmentIncome,
@@ -54,6 +55,7 @@ import {
   resolveRewardAccountTerms,
   validateRewardAccountTermsRecords,
   evaluateRewardAccountOffers,
+  evaluateRewardProduct,
   evaluateRewardRenewal,
   fnv1a64,
   type Rule,
@@ -85,6 +87,8 @@ import {
   type RewardStatementPeriod,
   type RewardRenewalAnalysis,
   type RewardRenewalScenario,
+  type AlertPreferences,
+  type AlertRewardCapInput,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -106,6 +110,7 @@ import {
   rewardStatementLines,
   rewardStatementReconciliations,
   rewardRenewalPlans,
+  alertDismissals,
   adapters,
   attachments,
   bills,
@@ -231,6 +236,8 @@ import type {
   RewardRenewalRunInput,
   RewardRenewalScenarioInput,
   UpdateRewardRenewalPlanInput,
+  AlertDismissalDTO,
+  AlertPreferencesDTO,
 } from '../shared/api.js';
 
 /**
@@ -250,6 +257,11 @@ export interface BackendDeps {
 
 const PRICE_CONFIG_KEY = 'priceProvider';
 const DEFAULT_PRICE_CONFIG: PriceConfigDTO = { enabled: false, provider: 'twelvedata', apiKey: '' };
+const ALERT_PREFERENCES_KEY = 'rewardAlertPreferences';
+const DEFAULT_ALERT_PREFERENCES: AlertPreferences = {
+  rewardElectionDueDays: 14,
+  rewardCapNearFraction: 0.9,
+};
 
 export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // ---- helpers -------------------------------------------------------------
@@ -5684,11 +5696,203 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- alerts --------------------------------------------------------------
 
+  const getAlertPreferences = async (): Promise<AlertPreferencesDTO> => {
+    const row = db
+      .select({ value: settings.value })
+      .from(settings)
+      .where(eq(settings.key, ALERT_PREFERENCES_KEY))
+      .get();
+    if (!row) return { ...DEFAULT_ALERT_PREFERENCES };
+    try {
+      const parsed: unknown = JSON.parse(row.value);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        Number.isInteger((parsed as Record<string, unknown>).rewardElectionDueDays) &&
+        Number.isFinite((parsed as Record<string, unknown>).rewardCapNearFraction)
+      ) {
+        const candidate = parsed as AlertPreferences;
+        if (
+          candidate.rewardElectionDueDays >= 0 &&
+          candidate.rewardElectionDueDays <= 366 &&
+          candidate.rewardCapNearFraction > 0 &&
+          candidate.rewardCapNearFraction <= 1
+        )
+          return { ...candidate };
+      }
+    } catch {
+      // A malformed local preference falls back to safe defaults.
+    }
+    return { ...DEFAULT_ALERT_PREFERENCES };
+  };
+
+  const saveAlertPreferences = async (
+    patch: Partial<AlertPreferencesDTO>,
+  ): Promise<AlertPreferencesDTO> => {
+    const current = await getAlertPreferences();
+    const next: AlertPreferences = {
+      rewardElectionDueDays: patch.rewardElectionDueDays ?? current.rewardElectionDueDays,
+      rewardCapNearFraction: patch.rewardCapNearFraction ?? current.rewardCapNearFraction,
+    };
+    if (
+      !Number.isInteger(next.rewardElectionDueDays) ||
+      next.rewardElectionDueDays < 0 ||
+      next.rewardElectionDueDays > 366
+    )
+      throw new Error('Reward election alert window must be an integer from 0 to 366 days');
+    if (
+      !Number.isFinite(next.rewardCapNearFraction) ||
+      next.rewardCapNearFraction <= 0 ||
+      next.rewardCapNearFraction > 1
+    )
+      throw new Error('Reward cap alert threshold must be greater than 0 and at most 1');
+    db.insert(settings)
+      .values({ key: ALERT_PREFERENCES_KEY, value: JSON.stringify(next) })
+      .onConflictDoUpdate({ target: settings.key, set: { value: JSON.stringify(next) } })
+      .run();
+    return next;
+  };
+
+  const rewardCapInputsForAlerts = async (today: string): Promise<AlertRewardCapInput[]> => {
+    const from = new Date(Date.parse(`${today}T00:00:00Z`) - 400 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const links = db.select().from(accountProductLinks).all();
+    const inputs: AlertRewardCapInput[] = [];
+    for (const link of links) {
+      const account = db.select().from(accounts).where(eq(accounts.id, link.accountId)).get();
+      if (!account || (account.type !== 'credit_card' && account.type !== 'debit_card')) continue;
+      const product = loadRewardProduct(link.productId);
+      if (!product) continue;
+      let knownVersions: RewardProductVersion[];
+      try {
+        knownVersions = versionsKnownAsOf(product, today);
+      } catch {
+        // An unavailable/stale catalog version must not break the general alert feed.
+        continue;
+      }
+      const version = link.pinnedVersionId
+        ? knownVersions.find((candidate) => candidate.id === link.pinnedVersionId)
+        : knownVersions
+            .filter(
+              (candidate) =>
+                candidate.effectiveFrom <= today &&
+                (!candidate.effectiveTo || candidate.effectiveTo >= today),
+            )
+            .sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom))[0];
+      if (!version || version.productKind !== account.type) continue;
+      const cappedRules = version.rules.filter((rule) => rule.cap && rule.cap.period !== 'none');
+      if (cappedRules.length === 0) continue;
+      const helperInput: RewardOptimizerRunInput = {
+        goal: 'current_cards',
+        observationFrom: from,
+        observationTo: today,
+        projectionFrom: from,
+        projectionTo: today,
+        termsAsOf: today,
+        accountIds: [account.id],
+      };
+      const foreignContext = foreignContextForRun(helperInput);
+      const preview = await previewRewardSpend({ from, to: today, accountIds: [account.id] });
+      const evidenceByTransaction = new Map(
+        foreignContext.evidence.map((row) => [String(row.transactionId), row.details]),
+      );
+      const spend: RewardSpendItem[] = preview.items
+        .filter((item) => item.eligibility === 'eligible' || item.eligibility === 'ambiguous')
+        .filter((item) => item.amountMinor !== 0)
+        .map((item) => ({
+          id: item.id,
+          date: item.date,
+          originalDate: item.date,
+          amountMinor: item.amountMinor,
+          currency: item.currency,
+          eligibility: item.eligibility,
+          ...(evidenceByTransaction.get(item.id)
+            ? { foreignTransaction: evidenceByTransaction.get(item.id) }
+            : {}),
+          rewardCategoryId: item.rewardCategory?.categoryId,
+          rewardCategoryConfidenceBps: item.rewardCategory?.confidenceBps,
+        }));
+      const evaluation = evaluateRewardProduct(version, spend, {
+        period: { from, to: today },
+        facts: {},
+        categoryElections: categoryElectionsForRun(helperInput),
+        ...(foreignContext.fxRates.length > 0 ? { fxRates: foreignContext.fxRates } : {}),
+        includeCosts: false,
+      });
+      if (evaluation.status !== 'eligible') continue;
+      const capByPool = new Map(
+        cappedRules.flatMap((rule) => {
+          const cap = rule.cap!;
+          const periodKey = rewardCapPeriodKey(today, cap);
+          return periodKey
+            ? [[`${cap.sharedPoolId ?? cap.id}:${periodKey}`, { cap, periodKey }] as const]
+            : [];
+        }),
+      );
+      for (const row of evaluation.capUsage) {
+        const match = capByPool.get(`${row.poolId}:${row.periodKey}`);
+        if (!match) continue;
+        const latestEvidenceDate =
+          preview.items
+            .map((item) => item.date)
+            .sort()
+            .at(-1) ?? today;
+        inputs.push({
+          ...row,
+          capId: match.cap.id,
+          accountId: account.id,
+          accountName: account.name,
+          productId: product.id,
+          productVersionId: version.id,
+          productName: version.displayName,
+          complete: true,
+          evidenceDate: latestEvidenceDate,
+        });
+      }
+    }
+    return inputs;
+  };
+
+  const toAlertDismissalDTO = (row: typeof alertDismissals.$inferSelect): AlertDismissalDTO => ({
+    alertId: row.alertId,
+    dismissedAt: row.dismissedAt,
+  });
+
+  const listAlertDismissals = async (): Promise<AlertDismissalDTO[]> =>
+    db
+      .select()
+      .from(alertDismissals)
+      .orderBy(desc(alertDismissals.dismissedAt))
+      .all()
+      .map(toAlertDismissalDTO);
+
+  const dismissAlert = async (alertId: string): Promise<void> => {
+    const normalized = alertId.trim();
+    if (!normalized) throw new Error('Alert ID is required');
+    const dismissedAt = new Date().toISOString();
+    db.insert(alertDismissals)
+      .values({ alertId: normalized, dismissedAt })
+      .onConflictDoUpdate({
+        target: alertDismissals.alertId,
+        set: { dismissedAt },
+      })
+      .run();
+  };
+
+  const restoreAlert = async (alertId: string): Promise<void> => {
+    const normalized = alertId.trim();
+    if (!normalized) throw new Error('Alert ID is required');
+    db.delete(alertDismissals).where(eq(alertDismissals.alertId, normalized)).run();
+  };
+
   /** Gather the current signals and turn them into a ranked alert feed. Reuses the
    * same computed status the Bills/Budgets/Goals views show, so alerts never
    * disagree with those screens. */
   const listAlerts = async (): Promise<AlertDTO[]> => {
     const today = todayISO();
+    const preferences = await getAlertPreferences();
     const [billRows, budgetRows, goalRows] = await Promise.all([
       listBills(),
       budgetProgress(currentMonth(new Date(today))),
@@ -5736,7 +5940,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       today,
     );
 
-    return buildAlerts(
+    const generated = buildAlerts(
       {
         bills: billRows
           .filter((b) => !b.archived)
@@ -5777,14 +5981,27 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           effectiveTo: election.effectiveTo,
         })),
         rewardSelections,
+        rewardCaps: await rewardCapInputsForAlerts(today),
       },
-      { today },
+      {
+        today,
+        rewardElectionDueDays: preferences.rewardElectionDueDays,
+        rewardCapNearFraction: preferences.rewardCapNearFraction,
+      },
     );
+    const dismissed = new Set(
+      db
+        .select({ alertId: alertDismissals.alertId })
+        .from(alertDismissals)
+        .all()
+        .map((row) => row.alertId),
+    );
+    return generated.filter((alert) => !dismissed.has(alert.id));
   };
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 16;
+  const EXPORT_VERSION = 17;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
@@ -5795,7 +6012,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // acquisition application profiles; v13 adds relationship evidence, account
   // terms, and owned-account offers; v14 adds foreign-spend evidence and local
   // FX-rate assumptions; v15 adds local issuer statement imports and reconciliations;
-  // v16 adds immutable renewal-cycle decision analyses.
+  // v16 adds immutable renewal-cycle decision analyses; v17 adds local alert
+  // dismissal rows to the portable bundle.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -5842,6 +6060,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     rewardStatementLines: db.select().from(rewardStatementLines).all(),
     rewardStatementReconciliations: db.select().from(rewardStatementReconciliations).all(),
     rewardRenewalPlans: db.select().from(rewardRenewalPlans).all(),
+    alertDismissals: db.select().from(alertDismissals).all(),
     optimizerRuns: db.select().from(optimizerRuns).all(),
     rewardCategoryOverrides: db.select().from(rewardCategoryOverrides).all(),
     rewardCategoryElections: db.select().from(rewardCategoryElections).all(),
@@ -5854,6 +6073,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     db.transaction(() => {
       db.delete(transactionTags).run();
       db.delete(rewardRenewalPlans).run();
+      db.delete(alertDismissals).run();
       db.delete(rewardStatementReconciliations).run();
       db.delete(rewardStatementLines).run();
       db.delete(rewardStatementPeriods).run();
@@ -6052,6 +6272,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         db.insert(rewardStatementReconciliations).values(r).run();
       for (const r of rows<typeof rewardRenewalPlans.$inferInsert>(bundle.rewardRenewalPlans))
         db.insert(rewardRenewalPlans).values(r).run();
+      for (const r of rows<typeof alertDismissals.$inferInsert>(bundle.alertDismissals))
+        db.insert(alertDismissals).values(r).run();
       for (const r of rows<typeof rewardCategoryOverrides.$inferInsert>(
         bundle.rewardCategoryOverrides,
       ))
@@ -6203,6 +6425,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     setPriceConfig,
     refreshPrices,
     listAlerts,
+    listAlertDismissals,
+    dismissAlert,
+    restoreAlert,
+    getAlertPreferences,
+    saveAlertPreferences,
     exportData,
     importData,
   };

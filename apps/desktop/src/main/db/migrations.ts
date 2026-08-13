@@ -720,6 +720,13 @@ CREATE INDEX idx_reward_renewal_plans_created
   ON reward_renewal_plans(created_at);
 `;
 
+const REWARD_READINESS_ALERTS = /* sql */ `
+CREATE TABLE alert_dismissals (
+  alert_id TEXT PRIMARY KEY,
+  dismissed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -741,4 +748,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 18, name: 'foreign-spend-rewards-workflow', sql: FOREIGN_SPEND_REWARDS_WORKFLOW },
   { version: 19, name: 'reward-statement-reconciliation', sql: REWARD_STATEMENT_RECONCILIATION },
   { version: 20, name: 'renewal-decision-analysis', sql: RENEWAL_DECISION_ANALYSIS },
+  { version: 21, name: 'reward-readiness-alerts', sql: REWARD_READINESS_ALERTS },
 ];

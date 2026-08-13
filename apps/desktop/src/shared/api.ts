@@ -48,6 +48,8 @@ import type {
   RewardStatementPeriod,
   RewardStatementReconciliation,
   RewardStatementTotals,
+  AlertDismissal,
+  AlertPreferences,
 } from '@shiso/core';
 
 export type {
@@ -60,6 +62,12 @@ export type {
 
 /** An actionable notice computed from bills/budgets/goals/balances. See core `buildAlerts`. */
 export type AlertDTO = Alert;
+
+export interface AlertDismissalDTO extends AlertDismissal {
+  dismissedAt: string;
+}
+
+export type AlertPreferencesDTO = AlertPreferences;
 
 /**
  * The IPC contract shared by the main process (implementation), the preload
@@ -1092,6 +1100,7 @@ export interface ExportBundle {
   rewardStatementLines?: unknown[];
   rewardStatementReconciliations?: unknown[];
   rewardRenewalPlans?: unknown[];
+  alertDismissals?: unknown[];
   optimizerRuns?: unknown[];
   rewardCategoryOverrides?: unknown[];
   rewardCategoryElections?: unknown[];
@@ -1345,9 +1354,13 @@ export interface ShisoApi {
   refreshPrices(accountId?: number): Promise<PriceRefreshResult>;
 
   // Alerts
-  /** Actionable notices (overdue/due bills, over/near budgets, off-track goals, low
-   * balances) computed from the current ledger, ranked most-severe first. */
+  /** Notices computed from current local ledger/reward state, ranked most-severe first. */
   listAlerts(): Promise<AlertDTO[]>;
+  listAlertDismissals(): Promise<AlertDismissalDTO[]>;
+  dismissAlert(alertId: string): Promise<void>;
+  restoreAlert(alertId: string): Promise<void>;
+  getAlertPreferences(): Promise<AlertPreferencesDTO>;
+  saveAlertPreferences(patch: Partial<AlertPreferencesDTO>): Promise<AlertPreferencesDTO>;
 
   // Data management
   exportData(): Promise<ExportBundle>;
@@ -1483,6 +1496,11 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'netWorth',
   'listRecurring',
   'listAlerts',
+  'listAlertDismissals',
+  'dismissAlert',
+  'restoreAlert',
+  'getAlertPreferences',
+  'saveAlertPreferences',
   'getInvestmentReport',
   'getPriceConfig',
   'setPriceConfig',

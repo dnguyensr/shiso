@@ -33,6 +33,36 @@ export default function Settings() {
 
   const [busy, setBusy] = useState<'export' | 'import' | null>(null);
   const [status, setStatus] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const alertPreferences = useQuery({
+    queryKey: ['alertPreferences'],
+    queryFn: () => api.getAlertPreferences(),
+  });
+  const [alertForm, setAlertForm] = useState({ electionDays: '14', capFraction: '90' });
+  useEffect(() => {
+    if (alertPreferences.data)
+      setAlertForm({
+        electionDays: String(alertPreferences.data.rewardElectionDueDays),
+        capFraction: String(Math.round(alertPreferences.data.rewardCapNearFraction * 100)),
+      });
+  }, [alertPreferences.data]);
+  const saveAlertPreferences = useMutation({
+    mutationFn: () => {
+      const electionDays = Number(alertForm.electionDays);
+      const capPercent = Number(alertForm.capFraction);
+      if (!Number.isInteger(electionDays) || electionDays < 0 || electionDays > 366)
+        throw new Error('Election lead days must be an integer from 0 to 366');
+      if (!Number.isFinite(capPercent) || capPercent <= 0 || capPercent > 100)
+        throw new Error('Cap threshold must be between 1 and 100 percent');
+      return api.saveAlertPreferences({
+        rewardElectionDueDays: electionDays,
+        rewardCapNearFraction: capPercent / 100,
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['alertPreferences'] });
+      qc.invalidateQueries({ queryKey: ['alerts'] });
+    },
+  });
 
   const doExport = async () => {
     setBusy('export');
@@ -77,7 +107,11 @@ export default function Settings() {
                 {theme === 'system' ? ' (following your system)' : ''}.
               </div>
             </div>
-            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 dark:border-slate-700" role="group" aria-label="Theme">
+            <div
+              className="inline-flex rounded-lg border border-slate-200 p-0.5 dark:border-slate-700"
+              role="group"
+              aria-label="Theme"
+            >
               {THEME_OPTIONS.map((o) => (
                 <button
                   key={o.value}
@@ -106,8 +140,9 @@ export default function Settings() {
             <div>
               <div className="text-sm font-medium">Desktop notifications</div>
               <div className="text-xs text-slate-500">
-                Pop a native notification when a new alert appears (overdue bill, over budget, low balance) while Shiso is
-                open. In-app alerts always show under <span className="font-medium">Alerts</span>.
+                Pop a native notification when a new alert appears (overdue bill, over budget, low
+                balance) while Shiso is open. In-app alerts always show under{' '}
+                <span className="font-medium">Alerts</span>.
               </div>
             </div>
             <button
@@ -128,20 +163,79 @@ export default function Settings() {
           </div>
         </Card>
 
+        <Card title="Reward-readiness alerts">
+          <p className="mb-4 text-xs text-slate-500">
+            These local thresholds control when Shiso surfaces an input to review. They do not
+            recommend a financial action or change reward calculations.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">
+              <span className="mb-1 block text-xs font-medium text-slate-500">
+                Election lead days
+              </span>
+              <input
+                className={inputClass}
+                type="number"
+                min="0"
+                max="366"
+                value={alertForm.electionDays}
+                onChange={(event) =>
+                  setAlertForm((current) => ({ ...current, electionDays: event.target.value }))
+                }
+                aria-label="Reward election alert lead days"
+              />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-xs font-medium text-slate-500">
+                Cap-near threshold (%)
+              </span>
+              <input
+                className={inputClass}
+                type="number"
+                min="1"
+                max="100"
+                value={alertForm.capFraction}
+                onChange={(event) =>
+                  setAlertForm((current) => ({ ...current, capFraction: event.target.value }))
+                }
+                aria-label="Reward cap near threshold percent"
+              />
+            </label>
+          </div>
+          <div className="mt-3 flex items-center gap-3">
+            <Button
+              testId="save-reward-alert-preferences"
+              disabled={saveAlertPreferences.isPending || alertPreferences.isLoading}
+              onClick={() => saveAlertPreferences.mutate()}
+            >
+              {saveAlertPreferences.isPending ? 'Saving…' : 'Save alert thresholds'}
+            </Button>
+            {saveAlertPreferences.isError && (
+              <span className="text-xs text-rose-600">{String(saveAlertPreferences.error)}</span>
+            )}
+          </div>
+        </Card>
+
         <MarketDataCard />
 
         <Card title="Data">
           <p className="mb-3 text-sm text-slate-500">
-            Shiso stores everything locally in a single SQLite file. Export a portable JSON backup, or restore one on a
-            new machine. It also keeps the latest seven daily backups in a <span className="font-medium">backups</span>
-            folder beside the data file. Restoring <span className="font-medium">replaces</span> the current data only
-            after the backup passes validation.
+            Shiso stores everything locally in a single SQLite file. Export a portable JSON backup,
+            or restore one on a new machine. It also keeps the latest seven daily backups in a{' '}
+            <span className="font-medium">backups</span>
+            folder beside the data file. Restoring <span className="font-medium">replaces</span> the
+            current data only after the backup passes validation.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button onClick={doExport} disabled={busy !== null} testId="data-export">
               {busy === 'export' ? 'Exporting…' : 'Export backup…'}
             </Button>
-            <Button variant="ghost" onClick={doImport} disabled={busy !== null} testId="data-import">
+            <Button
+              variant="ghost"
+              onClick={doImport}
+              disabled={busy !== null}
+              testId="data-import"
+            >
               {busy === 'import' ? 'Importing…' : 'Import backup…'}
             </Button>
             <button
@@ -181,8 +275,9 @@ function ModulesCard() {
     <Card title="Features">
       <div className="mb-3 flex items-start justify-between gap-3">
         <p className="text-sm text-slate-500">
-          Show only the tabs you use. Hidden features are turned off in the sidebar but keep their data — turn them back
-          on anytime. Core tabs (Dashboard, Transactions, Accounts, Import, Settings) always stay.
+          Show only the tabs you use. Hidden features are turned off in the sidebar but keep their
+          data — turn them back on anytime. Core tabs (Dashboard, Transactions, Accounts, Import,
+          Settings) always stay.
         </p>
         <button
           onClick={rerunSetup}
@@ -199,7 +294,9 @@ function ModulesCard() {
           if (mods.length === 0) return null;
           return (
             <div key={group.id}>
-              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">{group.label}</div>
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                {group.label}
+              </div>
               <div className="space-y-1.5">
                 {mods.map((m) => {
                   const on = enabledOf(m.id);
@@ -264,7 +361,8 @@ function MarketDataCard() {
   }, [config.data]);
 
   const save = useMutation({
-    mutationFn: () => api.setPriceConfig({ enabled, provider: 'twelvedata', apiKey: apiKey.trim() }),
+    mutationFn: () =>
+      api.setPriceConfig({ enabled, provider: 'twelvedata', apiKey: apiKey.trim() }),
     onSuccess: () => {
       setSaved(true);
       qc.invalidateQueries({ queryKey: ['priceConfig'] });
@@ -276,9 +374,10 @@ function MarketDataCard() {
   return (
     <Card title="Market data (live prices)">
       <p className="mb-3 text-sm text-slate-500">
-        Optional. Shiso values investments <span className="font-medium">offline</span> from your imported history. Add
-        your own <span className="font-medium">Twelve Data</span> API key to also fetch end-of-day prices and see current
-        market value and unrealized gains. The key is stored locally and is never included in a backup.
+        Optional. Shiso values investments <span className="font-medium">offline</span> from your
+        imported history. Add your own <span className="font-medium">Twelve Data</span> API key to
+        also fetch end-of-day prices and see current market value and unrealized gains. The key is
+        stored locally and is never included in a backup.
       </p>
 
       <ol className="mb-4 list-decimal space-y-1 pl-5 text-sm text-slate-600 dark:text-slate-300">
@@ -338,7 +437,9 @@ function MarketDataCard() {
           {save.isPending ? 'Saving…' : 'Save'}
         </Button>
         {saved && <span className="text-sm text-emerald-600">Saved</span>}
-        {enabled && !apiKey.trim() && <span className="text-sm text-amber-600">Add a key to fetch prices.</span>}
+        {enabled && !apiKey.trim() && (
+          <span className="text-sm text-amber-600">Add a key to fetch prices.</span>
+        )}
       </div>
     </Card>
   );

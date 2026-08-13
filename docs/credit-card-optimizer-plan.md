@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 6D engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
+Status: Phase 6E engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -43,6 +43,10 @@ catalog terms or optimizer history.
 Phase 6D adds exact renewal-cycle keep/downgrade/close economics, explicit fee,
 credit, forfeiture, and switch-date evidence, private account-level snapshots,
 and an accessible local decision table with immutable reruns and backup restore.
+Phase 6E adds evaluator-backed reward-cap-near/reached alerts, explicit local
+readiness thresholds, persisted dismissal and restore lifecycle, evidence-date
+explanations, and local Rewards/Settings deep links without recommending a
+financial action.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
@@ -1287,6 +1291,12 @@ gates remain deferred and are not reopened by Phase 6 engineering.
    shared caps, refunds, stale elections, deduplication, and dismissal without
    reimplementing optimizer economics.
 
+   - **Engineering complete:** the core alert policy deduplicates shared cap
+     pools, distinguishes near versus reached states, applies explicit local
+     election lead and cap-near thresholds, and suppresses incomplete evaluator
+     state. Existing election/selection alerts now carry evidence dates and
+     input-review reasons.
+
 10. **Slice 6.10 - alert persistence and accessible workflow**
     - Wire reward-readiness alerts through the existing local alert feed,
       dismissal lifecycle, backup behavior, and Rewards deep links.
@@ -1294,8 +1304,16 @@ gates remain deferred and are not reopened by Phase 6 engineering.
       financial action—the user may review.
     - Add backend, UI, Electron E2E, accessibility, and privacy regressions.
 
-    **Exit criteria:** reminders are timely, deduplicated, local-only, actionable,
-    and consistent with saved evaluator state across restart and restore.
+   **Exit criteria:** reminders are timely, deduplicated, local-only, actionable,
+   and consistent with saved evaluator state across restart and restore.
+
+   - **Engineering complete:** migration 21 and backup version 17 persist local
+     alert dismissals; dismiss/restore APIs filter the feed without changing
+     evaluator state, and Settings stores validated readiness thresholds locally.
+     Alerts and Rewards expose accessible evidence/reason text, dismissal/restore
+     controls, cap-readiness deep links, and backup round-trip coverage. The
+     workflow remains input-review only and does not recommend spending, closing,
+     opening, or moving accounts.
 
 **Manual commit boundary:** `feat: add reward readiness alerts`.
 

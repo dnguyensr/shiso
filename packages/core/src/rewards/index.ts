@@ -1,5 +1,6 @@
 export {
   evaluateRewardProduct,
+  rewardCapPeriodKey,
   optimizeCatchAllPortfolio,
   optimizeCatchAllPortfolioTimeline,
 } from './evaluate.js';
