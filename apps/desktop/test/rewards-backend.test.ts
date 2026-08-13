@@ -18,6 +18,7 @@ describe('credit-card rewards backend', () => {
     const products = await backend.listRewardProducts();
     expect(products.map((product) => product.id)).toEqual([
       'amex-blue-cash-everyday',
+      'bank-of-america-unlimited-cash-rewards',
       'chase-freedom-unlimited',
       'paypal-debit-card',
       'robinhood-gold-card',

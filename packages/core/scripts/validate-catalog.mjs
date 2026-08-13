@@ -36,9 +36,9 @@ const versions = BUILTIN_REWARD_CATALOG.flatMap((product) =>
 );
 const relationshipVersions = BUILTIN_REWARD_RELATIONSHIP_PROGRAMS.flatMap((program) =>
   program.versions.map((version) => ({
-    product: `${program.issuer} Â· ${version.displayName} (relationship)`,
+    product: `${program.issuer} · ${version.displayName} (relationship)`,
     version: version.id,
-    effective: `${version.effectiveFrom} â†’ ${version.effectiveTo ?? 'open'}`,
+    effective: `${version.effectiveFrom} → ${version.effectiveTo ?? 'open'}`,
     quality: version.dataQuality ?? 'unspecified',
     reviewed:
       version.sources

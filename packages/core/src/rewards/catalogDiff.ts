@@ -1,4 +1,4 @@
-import type { RewardProductVersion } from './types.js';
+import type { RewardProductVersion, RewardRelationshipProgramVersion } from './types.js';
 
 export type RewardCatalogChangeKind = 'added' | 'removed' | 'changed';
 
@@ -14,12 +14,15 @@ export interface RewardCatalogChange {
  * timestamps as economic changes. Array order is retained because rule order
  * and source ordering are part of the authored catalog record.
  */
-export function diffRewardProductVersions(
-  before: RewardProductVersion,
-  after: RewardProductVersion,
-): readonly RewardCatalogChange[] {
+function diffVersions(before: object, after: object): readonly RewardCatalogChange[] {
   const changes: RewardCatalogChange[] = [];
-  const ignoredFields = new Set(['id', 'productId', 'recordedAt', 'supersedesVersionId']);
+  const ignoredFields = new Set([
+    'id',
+    'productId',
+    'programId',
+    'recordedAt',
+    'supersedesVersionId',
+  ]);
 
   const visitMissing = (value: unknown, path: string, kind: 'added' | 'removed'): void => {
     if (Array.isArray(value)) {
@@ -79,4 +82,19 @@ export function diffRewardProductVersions(
 
   visit(before, after, '');
   return changes;
+}
+
+export function diffRewardProductVersions(
+  before: RewardProductVersion,
+  after: RewardProductVersion,
+): readonly RewardCatalogChange[] {
+  return diffVersions(before, after);
+}
+
+/** Compare immutable issuer-relationship versions while ignoring identity metadata. */
+export function diffRewardRelationshipProgramVersions(
+  before: RewardRelationshipProgramVersion,
+  after: RewardRelationshipProgramVersion,
+): readonly RewardCatalogChange[] {
+  return diffVersions(before, after);
 }

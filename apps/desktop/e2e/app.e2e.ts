@@ -126,6 +126,29 @@ test('maps a credit card and exposes the accessible baseline optimizer workflow'
   await expect(product).toHaveValue('wells-fargo-active-cash');
 });
 
+test('configures source-backed relationship evidence with visible privacy boundaries', async () => {
+  await win.getByTestId('nav-rewards').click();
+  await expect(win.getByText('Relationship and account-specific rewards')).toBeVisible();
+  await expect(
+    win.getByText(/Relationship balances and offer details stay on this device/),
+  ).toBeVisible();
+  await expect(
+    win.getByText(/not a recommendation to move money or increase assets/),
+  ).toBeVisible();
+
+  await win.getByLabel('Relationship program').selectOption('bank-of-america-bofa-rewards');
+  await win.getByLabel('Evidence method').selectOption('manual_balance');
+  await win.getByLabel('Qualifying balance ($)').fill('30000.00');
+  await win.getByLabel('Measurement date').fill('2026-08-13');
+  await win.getByRole('button', { name: 'Save relationship evidence' }).click();
+
+  const profile = win.getByLabel('Relationship profile for optimizer run');
+  await expect(profile.locator('option')).toHaveCount(2);
+  await profile.selectOption({ index: 1 });
+  await win.getByText('Maintain this relationship in the comparison scenario').click();
+  await expect(win.getByText(/User-supplied provenance remains visible in results/)).toBeVisible();
+});
+
 test('adds a capped custom legacy card from the optimizer UI', async () => {
   await win.getByTestId('nav-rewards').click();
   await win.getByPlaceholder('Legacy Bank').fill('E2E Legacy Bank');
@@ -346,7 +369,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(12);
+  expect(bundle.version).toBe(13);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

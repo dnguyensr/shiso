@@ -18,6 +18,7 @@ export type RewardRelationshipProfileIssueCode =
   | 'OWNERSHIP_SCOPE_MISMATCH'
   | 'UNSUPPORTED_CURRENCY'
   | 'UNSUPPORTED_ACCOUNT_KIND'
+  | 'MISSING_REQUIRED_ACCOUNT_KIND'
   | 'UNKNOWN_ISSUER_TIER'
   | 'MISSING_BALANCE_HISTORY'
   | 'STALE_EVIDENCE'
@@ -376,6 +377,24 @@ function resolvePoint(
       code: 'OWNERSHIP_SCOPE_MISMATCH',
       severity: 'error',
       message: `Profile ownership ${profile.ownershipScope} does not match ${version.ownershipScope}`,
+    });
+
+  const missingRequiredKinds = (version.requiredAccountKinds ?? []).filter(
+    (kind) =>
+      profile.evidenceMode === 'manual_balance' ||
+      (profile.evidenceMode === 'linked_accounts' &&
+        !profile.balanceSamples.some(
+          (sample) => profile.accountIds.includes(sample.accountId) && sample.accountKind === kind,
+        )),
+  );
+  for (const kind of missingRequiredKinds)
+    warnings.push({
+      code: 'MISSING_REQUIRED_ACCOUNT_KIND',
+      severity: profile.evidenceMode === 'linked_accounts' ? 'error' : 'warning',
+      message:
+        profile.evidenceMode === 'linked_accounts'
+          ? `${version.id} requires a linked ${kind} account`
+          : `${version.id} requires a ${kind} account that this ${profile.evidenceMode.replace('_', ' ')} profile cannot verify`,
     });
 
   if (profile.evidenceMode === 'issuer_reported_tier') {
@@ -791,6 +810,22 @@ export function normalizeRewardRelationshipProfiles(
             message: `Account ${sample.accountId} kind ${sample.accountKind} does not qualify for ${programVersion.id}`,
             profileId: profile.id,
             accountId: sample.accountId,
+          });
+          confidence = 'incomplete';
+        }
+      }
+      for (const kind of programVersion.requiredAccountKinds ?? []) {
+        if (
+          !profile.balanceSamples.some(
+            (sample) =>
+              profile.accountIds.includes(sample.accountId) && sample.accountKind === kind,
+          )
+        ) {
+          add(profile.id, {
+            code: 'MISSING_REQUIRED_ACCOUNT_KIND',
+            severity: 'error',
+            message: `${programVersion.id} requires a linked ${kind} account`,
+            profileId: profile.id,
           });
           confidence = 'incomplete';
         }

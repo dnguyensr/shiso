@@ -2,6 +2,7 @@ import {
   BUILTIN_REWARD_CATALOG,
   BUILTIN_REWARD_RELATIONSHIP_PROGRAMS,
   findRewardCatalogReviewDue,
+  findRewardRelationshipCatalogReviewDue,
   validateRewardCatalog,
   validateRewardRelationshipCatalog,
 } from '../../core/dist/index.js';
@@ -20,10 +21,14 @@ const relationshipIssues = validateRewardRelationshipCatalog(
     maxSourceAgeDays,
   },
 );
-const due = findRewardCatalogReviewDue(BUILTIN_REWARD_CATALOG, {
+const reviewOptions = {
   asOf,
   maxAgeDays: maxSourceAgeDays,
-});
+};
+const due = [
+  ...findRewardCatalogReviewDue(BUILTIN_REWARD_CATALOG, reviewOptions),
+  ...findRewardRelationshipCatalogReviewDue(BUILTIN_REWARD_RELATIONSHIP_PROGRAMS, reviewOptions),
+];
 const report = { issues: [...issues, ...relationshipIssues], due };
 const errors = report.issues.filter((issue) => issue.severity === 'error');
 const warnings = report.issues.filter((issue) => issue.severity === 'warning');

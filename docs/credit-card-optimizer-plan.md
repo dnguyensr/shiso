@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 5D engineering complete; manual commit pending; Phase 4 reviewer gate deferred
+Status: Phase 5E engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -25,13 +25,20 @@ Phase 5D now persists private relationship evidence, append-only program/account
 terms, and owned-account offers; snapshots their exact inputs and outcomes with
 optimizer runs; and exposes the offline relationship and retention workflow in
 Rewards.
+Phase 5E adds the current post-May-27-2026 BofA Rewards tiers and an explicitly
+scoped Unlimited Cash Rewards benefit, required-checking fail-closed semantics,
+relationship source freshness and semantic diffs, golden boundary economics,
+10,000-item performance coverage, an accessible Electron workflow path, and the
+Phase 5 manual release checklist. Account-specific and retention examples remain
+explicitly `user_supplied` because no public primary source establishes general
+availability.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
 
 Primary target: a trustworthy baseline/catch-all cash-back optimizer, with a data model that can later express category, selection, relationship, points, and offer rules without replacing the engine.
 
-Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, backup version 11 compatibility, PayPal Debit and U.S. Bank Cash+ selectable-category templates, debit-card account mapping, category-aware routing explanations, and local alerts for upcoming/expiring category selections. Phase 4 adds versioned acquisition offers, durable eligibility profiles, deterministic first-year/ongoing evaluation, bounded goal optimization, typed backend/UI workflow wiring, immutable run snapshots, migration 16, backup version 12 compatibility, reviewed catalog fixtures, and release validation. The shipped category terms remain deliberately partial; automated source monitoring and broader catalog expansion remain follow-on work.
+Current vertical slice: the exact-rational evaluator, named Phase 1 golden fixtures, migration 13 catalog/run tables, append-only starter catalog seed, typed backend mapping/preview/run/history APIs, custom baseline product/version writes, date-aware version routing, per-transaction eligibility overrides, product-driven prerequisite inputs, the `@shiso/card-catalog` release boundary, catalog invariant validation, source evidence in results, developer review/review-due/semantic-diff reports, a Phase 1 release gate, and a local Card Optimizer module are implemented. The Phase 2 foundation now also includes a stable reward taxonomy, deterministic confidence-scored mapping, persisted user overrides, effective-dated category elections, migration 15, backup version 11 compatibility, PayPal Debit and U.S. Bank Cash+ selectable-category templates, debit-card account mapping, category-aware routing explanations, and local alerts for upcoming/expiring category selections. Phase 4 adds versioned acquisition offers, durable eligibility profiles, deterministic first-year/ongoing evaluation, bounded goal optimization, typed backend/UI workflow wiring, immutable run snapshots, migration 16, backup version 12 compatibility, reviewed catalog fixtures, and release validation. Phase 5 adds relationship and account-specific rewards, migration 17, backup version 13, immutable run inputs/outcomes, source-backed BofA Rewards coverage, private evidence handling, and offline workflow/release gates. The shipped category terms remain deliberately partial; automated source monitoring and broader catalog expansion remain follow-on work.
 
 ## Decision summary
 
@@ -1042,6 +1049,15 @@ this is provisional` explanations to single-product and portfolio results.
    user-entered examples are labeled `user_supplied` throughout the UI and saved
    snapshot.
 
+   - **Engineering complete:** the current BofA Rewards version records four
+     sourced tiers, a three-month average, the eligible-checking requirement,
+     exact 10%/25%/50%/75% scoped multipliers, and reviewed source dates. The
+     Unlimited Cash Rewards fixture models only the ongoing 1.5% rate; its
+     channel-specific first-year promotion is excluded. Relationship validation,
+     review-due reports, and CLI/library semantic diffs cover program versions;
+     golden tests prove tier thresholds and adjusted reward outputs. Publicly
+     unverifiable grandfathered and retention examples remain `user_supplied`.
+
 10. **Slice 5.10 - full regression and manual release gate**
     - Add core, catalog, backend, backup, UI, Electron E2E, performance, and
       accessibility coverage for the Phase 5 paths, including incomplete balance
@@ -1056,6 +1072,13 @@ this is provisional` explanations to single-product and portfolio results.
     are demonstrated; every verified Phase 5 source is current at release review;
     and the manual reviewer signs off on relationship explanations, privacy,
     accessibility, and advice boundaries.
+
+    - **Engineering complete; reviewer gate deferred:** core, catalog, backend,
+      backup, typecheck, build, lint, performance, accessibility-label, and
+      Electron workflow coverage pass or are included in the native E2E gate.
+      The release checklist now requires source, threshold, measurement-window,
+      privacy, provenance, screenshot, accessibility, and advice-boundary review.
+      Manual screenshots and reviewer sign-off remain intentionally deferred.
 
 **Manual commit boundary:** `feat: add verified relationship program coverage`.
 

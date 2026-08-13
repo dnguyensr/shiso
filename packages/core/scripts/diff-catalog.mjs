@@ -1,32 +1,43 @@
-import { BUILTIN_REWARD_CATALOG, diffRewardProductVersions } from '../dist/index.js';
+import {
+  BUILTIN_REWARD_CATALOG,
+  BUILTIN_REWARD_RELATIONSHIP_PROGRAMS,
+  diffRewardProductVersions,
+  diffRewardRelationshipProgramVersions,
+} from '../dist/index.js';
 
-const [productSelector, beforeId, afterId] = process.argv.slice(2);
-if (!productSelector) {
+const [selector, beforeId, afterId] = process.argv.slice(2);
+if (!selector) {
   console.error(
-    'Usage: pnpm catalog:diff <product-id-or-slug> [before-version-id] [after-version-id]',
+    'Usage: pnpm catalog:diff <product-or-relationship-id-or-slug> [before-version-id] [after-version-id]',
   );
   process.exitCode = 1;
 } else {
   const product = BUILTIN_REWARD_CATALOG.find(
-    (item) => item.id === productSelector || item.slug === productSelector,
+    (item) => item.id === selector || item.slug === selector,
   );
-  if (!product) {
-    console.error(`Unknown reward product: ${productSelector}`);
+  const relationship = BUILTIN_REWARD_RELATIONSHIP_PROGRAMS.find(
+    (item) => item.id === selector || item.slug === selector,
+  );
+  const entry = product ?? relationship;
+  if (!entry) {
+    console.error(`Unknown reward product or relationship program: ${selector}`);
     process.exitCode = 1;
   } else {
     const before = beforeId
-      ? product.versions.find((version) => version.id === beforeId)
-      : product.versions[0];
+      ? entry.versions.find((version) => version.id === beforeId)
+      : entry.versions[0];
     const after = afterId
-      ? product.versions.find((version) => version.id === afterId)
-      : product.versions.at(-1);
+      ? entry.versions.find((version) => version.id === afterId)
+      : entry.versions.at(-1);
     if (!before || !after) {
-      console.error(`Could not resolve versions for ${product.id}`);
+      console.error(`Could not resolve versions for ${entry.id}`);
       process.exitCode = 1;
     } else {
-      const changes = diffRewardProductVersions(before, after);
-      console.log(`${product.issuer} · ${product.slug}`);
-      console.log(`${before.id} → ${after.id}`);
+      const changes = product
+        ? diffRewardProductVersions(before, after)
+        : diffRewardRelationshipProgramVersions(before, after);
+      console.log(`${entry.issuer} - ${entry.slug}`);
+      console.log(`${before.id} -> ${after.id}`);
       if (changes.length === 0) console.log('No semantic changes.');
       else console.table(changes);
     }

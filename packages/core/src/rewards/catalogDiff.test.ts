@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_REWARD_CATALOG } from './catalog.js';
-import { diffRewardProductVersions } from './catalogDiff.js';
+import { BUILTIN_REWARD_CATALOG, BUILTIN_REWARD_RELATIONSHIP_PROGRAMS } from './catalog.js';
+import { diffRewardProductVersions, diffRewardRelationshipProgramVersions } from './catalogDiff.js';
 
 describe('reward catalog semantic diff', () => {
   it('ignores generated identity metadata and reports economic changes', () => {
@@ -55,6 +55,38 @@ describe('reward catalog semantic diff', () => {
     expect(removed).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ path: 'costs[0].amountMinor', kind: 'removed', before: 1_000 }),
+      ]),
+    );
+  });
+
+  it('reports relationship threshold and multiplier changes but ignores version identity', () => {
+    const version = BUILTIN_REWARD_RELATIONSHIP_PROGRAMS[0]!.versions[0]!;
+    const changed = {
+      ...version,
+      id: `${version.id}-next`,
+      programId: `${version.programId}-generated`,
+      recordedAt: '2027-01-01T00:00:00Z',
+      tiers: version.tiers.map((tier, index) =>
+        index === 1
+          ? {
+              ...tier,
+              minimumBalanceMinor: tier.minimumBalanceMinor + 1,
+              benefits: tier.benefits.map((benefit) =>
+                benefit.kind === 'reward_multiplier'
+                  ? { ...benefit, multiplier: { numerator: 13, denominator: 10 } }
+                  : benefit,
+              ),
+            }
+          : tier,
+      ),
+    };
+    const changes = diffRewardRelationshipProgramVersions(version, changed);
+    expect(changes.some((change) => change.path === 'id')).toBe(false);
+    expect(changes.some((change) => change.path === 'programId')).toBe(false);
+    expect(changes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: 'tiers[1].minimumBalanceMinor', after: 3_000_001 }),
+        expect.objectContaining({ path: 'tiers[1].benefits[0].multiplier.numerator', after: 13 }),
       ]),
     );
   });

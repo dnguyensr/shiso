@@ -6,6 +6,7 @@ import {
   optimizeCatchAllPortfolioTimeline,
 } from './evaluate.js';
 import { GOLDEN_RELATIONSHIP_PROGRAM_FIXTURES } from './relationshipFixtures.js';
+import { BUILTIN_REWARD_CATALOG, BUILTIN_REWARD_RELATIONSHIP_PROGRAMS } from './catalog.js';
 import type {
   RewardEvaluationContext,
   RewardProductVersion,
@@ -85,6 +86,60 @@ function flatProduct(id: string, rateNumerator: number): RewardProductVersion {
 }
 
 describe('relationship-adjusted reward economics', () => {
+  it('produces exact reviewed BofA Rewards boundary outputs', () => {
+    const product = BUILTIN_REWARD_CATALOG.find(
+      (item) => item.id === 'bank-of-america-unlimited-cash-rewards',
+    )!.versions[0]!;
+    const reviewedProgram = BUILTIN_REWARD_RELATIONSHIP_PROGRAMS[0]!.versions[0]!;
+    const program = {
+      ...reviewedProgram,
+      measurementPolicy: { method: 'current_balance' as const },
+    };
+    const expected = [
+      [0, 1_650, 'member'],
+      [3_000_000, 1_875, 'preferred-plus'],
+      [10_000_000, 2_250, 'preferred-honors'],
+      [100_000_000, 2_625, 'premier'],
+    ] as const;
+
+    for (const [balanceMinor, grossRewardMinor, tierId] of expected) {
+      const profile: RewardRelationshipProfile = {
+        id: `bofa-${tierId}`,
+        programId: program.programId,
+        effectiveFrom: '2026-05-27',
+        ownershipScope: 'individual',
+        evidenceMode: 'linked_accounts',
+        accountIds: [1, 2],
+        balanceSamples: [
+          {
+            accountId: 1,
+            accountKind: 'checking',
+            currency: 'USD',
+            date: '2026-08-13',
+            balanceMinor: 0,
+          },
+          {
+            accountId: 2,
+            accountKind: 'investment',
+            currency: 'USD',
+            date: '2026-08-13',
+            balanceMinor,
+          },
+        ],
+      };
+      const result = evaluateRewardProduct(
+        product,
+        [spend(`bofa-spend-${tierId}`, 100_000, '2026-08-13')],
+        {
+          period,
+          relationship: { programVersions: [program], profile },
+        },
+      );
+      expect(result.grossRewardMinor).toBe(grossRewardMinor);
+      expect(result.relationship?.tierTimeline[0]).toMatchObject({ tierId, status: 'resolved' });
+    }
+  });
+
   it('applies an exact multiplier and explains its incremental value', () => {
     const result = evaluateRewardProduct(
       relationshipProduct,

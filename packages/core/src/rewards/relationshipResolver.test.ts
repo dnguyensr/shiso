@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { resolveRewardRelationshipTiers } from './relationship.js';
 import { GOLDEN_RELATIONSHIP_PROGRAM_FIXTURES } from './relationshipFixtures.js';
+import { BUILTIN_REWARD_RELATIONSHIP_PROGRAMS } from './catalog.js';
 import type { RewardRelationshipProgramVersion } from './types.js';
 
 const fixture = GOLDEN_RELATIONSHIP_PROGRAM_FIXTURES[0]!;
@@ -272,5 +273,59 @@ describe('relationship tier resolver', () => {
       shortfallMinor: 1_000_000,
     });
     expect(result.warnings.map((item) => item.code)).toContain('NEGATIVE_BALANCE_IGNORED');
+  });
+
+  it('fails closed when linked BofA evidence omits the required checking account', () => {
+    const bofa = {
+      ...BUILTIN_REWARD_RELATIONSHIP_PROGRAMS[0]!.versions[0]!,
+      measurementPolicy: { method: 'current_balance' as const },
+    };
+    const result = resolveRewardRelationshipTiers({
+      programVersions: [bofa],
+      profile: {
+        id: 'investment-only',
+        programId: bofa.programId,
+        effectiveFrom: '2026-05-27',
+        ownershipScope: 'individual',
+        evidenceMode: 'linked_accounts',
+        accountIds: [1],
+        balanceSamples: [
+          {
+            accountId: 1,
+            accountKind: 'investment',
+            currency: 'USD',
+            date: '2026-08-13',
+            balanceMinor: 10_000_000,
+          },
+        ],
+      },
+      dates: ['2026-08-13'],
+    });
+    expect(result.status).toBe('unavailable');
+    expect(result.points[0]?.tierId).toBe('preferred-honors');
+    expect(result.warnings.map((item) => item.code)).toContain('MISSING_REQUIRED_ACCOUNT_KIND');
+  });
+
+  it('marks manual BofA balances provisional because account eligibility is unverified', () => {
+    const bofa = {
+      ...BUILTIN_REWARD_RELATIONSHIP_PROGRAMS[0]!.versions[0]!,
+      measurementPolicy: { method: 'current_balance' as const },
+    };
+    const result = resolveRewardRelationshipTiers({
+      programVersions: [bofa],
+      profile: {
+        id: 'manual-bofa',
+        programId: bofa.programId,
+        effectiveFrom: '2026-05-27',
+        ownershipScope: 'individual',
+        evidenceMode: 'manual_balance',
+        balanceMinor: 3_000_000,
+        currency: 'USD',
+        measurementDate: '2026-08-13',
+      },
+      dates: ['2026-08-13'],
+    });
+    expect(result.points[0]).toMatchObject({ status: 'provisional', tierId: 'preferred-plus' });
+    expect(result.warnings.map((item) => item.code)).toContain('MISSING_REQUIRED_ACCOUNT_KIND');
   });
 });

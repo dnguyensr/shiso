@@ -316,6 +316,8 @@ export interface RewardRelationshipProgramVersion {
   currency: string;
   ownershipScope: RewardRelationshipOwnershipScope;
   qualifyingAccountKinds: readonly RewardRelationshipAccountKind[];
+  /** Account kinds that must be present in addition to contributing balance. */
+  requiredAccountKinds?: readonly RewardRelationshipAccountKind[];
   measurementPolicy: RewardRelationshipMeasurementPolicy;
   tiers: readonly RewardRelationshipTier[];
   sources?: readonly ProductSource[];
@@ -376,6 +378,7 @@ export type RewardRelationshipResolutionWarningCode =
   | 'EVIDENCE_MODE_MISMATCH'
   | 'UNSUPPORTED_CURRENCY'
   | 'UNSUPPORTED_ACCOUNT_KIND'
+  | 'MISSING_REQUIRED_ACCOUNT_KIND'
   | 'MISSING_BALANCE_HISTORY'
   | 'INCOMPLETE_MEASUREMENT_WINDOW'
   | 'STALE_BALANCE_EVIDENCE'
@@ -1406,6 +1409,7 @@ export const rewardRelationshipProgramVersionSchema: z.ZodType<RewardRelationshi
     currency: z.string().regex(/^[A-Z]{3}$/),
     ownershipScope: relationshipOwnershipScopeSchema,
     qualifyingAccountKinds: z.array(relationshipAccountKindSchema).min(1),
+    requiredAccountKinds: z.array(relationshipAccountKindSchema).optional(),
     measurementPolicy: relationshipMeasurementPolicySchema,
     tiers: z
       .array(
@@ -1430,6 +1434,15 @@ export const rewardRelationshipProgramVersionSchema: z.ZodType<RewardRelationshi
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'qualifyingAccountKinds must be unique',
+      });
+    if (
+      value.requiredAccountKinds &&
+      (new Set(value.requiredAccountKinds).size !== value.requiredAccountKinds.length ||
+        value.requiredAccountKinds.some((kind) => !value.qualifyingAccountKinds.includes(kind)))
+    )
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'requiredAccountKinds must be unique qualifying account kinds',
       });
     const tierIds = value.tiers.map((tier) => tier.id);
     if (new Set(tierIds).size !== tierIds.length)

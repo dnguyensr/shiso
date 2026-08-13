@@ -89,7 +89,10 @@ export interface RewardCatalogValidationOptions {
 }
 
 export interface RewardCatalogReviewDue {
-  productId: string;
+  catalogKind: 'product' | 'relationship_program';
+  catalogId: string;
+  productId?: string;
+  programId?: string;
   versionId: string;
   displayName: string;
   lastReviewedAt: string | null;
@@ -818,6 +821,11 @@ export function validateRewardRelationshipCatalog(
         !/^[A-Z]{3}$/.test(version.currency) ||
         version.qualifyingAccountKinds.length === 0 ||
         new Set(version.qualifyingAccountKinds).size !== version.qualifyingAccountKinds.length ||
+        (version.requiredAccountKinds !== undefined &&
+          (new Set(version.requiredAccountKinds).size !== version.requiredAccountKinds.length ||
+            version.requiredAccountKinds.some(
+              (kind) => !version.qualifyingAccountKinds.includes(kind),
+            ))) ||
         (version.measurementPolicy.method === 'daily_average' &&
           (!Number.isInteger(version.measurementPolicy.lookbackDays) ||
             version.measurementPolicy.lookbackDays <= 0)) ||
@@ -1084,6 +1092,8 @@ export function findRewardCatalogReviewDue(
         .sort();
       if (reviewedDates.length === 0) {
         due.push({
+          catalogKind: 'product',
+          catalogId: product.id,
           productId: product.id,
           versionId: version.id,
           displayName: version.displayName,
@@ -1097,6 +1107,8 @@ export function findRewardCatalogReviewDue(
       const ageDays = daysBetween(lastReviewedAt.slice(0, 10), options.asOf);
       if (ageDays > maxAgeDays)
         due.push({
+          catalogKind: 'product',
+          catalogId: product.id,
           productId: product.id,
           versionId: version.id,
           displayName: version.displayName,
@@ -1111,8 +1123,48 @@ export function findRewardCatalogReviewDue(
   );
 }
 
+/** Return issuer relationship versions that should be re-reviewed before release. */
+export function findRewardRelationshipCatalogReviewDue(
+  programs: readonly RewardRelationshipCatalogProgram[],
+  options: RewardCatalogReviewDueOptions,
+): readonly RewardCatalogReviewDue[] {
+  const maxAgeDays = options.maxAgeDays ?? 365;
+  const due: RewardCatalogReviewDue[] = [];
+  for (const program of programs) {
+    for (const version of program.versions) {
+      const reviewedDates = (version.sources ?? [])
+        .map((source) => source.reviewedAt)
+        .filter((date) => validIsoDate(date.slice(0, 10)))
+        .sort();
+      const base = {
+        catalogKind: 'relationship_program' as const,
+        catalogId: program.id,
+        programId: program.id,
+        versionId: version.id,
+        displayName: version.displayName,
+      };
+      if (reviewedDates.length === 0) {
+        due.push({
+          ...base,
+          lastReviewedAt: null,
+          ageDays: null,
+          reason: (version.sources ?? []).length === 0 ? 'missing_source' : 'invalid_review_date',
+        });
+        continue;
+      }
+      const lastReviewedAt = reviewedDates.at(-1)!;
+      const ageDays = daysBetween(lastReviewedAt.slice(0, 10), options.asOf);
+      if (ageDays > maxAgeDays) due.push({ ...base, lastReviewedAt, ageDays, reason: 'stale' });
+    }
+  }
+  return due.sort(
+    (a, b) => (b.ageDays ?? Number.POSITIVE_INFINITY) - (a.ageDays ?? Number.POSITIVE_INFINITY),
+  );
+}
+
 const reviewDate = '2026-08-09T00:00:00Z';
 const catalogDate = '2026-08-09';
+const relationshipReviewDate = '2026-08-13T00:00:00Z';
 
 const chaseFreedomUnlimited: RewardCatalogProduct = {
   id: 'chase-freedom-unlimited',
@@ -1605,6 +1657,158 @@ const usBankCashPlus: RewardCatalogProduct = {
   ],
 };
 
+const bankOfAmericaUnlimitedCashRewards: RewardCatalogProduct = {
+  id: 'bank-of-america-unlimited-cash-rewards',
+  issuer: 'Bank of America',
+  slug: 'bank-of-america-unlimited-cash-rewards',
+  productKind: 'credit_card',
+  versions: [
+    {
+      id: 'bank-of-america-unlimited-cash-rewards-v2026-05-27',
+      productId: 'bank-of-america-unlimited-cash-rewards',
+      displayName: 'Bank of America Unlimited Cash Rewards',
+      productKind: 'credit_card',
+      status: 'active',
+      currency: 'USD',
+      effectiveFrom: '2026-05-27',
+      recordedAt: relationshipReviewDate,
+      baseRuleId: 'bank-of-america-unlimited-cash-rewards-v2026-05-27-base',
+      rules: [
+        {
+          id: 'bank-of-america-unlimited-cash-rewards-v2026-05-27-base',
+          kind: 'base',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 3, denominator: 200 },
+          rewardCurrencyId: 'cash-usd',
+          redemptionValue: { numerator: 1, denominator: 1 },
+        },
+      ],
+      sources: [
+        {
+          id: 'bank-of-america-unlimited-cash-rewards-2026-08-13',
+          url: 'https://www.bankofamerica.com/credit-cards/products/unlimited-cash-back-credit-card/',
+          title: 'Bank of America Unlimited Cash Rewards product page',
+          retrievedAt: relationshipReviewDate,
+          reviewedAt: relationshipReviewDate,
+          notes:
+            'Models the ongoing 1.5% base rate and no annual fee. The channel-specific first-year 2% promotion and welcome offer are intentionally excluded because the relationship bonus does not apply to the promotional first-year cash-back bonus.',
+        },
+      ],
+      dataQuality: 'partial',
+    },
+  ],
+};
+
+const bankOfAmericaRewards: RewardRelationshipCatalogProgram = {
+  id: 'bank-of-america-bofa-rewards',
+  issuer: 'Bank of America',
+  slug: 'bank-of-america-bofa-rewards',
+  versions: [
+    {
+      id: 'bank-of-america-bofa-rewards-v2026-05-27',
+      programId: 'bank-of-america-bofa-rewards',
+      displayName: 'BofA Rewards',
+      effectiveFrom: '2026-05-27',
+      recordedAt: relationshipReviewDate,
+      region: 'US',
+      currency: 'USD',
+      ownershipScope: 'individual',
+      qualifyingAccountKinds: [
+        'checking',
+        'savings',
+        'investment',
+        'retirement',
+        'cash_management',
+      ],
+      requiredAccountKinds: ['checking'],
+      measurementPolicy: { method: 'monthly_average', lookbackMonths: 3 },
+      tiers: [
+        {
+          id: 'member',
+          label: 'Member',
+          minimumBalanceMinor: 0,
+          benefits: [
+            {
+              id: 'bofa-rewards-member-unlimited-cash-multiplier',
+              kind: 'reward_multiplier',
+              productId: 'bank-of-america-unlimited-cash-rewards',
+              ruleIds: ['bank-of-america-unlimited-cash-rewards-v2026-05-27-base'],
+              multiplier: { numerator: 11, denominator: 10 },
+              priority: 10,
+            },
+          ],
+        },
+        {
+          id: 'preferred-plus',
+          label: 'Preferred Plus',
+          minimumBalanceMinor: 3_000_000,
+          benefits: [
+            {
+              id: 'bofa-rewards-preferred-plus-unlimited-cash-multiplier',
+              kind: 'reward_multiplier',
+              productId: 'bank-of-america-unlimited-cash-rewards',
+              ruleIds: ['bank-of-america-unlimited-cash-rewards-v2026-05-27-base'],
+              multiplier: { numerator: 5, denominator: 4 },
+              priority: 10,
+            },
+          ],
+        },
+        {
+          id: 'preferred-honors',
+          label: 'Preferred Honors',
+          minimumBalanceMinor: 10_000_000,
+          benefits: [
+            {
+              id: 'bofa-rewards-preferred-honors-unlimited-cash-multiplier',
+              kind: 'reward_multiplier',
+              productId: 'bank-of-america-unlimited-cash-rewards',
+              ruleIds: ['bank-of-america-unlimited-cash-rewards-v2026-05-27-base'],
+              multiplier: { numerator: 3, denominator: 2 },
+              priority: 10,
+            },
+          ],
+        },
+        {
+          id: 'premier',
+          label: 'Premier',
+          minimumBalanceMinor: 100_000_000,
+          benefits: [
+            {
+              id: 'bofa-rewards-premier-unlimited-cash-multiplier',
+              kind: 'reward_multiplier',
+              productId: 'bank-of-america-unlimited-cash-rewards',
+              ruleIds: ['bank-of-america-unlimited-cash-rewards-v2026-05-27-base'],
+              multiplier: { numerator: 7, denominator: 4 },
+              priority: 10,
+            },
+          ],
+        },
+      ],
+      sources: [
+        {
+          id: 'bofa-rewards-launch-terms-2026-08-13',
+          url: 'https://newsroom.bankofamerica.com/content/newsroom/press-releases/2026/02/new-bofa-rewards--program-to-reach-millions-more-clients-with-ex.html',
+          title: 'Bank of America announces BofA Rewards tiers and qualification',
+          retrievedAt: relationshipReviewDate,
+          reviewedAt: relationshipReviewDate,
+          notes:
+            'Effective May 27, 2026. Tier thresholds use a three-month average combined balance across qualifying Bank of America and Merrill accounts; participation requires an eligible personal checking account.',
+        },
+        {
+          id: 'bofa-rewards-card-benefits-2026-08-13',
+          url: 'https://www.privatebank.bankofamerica.com/solutions/credit-cards.html',
+          title: 'Bank of America Private Bank credit-card reward bonuses',
+          retrievedAt: relationshipReviewDate,
+          reviewedAt: relationshipReviewDate,
+          notes:
+            'Eligible-card purchase bonuses are 10%, 25%, 50%, and 75% by tier and apply after base and bonus cash rewards. Account-opening bonuses and non-standard special offers are excluded unless their terms say otherwise.',
+        },
+      ],
+      dataQuality: 'verified',
+    },
+  ],
+};
+
 /**
  * Starter catalog for the baseline engine. Entries are intentionally marked
  * partial until issuer exclusions, rounding, and effective dates have been
@@ -1617,7 +1821,10 @@ export const BUILTIN_REWARD_CATALOG: readonly RewardCatalogProduct[] = [
   amexBlueCashEveryday,
   paypalDebitCard,
   usBankCashPlus,
+  bankOfAmericaUnlimitedCashRewards,
 ];
 
-/** Relationship terms ship separately from product timelines; Phase 5A adds contracts only. */
-export const BUILTIN_REWARD_RELATIONSHIP_PROGRAMS: readonly RewardRelationshipCatalogProgram[] = [];
+/** Reviewed issuer-wide terms remain separate from immutable product timelines. */
+export const BUILTIN_REWARD_RELATIONSHIP_PROGRAMS: readonly RewardRelationshipCatalogProgram[] = [
+  bankOfAmericaRewards,
+];

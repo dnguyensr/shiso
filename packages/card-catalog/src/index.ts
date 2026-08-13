@@ -4,6 +4,7 @@ import {
   BUILTIN_REWARD_RELATIONSHIP_PROGRAMS,
   BUILTIN_REWARD_CATALOG,
   findRewardCatalogReviewDue,
+  findRewardRelationshipCatalogReviewDue,
   validateRewardCatalog,
   validateRewardRelationshipCatalog,
 } from '@shiso/core';
@@ -46,10 +47,14 @@ export function reviewCatalogRelease(asOf: string): CatalogReleaseReport {
       maxSourceAgeDays: CATALOG_RELEASE_POLICY.maxSourceAgeDays,
     },
   );
-  const due = findRewardCatalogReviewDue(REWARD_CATALOG, {
+  const reviewOptions = {
     asOf,
     maxAgeDays: CATALOG_RELEASE_POLICY.maxSourceAgeDays,
-  });
+  };
+  const due = [
+    ...findRewardCatalogReviewDue(REWARD_CATALOG, reviewOptions),
+    ...findRewardRelationshipCatalogReviewDue(REWARD_RELATIONSHIP_PROGRAMS, reviewOptions),
+  ];
   return {
     asOf,
     issues: [...issues, ...relationshipIssues],
@@ -64,6 +69,7 @@ export {
   assertValidRewardCatalog,
   assertValidRewardRelationshipCatalog,
   findRewardCatalogReviewDue,
+  findRewardRelationshipCatalogReviewDue,
   validateRewardCatalog,
   validateRewardRelationshipCatalog,
 };

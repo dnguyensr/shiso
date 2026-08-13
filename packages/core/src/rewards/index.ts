@@ -18,6 +18,7 @@ export {
   BUILTIN_REWARD_RELATIONSHIP_PROGRAMS,
   BUILTIN_REWARD_CATALOG,
   findRewardCatalogReviewDue,
+  findRewardRelationshipCatalogReviewDue,
   validateRewardCatalog,
   validateRewardRelationshipCatalog,
   type RewardCatalogIssue,
@@ -43,6 +44,7 @@ export {
 } from './relationship.js';
 export {
   diffRewardProductVersions,
+  diffRewardRelationshipProgramVersions,
   type RewardCatalogChange,
   type RewardCatalogChangeKind,
 } from './catalogDiff.js';
