@@ -245,6 +245,44 @@ export interface ProductSource {
   notes?: string;
 }
 
+export type RewardForeignTransactionStatus = 'domestic' | 'foreign' | 'unknown';
+export type RewardForeignTransactionProvenance = 'issuer_settlement' | 'imported' | 'user_supplied';
+
+/** Optional evidence about the transaction before it posted to the card account. */
+export interface RewardForeignTransactionDetails {
+  status: RewardForeignTransactionStatus;
+  provenance: RewardForeignTransactionProvenance;
+  originalAmountMinor?: number;
+  originalCurrency?: string;
+}
+
+/** A local, effective-dated conversion assumption; never fetched during evaluation. */
+export interface RewardFxRateAssumption {
+  id: string;
+  sourceCurrency: string;
+  targetCurrency: string;
+  /** Target minor units per source minor unit. */
+  rate: RewardRatio;
+  rounding: RewardRoundingMode;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  observedAt: string;
+  provenance: 'issuer_settlement' | 'user_supplied';
+}
+
+export type RewardForeignTransactionFeeRefundPolicy =
+  'reversed_with_refund' | 'not_refunded' | 'unknown';
+
+/** Immutable per-transaction fee terms for one product version. */
+export interface RewardForeignTransactionFeeTerms {
+  id: string;
+  label: string;
+  rate: RewardRatio;
+  basis: 'settled_amount';
+  rounding: RewardRoundingMode;
+  refundPolicy: RewardForeignTransactionFeeRefundPolicy;
+}
+
 export type RewardRelationshipAccountKind =
   'checking' | 'savings' | 'investment' | 'retirement' | 'cash_management' | 'other';
 
@@ -648,6 +686,7 @@ export interface RewardProductVersion {
   activationWorkflows?: readonly RewardActivationWorkflow[];
   acquisitionOffers?: readonly RewardAcquisitionOffer[];
   costs?: readonly ProductCost[];
+  foreignTransactionFee?: RewardForeignTransactionFeeTerms;
   calculation?: RewardCalculation;
   sources?: readonly ProductSource[];
   /** Built-in/reviewed facts are verified; custom facts are user supplied. */
@@ -674,6 +713,7 @@ export interface RewardSpendItem {
   /** Positive purchase; negative refund/credit. */
   amountMinor: number;
   currency: string;
+  foreignTransaction?: RewardForeignTransactionDetails;
   eligibility?: RewardSpendEligibility;
   /** Stable reward category resolved from MCC/merchant/budget evidence. */
   rewardCategoryId?: RewardCategoryId;
@@ -703,6 +743,8 @@ export interface RewardEvaluationContext {
   accountClosedDate?: string;
   /** Optional private relationship evidence and immutable issuer program terms. */
   relationship?: RewardRelationshipEvaluationInput;
+  /** Local effective-dated assumptions used only when spend is not already settled. */
+  fxRates?: readonly RewardFxRateAssumption[];
 }
 
 export interface RewardCategoryElection {
@@ -761,6 +803,12 @@ export type RewardWarningCode =
   | 'MISSING_CAP_ANCHOR'
   | 'OUTSIDE_PERIOD'
   | 'CURRENCY_MISMATCH'
+  | 'MISSING_FX_RATE'
+  | 'AMBIGUOUS_FX_RATE'
+  | 'INVALID_FX_RATE'
+  | 'FOREIGN_STATUS_UNKNOWN'
+  | 'FOREIGN_FEE_REFUND_UNKNOWN'
+  | 'FOREIGN_FEE_REFUND_UNMODELED'
   | 'INVALID_SPEND'
   | 'UNKNOWN_REWARD_CURRENCY'
   | 'UNKNOWN_REDEMPTION_OPTION'
@@ -843,6 +891,33 @@ export interface RewardCostLine {
   relationshipQualificationDate?: string;
 }
 
+export interface RewardCurrencyConversionApplication {
+  spendItemId: string;
+  sourceAmountMinor: number;
+  sourceCurrency: string;
+  settledAmountMinor: number;
+  settlementCurrency: string;
+  fxRateId: string;
+  rate: RewardRatio;
+  rounding: RewardRoundingMode;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  observedAt: string;
+  provenance: RewardFxRateAssumption['provenance'];
+}
+
+export interface RewardForeignTransactionFeeLine {
+  feeId: string;
+  label: string;
+  spendItemId: string;
+  basisMinor: number;
+  amountMinor: number;
+  rate: RewardRatio;
+  refundPolicy: RewardForeignTransactionFeeRefundPolicy;
+  /** Original purchase whose fee is reversed by this line. */
+  refundOfId?: string;
+}
+
 export interface RewardEvaluation {
   productId: string;
   productVersionId: string;
@@ -855,6 +930,9 @@ export interface RewardEvaluation {
   segments: readonly RewardSegment[];
   capUsage: readonly RewardCapUsage[];
   costs: readonly RewardCostLine[];
+  foreignTransactionFeesMinor?: number;
+  foreignTransactionFees?: readonly RewardForeignTransactionFeeLine[];
+  currencyConversions?: readonly RewardCurrencyConversionApplication[];
   valuations: readonly RewardValuationApplication[];
   warnings: readonly RewardWarning[];
   relationship?: RewardRelationshipEvaluation;
@@ -881,6 +959,8 @@ export interface PortfolioEvaluation {
   perProduct: readonly RewardEvaluation[];
   warnings: readonly RewardWarning[];
   relationships?: readonly RewardRelationshipEvaluation[];
+  foreignTransactionFeesMinor?: number;
+  currencyConversions?: readonly RewardCurrencyConversionApplication[];
 }
 
 /** User-selectable objective for a bounded acquisition search. */
@@ -1123,6 +1203,23 @@ const costSchema: z.ZodType<ProductCost> = z.object({
   label: z.string().min(1),
   required: z.boolean(),
 });
+
+const foreignTransactionFeeSchema: z.ZodType<RewardForeignTransactionFeeTerms> = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    rate: ratioSchema,
+    basis: z.literal('settled_amount'),
+    rounding: z.enum(['floor', 'nearest', 'ceil']),
+    refundPolicy: z.enum(['reversed_with_refund', 'not_refunded', 'unknown']),
+  })
+  .superRefine((value, context) => {
+    if (value.rate.numerator <= 0)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'foreign transaction fee rate must be positive',
+      });
+  });
 
 const sourceSchema: z.ZodType<ProductSource> = z.object({
   id: z.string().min(1),
@@ -1576,6 +1673,92 @@ export const rewardValuationProfileSchema: z.ZodType<RewardValuationProfile> = z
   allowedRedemptionOptionIds: z.array(z.string().min(1)).min(1).optional(),
 });
 
+export const rewardFxRateAssumptionSchema: z.ZodType<RewardFxRateAssumption> = z
+  .object({
+    id: z.string().min(1),
+    sourceCurrency: z.string().regex(/^[A-Z]{3}$/),
+    targetCurrency: z.string().regex(/^[A-Z]{3}$/),
+    rate: ratioSchema,
+    rounding: z.enum(['floor', 'nearest', 'ceil']),
+    effectiveFrom: isoDateSchema,
+    effectiveTo: isoDateSchema.optional(),
+    observedAt: z.string().min(1),
+    provenance: z.enum(['issuer_settlement', 'user_supplied']),
+  })
+  .superRefine((value, context) => {
+    if (value.sourceCurrency === value.targetCurrency)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'FX source and target currencies must differ',
+      });
+    if (value.rate.numerator <= 0)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'FX rate must be positive' });
+    if (value.effectiveTo && value.effectiveTo < value.effectiveFrom)
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'effectiveTo precedes effectiveFrom',
+      });
+  });
+
+export const rewardSpendItemSchema: z.ZodType<RewardSpendItem> = z
+  .object({
+    id: z.string().min(1),
+    date: isoDateSchema,
+    originalDate: isoDateSchema.optional(),
+    amountMinor: z
+      .number()
+      .int()
+      .safe()
+      .refine((value) => value !== 0),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    foreignTransaction: z
+      .object({
+        status: z.enum(['domestic', 'foreign', 'unknown']),
+        provenance: z.enum(['issuer_settlement', 'imported', 'user_supplied']),
+        originalAmountMinor: z
+          .number()
+          .int()
+          .safe()
+          .refine((value) => value !== 0)
+          .optional(),
+        originalCurrency: z
+          .string()
+          .regex(/^[A-Z]{3}$/)
+          .optional(),
+      })
+      .optional(),
+    eligibility: z.enum(['eligible', 'excluded', 'ambiguous']).optional(),
+    rewardCategoryId: rewardCategoryIdSchema.optional(),
+    rewardCategoryConfidenceBps: z.number().int().min(0).max(10_000).optional(),
+    refundOfId: z.string().min(1).optional(),
+  })
+  .superRefine((value, context) => {
+    const foreign = value.foreignTransaction;
+    if (!foreign) return;
+    if ((foreign.originalAmountMinor === undefined) !== (foreign.originalCurrency === undefined))
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'original foreign amount and currency must be supplied together',
+      });
+    if (
+      foreign.originalAmountMinor !== undefined &&
+      Math.sign(foreign.originalAmountMinor) !== Math.sign(value.amountMinor)
+    )
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'original and settled amounts must have the same sign',
+      });
+    if (
+      foreign.status === 'domestic' &&
+      foreign.originalCurrency !== undefined &&
+      foreign.originalCurrency !== value.currency
+    )
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'domestic spend cannot declare a different original currency',
+      });
+  });
+
 export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.object({
   id: z.string().min(1),
   productId: z.string().min(1),
@@ -1594,6 +1777,7 @@ export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.obj
   activationWorkflows: z.array(activationWorkflowSchema).optional(),
   acquisitionOffers: z.array(acquisitionOfferSchema).optional(),
   costs: z.array(costSchema).optional(),
+  foreignTransactionFee: foreignTransactionFeeSchema.optional(),
   calculation: z
     .object({
       granularity: z.enum(['per_transaction', 'per_period', 'aggregate']),
@@ -1607,6 +1791,14 @@ export const rewardProductVersionSchema: z.ZodType<RewardProductVersion> = z.obj
 /** Validate a catalog/product version before it reaches the evaluator. */
 export function parseRewardProductVersion(value: unknown): RewardProductVersion {
   return rewardProductVersionSchema.parse(value);
+}
+
+export function parseRewardSpendItem(value: unknown): RewardSpendItem {
+  return rewardSpendItemSchema.parse(value);
+}
+
+export function parseRewardFxRateAssumption(value: unknown): RewardFxRateAssumption {
+  return rewardFxRateAssumptionSchema.parse(value);
 }
 
 export function parseRewardAcquisitionProfile(value: unknown): RewardAcquisitionProfile {

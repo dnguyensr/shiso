@@ -303,4 +303,28 @@ describe('reward catalog validation', () => {
     expect(due.map((item) => item.reason)).toEqual(['missing_source', 'stale']);
     expect(due.find((item) => item.reason === 'stale')?.ageDays).toBeGreaterThan(500);
   });
+
+  it('rejects invalid foreign transaction fee terms', () => {
+    const product = BUILTIN_REWARD_CATALOG[0]!;
+    const version = product.versions[0]!;
+    const issues = validateRewardCatalog([
+      {
+        ...product,
+        versions: [
+          {
+            ...version,
+            foreignTransactionFee: {
+              id: 'invalid-foreign-fee',
+              label: 'Invalid foreign fee',
+              rate: { numerator: 0, denominator: 100 },
+              basis: 'settled_amount',
+              rounding: 'nearest',
+              refundPolicy: 'unknown',
+            },
+          },
+        ],
+      },
+    ]);
+    expect(issues.map((item) => item.code)).toContain('INVALID_FOREIGN_TRANSACTION_FEE');
+  });
 });

@@ -24,6 +24,9 @@ import type {
   RewardRelationshipProgramVersion,
   RewardRelationshipTier,
   RewardRelationshipTierResolution,
+  RewardCurrencyConversionApplication,
+  RewardForeignTransactionFeeLine,
+  RewardFxRateAssumption,
 } from './types.js';
 import { resolveRewardRelationshipTiers } from './relationship.js';
 
@@ -49,6 +52,11 @@ interface InternalSegment {
 interface LedgerState {
   capUsage: Map<string, number>;
   appliedByItem: Map<string, InternalSegment[]>;
+}
+
+interface ForeignFeeLedgerEntry {
+  remainingBasisMinor: number;
+  remainingFeeMinor: number;
 }
 
 interface ProcessResult {
@@ -431,6 +439,247 @@ function toSafeNumber(value: bigint, label: string): number {
   const number = Number(value);
   if (!Number.isSafeInteger(number)) throw new Error(`${label} exceeded the safe integer range`);
   return number;
+}
+
+function validPositiveRatio(value: { numerator: number; denominator: number }): boolean {
+  return (
+    Number.isInteger(value.numerator) &&
+    value.numerator > 0 &&
+    Number.isInteger(value.denominator) &&
+    value.denominator > 0
+  );
+}
+
+function activeFxRates(
+  rates: readonly RewardFxRateAssumption[] | undefined,
+  sourceCurrency: string,
+  targetCurrency: string,
+  date: string,
+): RewardFxRateAssumption[] {
+  return (rates ?? []).filter(
+    (rate) =>
+      rate.sourceCurrency === sourceCurrency &&
+      rate.targetCurrency === targetCurrency &&
+      rate.effectiveFrom <= date &&
+      (rate.effectiveTo === undefined || rate.effectiveTo >= date),
+  );
+}
+
+function normalizeSpendCurrency(
+  item: RewardSpendItem,
+  settlementCurrency: string,
+  context: RewardEvaluationContext,
+): {
+  item?: RewardSpendItem;
+  conversion?: RewardCurrencyConversionApplication;
+  warnings: RewardWarning[];
+  status: RewardEvaluationStatus;
+} {
+  const sourceCurrency = item.currency.toUpperCase();
+  const targetCurrency = settlementCurrency.toUpperCase();
+  if (sourceCurrency === targetCurrency)
+    return { item: { ...item, currency: targetCurrency }, warnings: [], status: 'eligible' };
+
+  const rates = activeFxRates(context.fxRates, sourceCurrency, targetCurrency, item.date);
+  if (rates.length === 0)
+    return {
+      warnings: [
+        warning(
+          'MISSING_FX_RATE',
+          `Spend item ${item.id} needs a local ${sourceCurrency} to ${targetCurrency} FX assumption on ${item.date}`,
+          { spendItemId: item.id },
+        ),
+      ],
+      status: 'provisional',
+    };
+  if (rates.length > 1)
+    return {
+      warnings: [
+        warning(
+          'AMBIGUOUS_FX_RATE',
+          `Spend item ${item.id} has ${rates.length} overlapping ${sourceCurrency} to ${targetCurrency} FX assumptions`,
+          { spendItemId: item.id },
+        ),
+      ],
+      status: 'provisional',
+    };
+  const rate = rates[0]!;
+  if (
+    !validPositiveRatio(rate.rate) ||
+    !isIsoDate(rate.effectiveFrom) ||
+    (rate.effectiveTo !== undefined &&
+      (!isIsoDate(rate.effectiveTo) || rate.effectiveTo < rate.effectiveFrom))
+  )
+    return {
+      warnings: [
+        warning('INVALID_FX_RATE', `FX assumption ${rate.id} has invalid dates or ratio`, {
+          spendItemId: item.id,
+        }),
+      ],
+      status: 'provisional',
+    };
+
+  const settledAmountMinor = toSafeNumber(
+    roundFraction(
+      reduceFraction(
+        BigInt(item.amountMinor) * BigInt(rate.rate.numerator),
+        BigInt(rate.rate.denominator),
+      ),
+      rate.rounding,
+    ),
+    `FX conversion for ${item.id}`,
+  );
+  if (settledAmountMinor === 0)
+    return {
+      warnings: [
+        warning('INVALID_FX_RATE', `FX conversion for ${item.id} rounded to zero`, {
+          spendItemId: item.id,
+        }),
+      ],
+      status: 'provisional',
+    };
+  return {
+    item: { ...item, amountMinor: settledAmountMinor, currency: targetCurrency },
+    conversion: {
+      spendItemId: item.id,
+      sourceAmountMinor: item.amountMinor,
+      sourceCurrency,
+      settledAmountMinor,
+      settlementCurrency: targetCurrency,
+      fxRateId: rate.id,
+      rate: rate.rate,
+      rounding: rate.rounding,
+      effectiveFrom: rate.effectiveFrom,
+      ...(rate.effectiveTo ? { effectiveTo: rate.effectiveTo } : {}),
+      observedAt: rate.observedAt,
+      provenance: rate.provenance,
+    },
+    warnings: [],
+    status: 'eligible',
+  };
+}
+
+function foreignFeeAmount(
+  basisMinor: number,
+  rate: { numerator: number; denominator: number },
+  rounding: 'floor' | 'nearest' | 'ceil',
+): number {
+  return toSafeNumber(
+    roundFraction(
+      reduceFraction(
+        BigInt(Math.abs(basisMinor)) * BigInt(rate.numerator),
+        BigInt(rate.denominator),
+      ),
+      rounding,
+    ),
+    'Foreign transaction fee',
+  );
+}
+
+function foreignFeeForItem(
+  product: RewardProductVersion,
+  item: RewardSpendItem,
+  ledger: Map<string, ForeignFeeLedgerEntry>,
+): {
+  line?: RewardForeignTransactionFeeLine;
+  warnings: RewardWarning[];
+  status: RewardEvaluationStatus;
+} {
+  const terms = product.foreignTransactionFee;
+  if (!terms) return { warnings: [], status: 'eligible' };
+  if (!validPositiveRatio(terms.rate))
+    return {
+      warnings: [
+        warning('INVALID_SPEND', `Foreign transaction fee ${terms.id} has an invalid rate`, {
+          spendItemId: item.id,
+        }),
+      ],
+      status: 'provisional',
+    };
+
+  if (item.amountMinor < 0) {
+    if (terms.refundPolicy === 'not_refunded') return { warnings: [], status: 'eligible' };
+    if (terms.refundPolicy === 'unknown')
+      return {
+        warnings: [
+          warning(
+            'FOREIGN_FEE_REFUND_UNKNOWN',
+            `Foreign fee refund behavior is unknown for ${item.id}`,
+            { spendItemId: item.id },
+          ),
+        ],
+        status: 'provisional',
+      };
+    const original = item.refundOfId ? ledger.get(item.refundOfId) : undefined;
+    if (!original)
+      return {
+        warnings: [
+          warning(
+            'FOREIGN_FEE_REFUND_UNMODELED',
+            `Foreign fee reversal for ${item.id} has no linked fee-bearing purchase`,
+            { spendItemId: item.id },
+          ),
+        ],
+        status: 'provisional',
+      };
+    const basisMinor = Math.min(Math.abs(item.amountMinor), original.remainingBasisMinor);
+    const amountMinor =
+      basisMinor === original.remainingBasisMinor
+        ? original.remainingFeeMinor
+        : Math.min(
+            original.remainingFeeMinor,
+            foreignFeeAmount(basisMinor, terms.rate, terms.rounding),
+          );
+    original.remainingBasisMinor -= basisMinor;
+    original.remainingFeeMinor -= amountMinor;
+    return {
+      line: {
+        feeId: terms.id,
+        label: terms.label,
+        spendItemId: item.id,
+        basisMinor: -basisMinor,
+        amountMinor: -amountMinor,
+        rate: terms.rate,
+        refundPolicy: terms.refundPolicy,
+        refundOfId: item.refundOfId!,
+      },
+      warnings: [],
+      status: 'eligible',
+    };
+  }
+
+  const status = item.foreignTransaction?.status ?? 'unknown';
+  if (status === 'domestic') return { warnings: [], status: 'eligible' };
+  if (status !== 'foreign')
+    return {
+      warnings: [
+        warning(
+          'FOREIGN_STATUS_UNKNOWN',
+          `Foreign transaction status is unknown for ${item.id}; no foreign fee was assumed`,
+          { spendItemId: item.id },
+        ),
+      ],
+      status: 'provisional',
+    };
+
+  const amountMinor = foreignFeeAmount(item.amountMinor, terms.rate, terms.rounding);
+  ledger.set(item.id, {
+    remainingBasisMinor: item.amountMinor,
+    remainingFeeMinor: amountMinor,
+  });
+  return {
+    line: {
+      feeId: terms.id,
+      label: terms.label,
+      spendItemId: item.id,
+      basisMinor: item.amountMinor,
+      amountMinor,
+      rate: terms.rate,
+      refundPolicy: terms.refundPolicy,
+    },
+    warnings: [],
+    status: 'eligible',
+  };
 }
 
 function periodKey(date: string, cap: NonNullable<RewardRule['cap']>): string | null {
@@ -1288,40 +1537,40 @@ function evaluateWithState(
   const warnings = validateRules(product);
   let status: RewardEvaluationStatus = warnings.length ? 'provisional' : 'eligible';
   const internalSegments: InternalSegment[] = [];
+  const foreignTransactionFees: RewardForeignTransactionFeeLine[] = [];
+  const foreignFeeLedger = new Map<string, ForeignFeeLedgerEntry>();
+  const currencyConversions: RewardCurrencyConversionApplication[] = [];
   let eligibleSpendMinor = 0;
 
-  for (const item of [...spend].sort(
+  for (const sourceItem of [...spend].sort(
     (a, b) => compareDate(a.date, b.date) || a.id.localeCompare(b.id),
   )) {
-    if (!isIsoDate(item.date) || !inPeriod(item.date, context.period)) {
+    if (!isIsoDate(sourceItem.date) || !inPeriod(sourceItem.date, context.period)) {
       warnings.push(
-        warning('OUTSIDE_PERIOD', `Spend item ${item.id} is outside the evaluation period`, {
-          spendItemId: item.id,
+        warning('OUTSIDE_PERIOD', `Spend item ${sourceItem.id} is outside the evaluation period`, {
+          spendItemId: sourceItem.id,
         }),
       );
       continue;
     }
-    if (item.eligibility && item.eligibility !== 'eligible') continue;
-    if (item.currency.toUpperCase() !== product.currency.toUpperCase()) {
+    if (sourceItem.eligibility && sourceItem.eligibility !== 'eligible') continue;
+    if (!Number.isSafeInteger(sourceItem.amountMinor) || sourceItem.amountMinor === 0) {
       warnings.push(
-        warning(
-          'CURRENCY_MISMATCH',
-          `Spend item ${item.id} is ${item.currency}, but the product is ${product.currency}`,
-          { spendItemId: item.id },
-        ),
-      );
-      status = 'provisional';
-      continue;
-    }
-    if (!Number.isSafeInteger(item.amountMinor) || item.amountMinor === 0) {
-      warnings.push(
-        warning('INVALID_SPEND', `Spend item ${item.id} has an invalid amount`, {
-          spendItemId: item.id,
+        warning('INVALID_SPEND', `Spend item ${sourceItem.id} has an invalid amount`, {
+          spendItemId: sourceItem.id,
         }),
       );
       status = 'provisional';
       continue;
     }
+    const normalized = normalizeSpendCurrency(sourceItem, product.currency, context);
+    warnings.push(...normalized.warnings);
+    if (!normalized.item) {
+      status = 'provisional';
+      continue;
+    }
+    const item = normalized.item;
+    if (normalized.conversion) currencyConversions.push(normalized.conversion);
     if (item.amountMinor > 0) eligibleSpendMinor += item.amountMinor;
     else eligibleSpendMinor += item.amountMinor;
     const processed =
@@ -1331,6 +1580,10 @@ function evaluateWithState(
     internalSegments.push(...processed.segments);
     warnings.push(...processed.warnings);
     if (processed.status === 'provisional') status = 'provisional';
+    const fee = foreignFeeForItem(product, item, foreignFeeLedger);
+    if (fee.line) foreignTransactionFees.push(fee.line);
+    warnings.push(...fee.warnings);
+    if (fee.status === 'provisional') status = 'provisional';
   }
 
   eligibleSpendMinor = Math.max(0, eligibleSpendMinor);
@@ -1342,7 +1595,12 @@ function evaluateWithState(
   const costs = costsFor(product, context, runtime);
   warnings.push(...costs.warnings);
   if (costs.warnings.length > 0) status = 'provisional';
-  const netRewardMinor = rounded.total - costs.total;
+  const foreignTransactionFeesMinor = foreignTransactionFees.reduce(
+    (sum, line) => sum + line.amountMinor,
+    0,
+  );
+  const totalCostsMinor = costs.total + foreignTransactionFeesMinor;
+  const netRewardMinor = rounded.total - totalCostsMinor;
   const effectiveRateBps =
     eligibleSpendMinor > 0 ? Math.floor((rounded.total * 10_000) / eligibleSpendMinor) : null;
   const relationship = relationshipEvaluation(
@@ -1358,12 +1616,16 @@ function evaluateWithState(
     status,
     eligibleSpendMinor,
     grossRewardMinor: rounded.total,
-    costsMinor: costs.total,
+    costsMinor: totalCostsMinor,
     netRewardMinor,
     effectiveRateBps,
     segments: rounded.publicSegments,
     capUsage: capUsageRows(state, product),
     costs: costs.lines,
+    ...(product.foreignTransactionFee
+      ? { foreignTransactionFeesMinor, foreignTransactionFees }
+      : {}),
+    ...(currencyConversions.length > 0 ? { currencyConversions } : {}),
     valuations: valuationRows(constrained.segments),
     warnings,
     ...(relationship ? { relationship } : {}),
@@ -1448,6 +1710,25 @@ export function optimizeCatchAllPortfolio(
       warnings: [warning('UNKNOWN_RULE', 'No reward products were provided')],
     };
   }
+  const portfolioCurrencies = new Set(products.map((product) => product.currency.toUpperCase()));
+  if (portfolioCurrencies.size !== 1) {
+    return {
+      status: 'ineligible',
+      eligibleSpendMinor: 0,
+      grossRewardMinor: 0,
+      costsMinor: 0,
+      netRewardMinor: 0,
+      allocations: [],
+      perProduct: [],
+      warnings: [
+        warning(
+          'CURRENCY_MISMATCH',
+          'Portfolio products must share one settlement currency before their values can be compared',
+        ),
+      ],
+    };
+  }
+  const settlementCurrency = [...portfolioCurrencies][0]!;
   const states = products.map(() => ({
     capUsage: new Map<string, number>(),
     appliedByItem: new Map<string, InternalSegment[]>(),
@@ -1456,18 +1737,27 @@ export function optimizeCatchAllPortfolio(
   const spendByProduct = products.map(() => [] as RewardSpendItem[]);
   const warnings: RewardWarning[] = [];
   const allocations: PortfolioAllocation[] = [];
+  const currencyConversions: RewardCurrencyConversionApplication[] = [];
   let eligibleSpendMinor = 0;
   let status: RewardEvaluationStatus = 'eligible';
 
-  for (const item of [...spend].sort(
+  for (const sourceItem of [...spend].sort(
     (a, b) => compareDate(a.date, b.date) || a.id.localeCompare(b.id),
   )) {
     if (
-      item.amountMinor <= 0 ||
-      item.eligibility === 'excluded' ||
-      item.eligibility === 'ambiguous'
+      sourceItem.amountMinor <= 0 ||
+      sourceItem.eligibility === 'excluded' ||
+      sourceItem.eligibility === 'ambiguous'
     )
       continue;
+    const normalized = normalizeSpendCurrency(sourceItem, settlementCurrency, context);
+    warnings.push(...normalized.warnings);
+    if (!normalized.item) {
+      status = 'provisional';
+      continue;
+    }
+    const item = normalized.item;
+    if (normalized.conversion) currencyConversions.push(normalized.conversion);
     let remaining = item.amountMinor;
     let piece = 0;
     while (remaining > 0) {
@@ -1486,7 +1776,18 @@ export function optimizeCatchAllPortfolio(
           (sum, segment) => sum + segment.amountMinor,
           0,
         );
-        return { index, trial, processed, rewardValueMinor: rounded.total, allocatedAmount };
+        const fee = foreignFeeForItem(product, probe, new Map());
+        processed.warnings.push(...fee.warnings);
+        if (fee.status === 'provisional') processed.status = 'provisional';
+        const foreignFeeMinor = fee.line?.amountMinor ?? 0;
+        return {
+          index,
+          trial,
+          processed,
+          rewardValueMinor: rounded.total,
+          netValueMinor: rounded.total - foreignFeeMinor,
+          allocatedAmount,
+        };
       });
       const viable = candidates.filter((candidate) => candidate.allocatedAmount > 0);
       if (viable.length === 0) {
@@ -1503,8 +1804,8 @@ export function optimizeCatchAllPortfolio(
         // Compare the marginal rate, not the total value of a differently-sized
         // tranche. This makes a 3% card's remaining $1000 beat an uncapped 2%
         // card even when the original purchase is larger than the cap.
-        const left = BigInt(b.rewardValueMinor) * BigInt(a.allocatedAmount);
-        const right = BigInt(a.rewardValueMinor) * BigInt(b.allocatedAmount);
+        const left = BigInt(b.netValueMinor) * BigInt(a.allocatedAmount);
+        const right = BigInt(a.netValueMinor) * BigInt(b.allocatedAmount);
         return (
           Number(left - right) ||
           products[a.index]!.productId.localeCompare(products[b.index]!.productId)
@@ -1555,7 +1856,12 @@ export function optimizeCatchAllPortfolio(
     if (!usedProductIds.has(product.productId)) return [];
     return costsFor(product, context, runtime).lines;
   });
-  const costsMinor = costs.reduce((sum, cost) => sum + cost.amountMinor, 0);
+  const foreignTransactionFeesMinor = perProduct.reduce(
+    (sum, evaluation) => sum + (evaluation.foreignTransactionFeesMinor ?? 0),
+    0,
+  );
+  const costsMinor =
+    costs.reduce((sum, cost) => sum + cost.amountMinor, 0) + foreignTransactionFeesMinor;
   return {
     status,
     eligibleSpendMinor,
@@ -1565,6 +1871,8 @@ export function optimizeCatchAllPortfolio(
     allocations: reconciledAllocations,
     perProduct,
     warnings,
+    ...(foreignTransactionFeesMinor !== 0 ? { foreignTransactionFeesMinor } : {}),
+    ...(currencyConversions.length > 0 ? { currencyConversions } : {}),
     ...(perProduct.some((evaluation) => evaluation.relationship)
       ? {
           relationships: perProduct.flatMap((evaluation) =>
@@ -1611,6 +1919,29 @@ export function optimizeCatchAllPortfolioTimeline(
 ): PortfolioEvaluation {
   if (products.length === 0) return optimizeCatchAllPortfolio([], spend, context);
 
+  const portfolioCurrencies = new Set(
+    products.flatMap((timeline) =>
+      timeline.versions.map((version) => version.currency.toUpperCase()),
+    ),
+  );
+  if (portfolioCurrencies.size !== 1)
+    return {
+      status: 'ineligible',
+      eligibleSpendMinor: 0,
+      grossRewardMinor: 0,
+      costsMinor: 0,
+      netRewardMinor: 0,
+      allocations: [],
+      perProduct: [],
+      warnings: [
+        warning(
+          'CURRENCY_MISMATCH',
+          'Portfolio product timelines must share one settlement currency before their values can be compared',
+        ),
+      ],
+    };
+  const settlementCurrency = [...portfolioCurrencies][0]!;
+
   const states = new Map<string, LedgerState>();
   const runtime = createRuntime();
   const spendByVersion = new Map<
@@ -1619,19 +1950,28 @@ export function optimizeCatchAllPortfolioTimeline(
   >();
   const warnings: RewardWarning[] = [];
   const allocations: PortfolioAllocation[] = [];
+  const currencyConversions: RewardCurrencyConversionApplication[] = [];
   let eligibleSpendMinor = 0;
   let status: RewardEvaluationStatus = 'eligible';
 
   const sortedSpend = [...spend].sort(
     (a, b) => compareDate(a.date, b.date) || a.id.localeCompare(b.id),
   );
-  for (const item of sortedSpend) {
+  for (const sourceItem of sortedSpend) {
     if (
-      item.amountMinor <= 0 ||
-      item.eligibility === 'excluded' ||
-      item.eligibility === 'ambiguous'
+      sourceItem.amountMinor <= 0 ||
+      sourceItem.eligibility === 'excluded' ||
+      sourceItem.eligibility === 'ambiguous'
     )
       continue;
+    const normalized = normalizeSpendCurrency(sourceItem, settlementCurrency, context);
+    warnings.push(...normalized.warnings);
+    if (!normalized.item) {
+      status = 'provisional';
+      continue;
+    }
+    const item = normalized.item;
+    if (normalized.conversion) currencyConversions.push(normalized.conversion);
     const active = products
       .map((product) => {
         const version = activeTimelineVersion(product, item.date);
@@ -1676,7 +2016,18 @@ export function optimizeCatchAllPortfolioTimeline(
           (sum, segment) => sum + segment.amountMinor,
           0,
         );
-        return { ...candidate, trial, processed, rewardValueMinor: rounded.total, allocatedAmount };
+        const fee = foreignFeeForItem(candidate.version, probe, new Map());
+        processed.warnings.push(...fee.warnings);
+        if (fee.status === 'provisional') processed.status = 'provisional';
+        const foreignFeeMinor = fee.line?.amountMinor ?? 0;
+        return {
+          ...candidate,
+          trial,
+          processed,
+          rewardValueMinor: rounded.total,
+          netValueMinor: rounded.total - foreignFeeMinor,
+          allocatedAmount,
+        };
       });
       const viable = candidates.filter((candidate) => candidate.allocatedAmount > 0);
       if (viable.length === 0) {
@@ -1690,8 +2041,8 @@ export function optimizeCatchAllPortfolioTimeline(
         break;
       }
       viable.sort((a, b) => {
-        const left = BigInt(b.rewardValueMinor) * BigInt(a.allocatedAmount);
-        const right = BigInt(a.rewardValueMinor) * BigInt(b.allocatedAmount);
+        const left = BigInt(b.netValueMinor) * BigInt(a.allocatedAmount);
+        const right = BigInt(a.netValueMinor) * BigInt(b.allocatedAmount);
         return Number(left - right) || a.product.productId.localeCompare(b.product.productId);
       });
       const chosen = viable[0]!;
@@ -1761,6 +2112,11 @@ export function optimizeCatchAllPortfolioTimeline(
       runtime,
     ).total;
   }
+  const foreignTransactionFeesMinor = perProduct.reduce(
+    (sum, evaluation) => sum + (evaluation.foreignTransactionFeesMinor ?? 0),
+    0,
+  );
+  costsMinor += foreignTransactionFeesMinor;
   const reconciledAllocations = reconcileAllocationRewards(allocations, perProduct);
   const grossRewardMinor = perProduct.reduce(
     (sum, evaluation) => sum + evaluation.grossRewardMinor,
@@ -1775,6 +2131,8 @@ export function optimizeCatchAllPortfolioTimeline(
     allocations: reconciledAllocations,
     perProduct,
     warnings,
+    ...(foreignTransactionFeesMinor !== 0 ? { foreignTransactionFeesMinor } : {}),
+    ...(currencyConversions.length > 0 ? { currencyConversions } : {}),
     ...(perProduct.some((evaluation) => evaluation.relationship)
       ? {
           relationships: perProduct.flatMap((evaluation) =>

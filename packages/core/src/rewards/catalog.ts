@@ -46,6 +46,7 @@ export type RewardCatalogIssueCode =
   | 'INVALID_ACTIVATION_WORKFLOW'
   | 'UNSAFE_ACTIVATION_URL'
   | 'DUPLICATE_COST_ID'
+  | 'INVALID_FOREIGN_TRANSACTION_FEE'
   | 'MISSING_SOURCE'
   | 'DUPLICATE_SOURCE_ID'
   | 'UNSAFE_SOURCE_URL'
@@ -669,6 +670,26 @@ export function validateRewardCatalog(
           issues.push(issue('DUPLICATE_COST_ID', `Duplicate cost id: ${cost.id}`, versionContext));
         costIds.add(cost.id);
       }
+      const foreignFee = version.foreignTransactionFee;
+      if (
+        foreignFee &&
+        (!foreignFee.id.trim() ||
+          !foreignFee.label.trim() ||
+          !Number.isInteger(foreignFee.rate.numerator) ||
+          foreignFee.rate.numerator <= 0 ||
+          !Number.isInteger(foreignFee.rate.denominator) ||
+          foreignFee.rate.denominator <= 0 ||
+          foreignFee.basis !== 'settled_amount' ||
+          !['floor', 'nearest', 'ceil'].includes(foreignFee.rounding) ||
+          !['reversed_with_refund', 'not_refunded', 'unknown'].includes(foreignFee.refundPolicy))
+      )
+        issues.push(
+          issue(
+            'INVALID_FOREIGN_TRANSACTION_FEE',
+            `Version ${version.id} has invalid foreign transaction fee terms`,
+            versionContext,
+          ),
+        );
       const sources = version.sources ?? [];
       if (requireSources && sources.length === 0)
         issues.push(issue('MISSING_SOURCE', `Version ${version.id} has no source`, versionContext));

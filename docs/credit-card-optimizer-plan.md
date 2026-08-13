@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 5E engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
+Status: Phase 6A engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -32,6 +32,9 @@ relationship source freshness and semantic diffs, golden boundary economics,
 Phase 5 manual release checklist. Account-specific and retention examples remain
 explicitly `user_supplied` because no public primary source establishes general
 availability.
+Phase 6A adds backward-compatible original-currency evidence, local dated FX
+assumptions, immutable foreign-transaction-fee terms, exact conversion and fee
+economics, deterministic refund reversals, and net-of-fee portfolio routing.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
@@ -1089,11 +1092,190 @@ decision analysis and statement reconciliation remain Phase 6 work.
 
 ### Phase 6: broader economics and reconciliation
 
-- Foreign-transaction fees and multi-currency spend.
-- Imported issuer reward statements and estimated-versus-actual reconciliation.
-- Annual-fee renewal/downgrade analysis.
-- Category-election and cap-near reminders through Shiso alerts.
-- Prospective plans using budgets/recurring transactions rather than only historical spend.
+Phase 6 is delivered as six manually committed groups of two slices. It extends
+the same immutable, exact-rational, local-first boundaries used by Phases 1-5;
+it does not turn exchange-rate assumptions, issuer statements, renewal options,
+or future budgets into live financial advice. The Phase 4 and Phase 5 reviewer
+gates remain deferred and are not reopened by Phase 6 engineering.
+
+#### Manual commit 6A - foreign spend and fee economics
+
+1. **Slice 6.1 - settlement, FX, and foreign-fee contracts**
+   - Keep the existing spend amount/currency as the posted settlement amount so
+     old saved runs remain valid. Add optional original transaction amount,
+     transaction currency, explicit foreign/domestic/unknown classification,
+     evidence provenance, and effective-dated exact-rational FX assumptions.
+   - Add immutable product foreign-transaction-fee terms with exact percentage,
+     settled-amount basis, deterministic rounding, and explicit refund behavior.
+   - Never infer foreign status from merchant text, account issuer, or a currency
+     mismatch alone. Unknown classification or missing conversion evidence must
+     remain typed and provisional.
+
+   **Exit criteria:** schemas reject unsafe currency codes, non-positive FX
+   ratios, ambiguous fee terms, and inconsistent original/settled amounts while
+   preserving Phase 1-5 payload compatibility.
+
+   - **Core complete:** existing amount/currency fields remain the posted value;
+     optional foreign evidence and local FX assumptions are strictly parsed with
+     provenance, dates, exact ratios, and deterministic rounding. Product fee
+     terms require a positive rate, settled-amount basis, rounding rule, and
+     explicit refund policy; catalog validation rejects ambiguous fee records.
+
+2. **Slice 6.2 - exact multi-currency and fee evaluation**
+   - Normalize foreign spend into the product settlement currency only from a
+     posted settlement amount or explicit dated FX assumption; never fetch a
+     runtime exchange rate.
+   - Apply foreign fees per eligible settled segment with exact arithmetic,
+     deterministic rounding, refund reversal policy, and visible fee deltas.
+   - Preserve caps, relationship modifiers, offers, redemption constraints, and
+     portfolio conservation after conversion and fee application.
+
+   **Exit criteria:** golden fixtures cover no-fee, percentage-fee, same-currency,
+   unknown-status, explicit FX, rounding, refund reversal, cap, and portfolio
+   cases without double counting spend or fees.
+
+   - **Core complete:** the evaluator converts only from one unambiguous local
+     dated assumption, exposes conversion provenance, applies fees once to the
+     normalized settled basis, and reverses linked fees without exceeding the
+     original charge. Missing/overlapping FX and unknown foreign/refund status
+     remain provisional. Golden coverage proves exact rounding, cap fallback,
+     acquisition accounting, flat/timeline net routing, and amount conservation.
+
+**Manual commit boundary:** `feat: evaluate foreign spend and transaction fees`.
+
+#### Manual commit 6B - multi-currency persistence and workflow
+
+3. **Slice 6.3 - imported settlement evidence and immutable snapshots**
+   - Extend normalized transactions and optimizer inputs with optional original
+     amount/currency and foreign-status evidence while leaving posted account
+     amounts unchanged.
+   - Persist user-supplied FX profiles and foreign-status overrides locally with
+     effective dates and provenance. Snapshot only the selected evidence and
+     exact fee terms into saved runs and backup-compatible payloads.
+   - Treat imported issuer settlement values as observations, not a reusable
+     market-rate service.
+
+   **Exit criteria:** migration, backup, restore, rerun, deletion, and legacy-run
+   fixtures prove immutable replay without network access or silent FX updates.
+
+4. **Slice 6.4 - foreign-spend Rewards workflow**
+   - Add accessible preview controls for foreign classification, original
+     currency/amount, posted settlement, selected FX assumption, and fee policy.
+   - Explain reward value, foreign fee, net value, conversion provenance, stale
+     assumptions, and comparison limitations separately without relying on color.
+   - Keep raw transaction descriptions and currency evidence on device.
+
+   **Exit criteria:** a user can inspect and rerun a mixed-currency scenario
+   offline; backend, UI, accessibility, Electron E2E, and privacy paths pass.
+
+**Manual commit boundary:** `feat: add foreign spend optimizer workflow`.
+
+#### Manual commit 6C - issuer statement reconciliation
+
+5. **Slice 6.5 - reward statement import contracts**
+   - Add adapter-neutral statement, statement-line, earned-unit, redemption,
+     adjustment, and period schemas with issuer/account/product/version identity.
+   - Preserve raw imported rows locally for audit while normalizing stable fields;
+     deduplicate imports without treating statement descriptions as catalog facts.
+   - Require explicit mapping for unrecognized reward currencies or line kinds.
+
+   **Exit criteria:** fixtures cover duplicates, reversals, adjustments, partial
+   periods, unmapped currencies, and malformed totals without mutating catalog
+   terms or optimizer history.
+
+6. **Slice 6.6 - estimated-versus-actual reconciliation**
+   - Match statement periods and normalized activity to immutable optimizer
+     estimates with explicit matched, unmatched, excluded, and ambiguous states.
+   - Report reward-unit and value variance separately; do not manufacture a cash
+     variance when redemption value is unknown.
+   - Surface likely categories of difference for review without automatically
+     rewriting rules, eligibility, MCC mappings, or valuations.
+
+   **Exit criteria:** deterministic reconciliation totals conserve imported and
+   estimated units, reruns remain immutable, and a local UI explains every
+   unmatched amount and provenance boundary.
+
+**Manual commit boundary:** `feat: reconcile issuer reward statements`.
+
+#### Manual commit 6D - renewal and downgrade decisions
+
+7. **Slice 6.7 - renewal-cycle economics**
+   - Add account anniversary, next-fee date/amount, known retention credit,
+     downgrade/product-change alternatives, and close-card scenario inputs.
+   - Compare keep, downgrade, and close scenarios over the same prospective
+     horizon using marginal rewards, credits, forfeiture, and switching dates.
+   - Keep approval, credit-score, tax, and issuer product-change eligibility out
+     of the model; unknown alternatives remain provisional.
+
+   **Exit criteria:** exact fixtures cover fee timing, credits, point forfeiture,
+   overlapping relationship effects, break-even, and no-fee downgrade paths.
+
+8. **Slice 6.8 - renewal review workflow**
+   - Persist private account-level renewal facts and selected alternatives with
+     `user_supplied` provenance unless backed by reviewed account documents.
+   - Add an accessible decision table showing gross rewards, fees, credits,
+     forfeiture, net delta, assumptions, and advice boundaries.
+   - Snapshot renewal inputs/results for immutable reruns and backup restore.
+
+   **Exit criteria:** a user can compare, save, and rerun keep/downgrade/close
+   scenarios locally; no result predicts eligibility or recommends closing an
+   account as personalized credit advice.
+
+**Manual commit boundary:** `feat: add renewal and downgrade analysis`.
+
+#### Manual commit 6E - reward readiness alerts
+
+9. **Slice 6.9 - category-election and cap-near alert engine**
+   - Generate deduplicated alerts from the same effective-dated election and cap
+     state used by the evaluator, including upcoming activation, missing choice,
+     expiring choice, cap-near, and cap-reached conditions.
+   - Make lead windows and cap-near thresholds explicit local preferences; avoid
+     alerts when spend history or cap state is incomplete.
+   - Deep-link alerts to the relevant Rewards setup or explanation.
+
+   **Exit criteria:** deterministic alert fixtures cover cadence boundaries,
+   shared caps, refunds, stale elections, deduplication, and dismissal without
+   reimplementing optimizer economics.
+
+10. **Slice 6.10 - alert persistence and accessible workflow**
+    - Wire reward-readiness alerts through the existing local alert feed,
+      dismissal lifecycle, backup behavior, and Rewards deep links.
+    - Explain why each alert fired, the evidence date, and what input—not what
+      financial action—the user may review.
+    - Add backend, UI, Electron E2E, accessibility, and privacy regressions.
+
+    **Exit criteria:** reminders are timely, deduplicated, local-only, actionable,
+    and consistent with saved evaluator state across restart and restore.
+
+**Manual commit boundary:** `feat: add reward readiness alerts`.
+
+#### Manual commit 6F - prospective planning and release hardening
+
+11. **Slice 6.11 - budget and recurring-spend projections**
+    - Build explicit future spend scenarios from selected budgets and recurring
+      transactions without silently mixing them with historical transactions.
+    - Normalize monthly/annual cadence, known end dates, category uncertainty,
+      refunds/credits, and scenario inflation overrides into dated spend items.
+    - Preserve source links to each budget/recurring item while excluding raw
+      descriptions from shareable reports.
+
+    **Exit criteria:** projections conserve amounts across cadence expansion,
+    expose unknown category/eligibility assumptions, and remain reproducible as
+    of a saved input snapshot.
+
+12. **Slice 6.12 - prospective comparison and Phase 6 release gate**
+    - Run current-card, candidate, relationship, acquisition, and renewal
+      comparisons against an explicitly selected historical or prospective mode.
+    - Add sensitivity summaries for uncertain future eligibility without
+      presenting a single forecast as guaranteed rewards.
+    - Extend catalog/core/backend/backup/UI/Electron/performance/accessibility and
+      manual release gates for FX, reconciliation, renewal, alerts, and planning.
+
+    **Exit criteria:** automated gates pass, Phase 6 inputs/results rerun from
+    immutable snapshots, runtime remains offline, and a manual reviewer signs off
+    on accuracy, privacy, accessibility, and advice boundaries.
+
+**Manual commit boundary:** `feat: add prospective reward planning`.
 
 ## Stretch goals
 
