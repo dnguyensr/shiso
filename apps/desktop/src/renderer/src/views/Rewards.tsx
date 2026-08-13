@@ -23,6 +23,9 @@ import type {
   RewardRelationshipProgramVersion,
   RewardAccountOffer,
   RewardAccountTermsRecord,
+  RewardForeignTransactionProvenance,
+  RewardForeignTransactionStatus,
+  RewardRoundingMode,
 } from '@shiso/core';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
@@ -174,6 +177,14 @@ export default function Rewards() {
     queryKey: ['rewardAccountOffers'],
     queryFn: () => api.listRewardAccountOffers(),
   });
+  const foreignEvidence = useQuery({
+    queryKey: ['rewardForeignSpendEvidence'],
+    queryFn: () => api.listRewardForeignSpendEvidence(),
+  });
+  const fxRateAssumptions = useQuery({
+    queryKey: ['rewardFxRateAssumptions'],
+    queryFn: () => api.listRewardFxRateAssumptions(),
+  });
   const cardAccounts = useMemo(
     () =>
       (accounts.data ?? []).filter(
@@ -216,6 +227,27 @@ export default function Rewards() {
   });
   const [accountTermsJson, setAccountTermsJson] = useState('');
   const [accountOfferJson, setAccountOfferJson] = useState('');
+  const [foreignEvidenceForm, setForeignEvidenceForm] = useState({
+    transactionId: '',
+    status: 'foreign' as RewardForeignTransactionStatus,
+    provenance: 'user_supplied' as RewardForeignTransactionProvenance,
+    originalAmount: '',
+    originalCurrency: '',
+    notes: '',
+  });
+  const [fxRateForm, setFxRateForm] = useState({
+    id: '',
+    sourceCurrency: '',
+    targetCurrency: 'USD',
+    numerator: '1',
+    denominator: '1',
+    rounding: 'nearest' as RewardRoundingMode,
+    effectiveFrom: isoToday(),
+    effectiveTo: '',
+    observedAt: isoToday(),
+    provenance: 'user_supplied' as 'issuer_settlement' | 'user_supplied',
+  });
+  const [selectedFxRateRecordId, setSelectedFxRateRecordId] = useState('');
   const [acquisitionProfileForm, setAcquisitionProfileForm] = useState({
     productId: '',
     offerId: '',
@@ -448,6 +480,12 @@ export default function Rewards() {
           : undefined,
         factsByProduct,
         eligibilityOverrides,
+        fxRateAssumptionsSnapshot: (() => {
+          const selected = (fxRateAssumptions.data ?? []).find(
+            (row) => String(row.recordId) === selectedFxRateRecordId,
+          );
+          return selected ? [selected.assumption] : undefined;
+        })(),
         includeCosts: true,
         costTreatment: 'prorated',
       }),
@@ -694,6 +732,81 @@ export default function Rewards() {
           : {}),
       }),
     onSuccess: () => accountOffers.refetch(),
+  });
+  const saveForeignEvidenceMutation = useMutation({
+    mutationFn: () => {
+      const transactionId = Number(foreignEvidenceForm.transactionId);
+      if (!Number.isInteger(transactionId) || transactionId <= 0)
+        throw new Error('Choose a transaction for the foreign-spend evidence');
+      const originalAmountMinor = foreignEvidenceForm.originalAmount.trim()
+        ? parseAmountToMinor(foreignEvidenceForm.originalAmount)
+        : null;
+      if (foreignEvidenceForm.originalAmount.trim() && originalAmountMinor === null)
+        throw new Error('Enter a valid original foreign amount');
+      const originalCurrency = foreignEvidenceForm.originalCurrency.trim().toUpperCase();
+      if (originalAmountMinor !== null && !/^[A-Z]{3}$/.test(originalCurrency))
+        throw new Error('Original currency must be a three-letter code');
+      return api.saveRewardForeignSpendEvidence({
+        transactionId,
+        details: {
+          status: foreignEvidenceForm.status,
+          provenance: foreignEvidenceForm.provenance,
+          ...(originalAmountMinor === null ? {} : { originalAmountMinor }),
+          ...(originalAmountMinor === null ? {} : { originalCurrency }),
+        },
+        notes: foreignEvidenceForm.notes.trim() || undefined,
+      });
+    },
+    onSuccess: () => {
+      foreignEvidence.refetch();
+      previewMutation.mutate();
+    },
+  });
+  const deleteForeignEvidenceMutation = useMutation({
+    mutationFn: (transactionId: number) => api.deleteRewardForeignSpendEvidence(transactionId),
+    onSuccess: () => {
+      foreignEvidence.refetch();
+      previewMutation.mutate();
+    },
+  });
+  const saveFxRateMutation = useMutation({
+    mutationFn: () => {
+      const sourceCurrency = fxRateForm.sourceCurrency.trim().toUpperCase();
+      const targetCurrency = fxRateForm.targetCurrency.trim().toUpperCase();
+      const numerator = Number(fxRateForm.numerator);
+      const denominator = Number(fxRateForm.denominator);
+      if (!/^[A-Z]{3}$/.test(sourceCurrency) || !/^[A-Z]{3}$/.test(targetCurrency))
+        throw new Error('FX currencies must be three-letter codes');
+      if (sourceCurrency === targetCurrency) throw new Error('FX currencies must differ');
+      if (!Number.isSafeInteger(numerator) || numerator <= 0)
+        throw new Error('FX numerator must be a positive integer');
+      if (!Number.isSafeInteger(denominator) || denominator <= 0)
+        throw new Error('FX denominator must be a positive integer');
+      const id =
+        fxRateForm.id.trim() ||
+        `fx-${sourceCurrency}-${targetCurrency}-${fxRateForm.effectiveFrom}`.toLowerCase();
+      return api.saveRewardFxRateAssumption({
+        assumption: {
+          id,
+          sourceCurrency,
+          targetCurrency,
+          rate: { numerator, denominator },
+          rounding: fxRateForm.rounding,
+          effectiveFrom: fxRateForm.effectiveFrom,
+          ...(fxRateForm.effectiveTo ? { effectiveTo: fxRateForm.effectiveTo } : {}),
+          observedAt: fxRateForm.observedAt,
+          provenance: fxRateForm.provenance,
+        },
+      });
+    },
+    onSuccess: (row) => {
+      setSelectedFxRateRecordId(String(row.recordId));
+      fxRateAssumptions.refetch();
+    },
+  });
+  const deleteFxRateMutation = useMutation({
+    mutationFn: (recordId: number) => api.deleteRewardFxRateAssumption(recordId),
+    onSuccess: () => fxRateAssumptions.refetch(),
   });
   const customMutation = useMutation({
     mutationFn: () => {
@@ -1871,6 +1984,333 @@ export default function Rewards() {
           )}
         </Card>
 
+        <Card title="Foreign spend and exchange rates">
+          <div data-testid="reward-foreign-workflow">
+            <p className="text-sm text-slate-500">
+              Keep the posted ledger amount as the source of truth. Add optional issuer/import
+              evidence for the original foreign amount, then save a dated local FX assumption. No
+              exchange-rate service is contacted, and these assumptions are captured in saved runs.
+            </p>
+            <div className="mt-4 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+              <p className="text-sm font-semibold">Transaction evidence</p>
+              <div className="mt-3 grid gap-3 md:grid-cols-6">
+                <Field label="Transaction">
+                  <select
+                    className={inputClass}
+                    value={foreignEvidenceForm.transactionId}
+                    onChange={(event) =>
+                      setForeignEvidenceForm((current) => ({
+                        ...current,
+                        transactionId: event.target.value,
+                      }))
+                    }
+                    aria-label="Foreign transaction evidence"
+                  >
+                    <option value="">Choose a preview row</option>
+                    {(preview?.items ?? []).map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.id} · {item.date} · {item.description || 'Untitled'}
+                      </option>
+                    ))}
+                    {(foreignEvidence.data ?? [])
+                      .filter((row) => !(preview?.items ?? []).some((item) => item.id === String(row.transactionId)))
+                      .map((row) => (
+                        <option key={row.transactionId} value={row.transactionId}>
+                          {row.transactionId} · saved evidence
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+                <Field label="Settlement status">
+                  <select
+                    className={inputClass}
+                    value={foreignEvidenceForm.status}
+                    onChange={(event) =>
+                      setForeignEvidenceForm((current) => ({
+                        ...current,
+                        status: event.target.value as RewardForeignTransactionStatus,
+                      }))
+                    }
+                  >
+                    <option value="foreign">Foreign</option>
+                    <option value="domestic">Domestic</option>
+                    <option value="unknown">Unknown</option>
+                  </select>
+                </Field>
+                <Field label="Evidence source">
+                  <select
+                    className={inputClass}
+                    value={foreignEvidenceForm.provenance}
+                    onChange={(event) =>
+                      setForeignEvidenceForm((current) => ({
+                        ...current,
+                        provenance: event.target.value as RewardForeignTransactionProvenance,
+                      }))
+                    }
+                  >
+                    <option value="user_supplied">User supplied</option>
+                    <option value="imported">Imported</option>
+                    <option value="issuer_settlement">Issuer settlement</option>
+                  </select>
+                </Field>
+                <Field label="Original amount">
+                  <input
+                    className={inputClass}
+                    inputMode="decimal"
+                    value={foreignEvidenceForm.originalAmount}
+                    onChange={(event) =>
+                      setForeignEvidenceForm((current) => ({
+                        ...current,
+                        originalAmount: event.target.value,
+                      }))
+                    }
+                    placeholder="e.g. 42.00"
+                  />
+                </Field>
+                <Field label="Original currency">
+                  <input
+                    className={inputClass}
+                    value={foreignEvidenceForm.originalCurrency}
+                    onChange={(event) =>
+                      setForeignEvidenceForm((current) => ({
+                        ...current,
+                        originalCurrency: event.target.value.toUpperCase(),
+                      }))
+                    }
+                    placeholder="EUR"
+                    maxLength={3}
+                  />
+                </Field>
+                <Field label="Notes">
+                  <input
+                    className={inputClass}
+                    value={foreignEvidenceForm.notes}
+                    onChange={(event) =>
+                      setForeignEvidenceForm((current) => ({ ...current, notes: event.target.value }))
+                    }
+                    placeholder="Statement evidence"
+                  />
+                </Field>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <Button
+                  testId="save-foreign-evidence"
+                  disabled={
+                    saveForeignEvidenceMutation.isPending || !foreignEvidenceForm.transactionId
+                  }
+                  onClick={() => saveForeignEvidenceMutation.mutate()}
+                >
+                  {saveForeignEvidenceMutation.isPending ? 'Saving…' : 'Save transaction evidence'}
+                </Button>
+                <span className="text-xs text-slate-500">
+                  Amounts use the transaction sign; refunds should remain negative.
+                </span>
+              </div>
+              {saveForeignEvidenceMutation.isError && (
+                <p className="mt-2 text-xs text-rose-600">
+                  {String(saveForeignEvidenceMutation.error)}
+                </p>
+              )}
+              {(foreignEvidence.data ?? []).length > 0 && (
+                <div className="mt-3 space-y-2 text-xs">
+                  {foreignEvidence.data!.map((row) => (
+                    <div
+                      key={row.transactionId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-2 dark:border-slate-700"
+                    >
+                      <span>
+                        Transaction {row.transactionId}: {row.details.status};{' '}
+                        {row.details.originalAmountMinor !== undefined
+                          ? `${row.details.originalAmountMinor} ${row.details.originalCurrency}`
+                          : 'no original amount'}{' '}
+                        ({row.details.provenance.replaceAll('_', ' ')})
+                        {row.notes ? ` · ${row.notes}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        className="text-rose-600 hover:underline dark:text-rose-400"
+                        disabled={deleteForeignEvidenceMutation.isPending}
+                        onClick={() => deleteForeignEvidenceMutation.mutate(row.transactionId)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+              <p className="text-sm font-semibold">Local FX rate assumption</p>
+              <div className="mt-3 grid gap-3 md:grid-cols-5">
+                <Field label="Source currency">
+                  <input
+                    className={inputClass}
+                    value={fxRateForm.sourceCurrency}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({
+                        ...current,
+                        sourceCurrency: event.target.value.toUpperCase(),
+                      }))
+                    }
+                    placeholder="EUR"
+                    maxLength={3}
+                  />
+                </Field>
+                <Field label="Target currency">
+                  <input
+                    className={inputClass}
+                    value={fxRateForm.targetCurrency}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({
+                        ...current,
+                        targetCurrency: event.target.value.toUpperCase(),
+                      }))
+                    }
+                    maxLength={3}
+                  />
+                </Field>
+                <Field label="Rate numerator">
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={fxRateForm.numerator}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({ ...current, numerator: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="Rate denominator">
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={fxRateForm.denominator}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({ ...current, denominator: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="Rounding">
+                  <select
+                    className={inputClass}
+                    value={fxRateForm.rounding}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({
+                        ...current,
+                        rounding: event.target.value as RewardRoundingMode,
+                      }))
+                    }
+                  >
+                    <option value="nearest">Nearest</option>
+                    <option value="floor">Floor</option>
+                    <option value="ceil">Ceil</option>
+                  </select>
+                </Field>
+                <Field label="Effective from">
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={fxRateForm.effectiveFrom}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({ ...current, effectiveFrom: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="Effective to (optional)">
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={fxRateForm.effectiveTo}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({ ...current, effectiveTo: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="Observed date">
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={fxRateForm.observedAt}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({ ...current, observedAt: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="Assumption ID (optional)">
+                  <input
+                    className={inputClass}
+                    value={fxRateForm.id}
+                    onChange={(event) => setFxRateForm((current) => ({ ...current, id: event.target.value }))}
+                    placeholder="Auto-generated"
+                  />
+                </Field>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <Button
+                  testId="save-fx-assumption"
+                  disabled={saveFxRateMutation.isPending || !fxRateForm.sourceCurrency}
+                  onClick={() => saveFxRateMutation.mutate()}
+                >
+                  {saveFxRateMutation.isPending ? 'Saving…' : 'Save FX assumption'}
+                </Button>
+                <span className="text-xs text-slate-500">
+                  Rate means target minor units per source minor unit, stored as an exact ratio.
+                </span>
+              </div>
+              <div className="mt-3 max-w-md">
+                <Field label="FX assumption for the next run (optional)">
+                  <select
+                    className={inputClass}
+                    value={selectedFxRateRecordId}
+                    onChange={(event) => setSelectedFxRateRecordId(event.target.value)}
+                    aria-label="FX assumption for optimizer run"
+                  >
+                    <option value="">Use all dated assumptions</option>
+                    {(fxRateAssumptions.data ?? []).map((row) => (
+                      <option key={row.recordId} value={row.recordId}>
+                        {row.assumption.sourceCurrency} → {row.assumption.targetCurrency} ·{' '}
+                        {formatUnitRatio(row.assumption.rate)} · {row.assumption.effectiveFrom}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              {saveFxRateMutation.isError && (
+                <p className="mt-2 text-xs text-rose-600">{String(saveFxRateMutation.error)}</p>
+              )}
+              {(fxRateAssumptions.data ?? []).length > 0 && (
+                <div className="mt-3 space-y-2 text-xs">
+                  {fxRateAssumptions.data!.map((row) => (
+                    <div
+                      key={row.recordId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-2 dark:border-slate-700"
+                    >
+                      <span>
+                        {row.assumption.sourceCurrency} → {row.assumption.targetCurrency}:{' '}
+                        {formatUnitRatio(row.assumption.rate)}; effective {row.assumption.effectiveFrom}
+                        {row.assumption.effectiveTo ? ` through ${row.assumption.effectiveTo}` : ''};{' '}
+                        {row.assumption.rounding} rounding
+                      </span>
+                      <button
+                        type="button"
+                        className="text-rose-600 hover:underline dark:text-rose-400"
+                        disabled={deleteFxRateMutation.isPending}
+                        onClick={() => deleteFxRateMutation.mutate(row.recordId)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </Card>
+
         <Card title="Run a baseline optimizer">
           <div className="grid gap-4 md:grid-cols-4">
             <Field label="Observed from">
@@ -2498,6 +2938,61 @@ export default function Rewards() {
                   Candidate {formatCurrency(runResult.result.portfolio.netRewardMinor)} vs current
                   baseline {formatCurrency(runResult.result.baselinePortfolio.netRewardMinor)}.
                 </p>
+              )}
+              {runResult.result.foreign && (
+                <div
+                  className="mt-4 rounded-lg border border-cyan-200 bg-white/70 p-3 dark:border-cyan-900 dark:bg-slate-900/50"
+                  data-testid="reward-foreign-summary"
+                >
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Foreign-spend evidence and conversion
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Captured {runResult.result.foreign.evidence.length} transaction evidence row
+                    {runResult.result.foreign.evidence.length === 1 ? '' : 's'} and{' '}
+                    {runResult.result.foreign.fxRates.length} local FX assumption
+                    {runResult.result.foreign.fxRates.length === 1 ? '' : 's'}. Posted ledger
+                    amounts remain unchanged.
+                  </p>
+                  {(runResult.result.portfolio.currencyConversions?.length ?? 0) > 0 && (
+                    <ul className="mt-2 space-y-1 text-xs text-slate-500">
+                      {runResult.result.portfolio.currencyConversions!.map((conversion) => (
+                        <li key={`${conversion.spendItemId}:${conversion.fxRateId}`}>
+                          {conversion.sourceAmountMinor} {conversion.sourceCurrency} →{' '}
+                          {conversion.settledAmountMinor} {conversion.settlementCurrency}; rate{' '}
+                          {formatUnitRatio(conversion.rate)} ({conversion.rounding} rounding,{' '}
+                          {conversion.fxRateId})
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {(runResult.result.portfolio.foreignTransactionFeesMinor ?? 0) > 0 && (
+                    <p className="mt-2 text-xs text-slate-500">
+                      Modeled foreign-transaction fees:{' '}
+                      {formatCurrency(runResult.result.portfolio.foreignTransactionFeesMinor ?? 0)}.
+                    </p>
+                  )}
+                  {runResult.result.portfolio.perProduct.flatMap(
+                    (evaluation) => evaluation.foreignTransactionFees ?? [],
+                  ).length > 0 && (
+                    <ul className="mt-2 space-y-1 text-xs text-slate-500">
+                      {runResult.result.portfolio.perProduct.flatMap((evaluation) =>
+                        (evaluation.foreignTransactionFees ?? []).map((fee) => (
+                          <li key={`${evaluation.productVersionId}:${fee.spendItemId}`}>
+                            {fee.label}: {formatUnitRatio(fee.rate)} on settled amount; refund policy{' '}
+                            {fee.refundPolicy.replaceAll('_', ' ')}.
+                          </li>
+                        )),
+                      )}
+                    </ul>
+                  )}
+                  {runResult.result.portfolio.currencyConversions?.length === 0 &&
+                    (runResult.result.portfolio.foreignTransactionFeesMinor ?? 0) === 0 && (
+                      <p className="mt-2 text-xs text-slate-500">
+                        No conversion or foreign fee was needed for the selected product terms.
+                      </p>
+                    )}
+                </div>
               )}
               {runResult.result.relationship && (
                 <div

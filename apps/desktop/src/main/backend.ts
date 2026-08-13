@@ -41,6 +41,8 @@ import {
   parseRewardAccountOffer,
   parseRewardAccountOfferState,
   parseRewardAccountTermsRecord,
+  parseRewardFxRateAssumption,
+  parseRewardSpendItem,
   parseRewardRelationshipProfile,
   parseRewardRelationshipProgramVersion,
   parseRewardValuationProfile,
@@ -73,6 +75,7 @@ import {
   type RewardAccountTermsResolution,
   type RewardRelationshipProfile,
   type RewardRelationshipProgramVersion,
+  type RewardFxRateAssumption,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -87,6 +90,8 @@ import {
   rewardAccountTermsRecords,
   rewardAccountOffers,
   rewardAccountOfferStates,
+  rewardForeignTransactionEvidence,
+  rewardFxRateAssumptions,
   adapters,
   attachments,
   bills,
@@ -198,6 +203,10 @@ import type {
   RewardAcquisitionProfileDTO,
   RewardAcquisitionRunResult,
   SaveRewardAcquisitionProfileInput,
+  RewardForeignSpendEvidenceDTO,
+  SaveRewardForeignSpendEvidenceInput,
+  RewardFxRateAssumptionDTO,
+  SaveRewardFxRateAssumptionInput,
 } from '../shared/api.js';
 
 /**
@@ -1580,6 +1589,264 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     if (result.changes === 0) throw new Error(`Relationship profile not found: ${id}`);
   };
 
+  const toRewardForeignSpendEvidenceDTO = (
+    row: typeof rewardForeignTransactionEvidence.$inferSelect,
+  ): RewardForeignSpendEvidenceDTO => ({
+    id: row.id,
+    transactionId: row.transactionId,
+    details: {
+      status: row.status,
+      provenance: row.provenance,
+      ...(row.originalAmountMinor === null ? {} : { originalAmountMinor: row.originalAmountMinor }),
+      ...(row.originalCurrency === null ? {} : { originalCurrency: row.originalCurrency }),
+    },
+    notes: row.notes,
+    updatedAt: row.updatedAt,
+  });
+
+  const listRewardForeignSpendEvidence = async (
+    accountId?: number,
+  ): Promise<RewardForeignSpendEvidenceDTO[]> => {
+    const rows = db
+      .select()
+      .from(rewardForeignTransactionEvidence)
+      .orderBy(asc(rewardForeignTransactionEvidence.transactionId))
+      .all();
+    if (accountId === undefined) return rows.map(toRewardForeignSpendEvidenceDTO);
+    const transactionIds = db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(and(eq(transactions.accountId, accountId), inArray(transactions.id, rows.map((row) => row.transactionId))))
+      .all()
+      .map((row) => row.id);
+    const selected = new Set(transactionIds);
+    return rows
+      .filter((row) => selected.has(row.transactionId))
+      .map(toRewardForeignSpendEvidenceDTO);
+  };
+
+  const saveRewardForeignSpendEvidence = async (
+    input: SaveRewardForeignSpendEvidenceInput,
+  ): Promise<RewardForeignSpendEvidenceDTO> => {
+    if (!Number.isInteger(input.transactionId) || input.transactionId <= 0)
+      throw new Error('A positive transaction ID is required');
+    const transaction = db
+      .select({
+        id: transactions.id,
+        accountId: transactions.accountId,
+        amount: transactions.amount,
+      })
+      .from(transactions)
+      .where(eq(transactions.id, input.transactionId))
+      .get();
+    if (!transaction) throw new Error(`Transaction not found: ${input.transactionId}`);
+    const account = db
+      .select({ type: accounts.type, currency: accounts.currency })
+      .from(accounts)
+      .where(eq(accounts.id, transaction.accountId))
+      .get();
+    if (!account) throw new Error(`Account not found: ${transaction.accountId}`);
+    if (account.type !== 'credit_card' && account.type !== 'debit_card')
+      throw new Error('Foreign-spend evidence requires a credit-card or debit-card transaction');
+    if (transaction.amount === 0)
+      throw new Error('Foreign-spend evidence cannot be attached to a zero-value transaction');
+    const parsed = parseRewardSpendItem({
+      id: String(transaction.id),
+      date: '2000-01-01',
+      amountMinor: -transaction.amount,
+      currency: account.currency,
+      foreignTransaction: input.details,
+    }).foreignTransaction;
+    if (!parsed) throw new Error('Foreign transaction details are required');
+    const values = {
+      transactionId: transaction.id,
+      status: parsed.status,
+      provenance: parsed.provenance,
+      originalAmountMinor: parsed.originalAmountMinor ?? null,
+      originalCurrency: parsed.originalCurrency ?? null,
+      notes: input.notes?.trim() ?? '',
+      updatedAt: new Date().toISOString(),
+    };
+    const row = db
+      .insert(rewardForeignTransactionEvidence)
+      .values(values)
+      .onConflictDoUpdate({
+        target: rewardForeignTransactionEvidence.transactionId,
+        set: {
+          status: values.status,
+          provenance: values.provenance,
+          originalAmountMinor: values.originalAmountMinor,
+          originalCurrency: values.originalCurrency,
+          notes: values.notes,
+          updatedAt: values.updatedAt,
+        },
+      })
+      .returning()
+      .get();
+    if (!row) throw new Error('Failed to save foreign-spend evidence');
+    return toRewardForeignSpendEvidenceDTO(row);
+  };
+
+  const deleteRewardForeignSpendEvidence = async (transactionId: number): Promise<void> => {
+    const result = db
+      .delete(rewardForeignTransactionEvidence)
+      .where(eq(rewardForeignTransactionEvidence.transactionId, transactionId))
+      .run();
+    if (result.changes === 0) throw new Error(`Foreign-spend evidence not found: ${transactionId}`);
+  };
+
+  const toRewardFxRateAssumptionDTO = (
+    row: typeof rewardFxRateAssumptions.$inferSelect,
+  ): RewardFxRateAssumptionDTO => ({
+    recordId: row.id,
+    assumption: parseRewardFxRateAssumption({
+      id: row.assumptionId,
+      sourceCurrency: row.sourceCurrency,
+      targetCurrency: row.targetCurrency,
+      rate: { numerator: row.rateNumerator, denominator: row.rateDenominator },
+      rounding: row.rounding,
+      effectiveFrom: row.effectiveFrom,
+      ...(row.effectiveTo ? { effectiveTo: row.effectiveTo } : {}),
+      observedAt: row.observedAt,
+      provenance: row.provenance,
+    }),
+    updatedAt: row.updatedAt,
+  });
+
+  const listRewardFxRateAssumptions = async (): Promise<RewardFxRateAssumptionDTO[]> =>
+    db
+      .select()
+      .from(rewardFxRateAssumptions)
+      .orderBy(
+        asc(rewardFxRateAssumptions.sourceCurrency),
+        asc(rewardFxRateAssumptions.targetCurrency),
+        asc(rewardFxRateAssumptions.effectiveFrom),
+        asc(rewardFxRateAssumptions.id),
+      )
+      .all()
+      .map(toRewardFxRateAssumptionDTO);
+
+  const saveRewardFxRateAssumption = async (
+    input: SaveRewardFxRateAssumptionInput,
+  ): Promise<RewardFxRateAssumptionDTO> => {
+    const assumption = parseRewardFxRateAssumption(input.assumption);
+    const values = {
+      assumptionId: assumption.id,
+      sourceCurrency: assumption.sourceCurrency,
+      targetCurrency: assumption.targetCurrency,
+      rateNumerator: assumption.rate.numerator,
+      rateDenominator: assumption.rate.denominator,
+      rounding: assumption.rounding,
+      effectiveFrom: assumption.effectiveFrom,
+      effectiveTo: assumption.effectiveTo ?? null,
+      observedAt: assumption.observedAt,
+      provenance: assumption.provenance,
+      updatedAt: new Date().toISOString(),
+    };
+    const row = db
+      .insert(rewardFxRateAssumptions)
+      .values(values)
+      .onConflictDoUpdate({
+        target: rewardFxRateAssumptions.assumptionId,
+        set: {
+          sourceCurrency: values.sourceCurrency,
+          targetCurrency: values.targetCurrency,
+          rateNumerator: values.rateNumerator,
+          rateDenominator: values.rateDenominator,
+          rounding: values.rounding,
+          effectiveFrom: values.effectiveFrom,
+          effectiveTo: values.effectiveTo,
+          observedAt: values.observedAt,
+          provenance: values.provenance,
+          updatedAt: values.updatedAt,
+        },
+      })
+      .returning()
+      .get();
+    if (!row) throw new Error('Failed to save FX rate assumption');
+    return toRewardFxRateAssumptionDTO(row);
+  };
+
+  const deleteRewardFxRateAssumption = async (recordId: number): Promise<void> => {
+    const result = db.delete(rewardFxRateAssumptions).where(eq(rewardFxRateAssumptions.id, recordId)).run();
+    if (result.changes === 0) throw new Error(`FX rate assumption not found: ${recordId}`);
+  };
+
+  const foreignContextForRun = (
+    input: RewardOptimizerRunInput,
+  ): { evidence: RewardForeignSpendEvidenceDTO[]; fxRates: RewardFxRateAssumption[] } => {
+    const selectedAccounts = new Set(input.accountIds);
+    const evidence = input.foreignSpendEvidenceSnapshot
+      ? input.foreignSpendEvidenceSnapshot.map((row) => ({
+          ...row,
+          details: { ...row.details },
+        }))
+      : db
+          .select()
+          .from(rewardForeignTransactionEvidence)
+          .orderBy(asc(rewardForeignTransactionEvidence.transactionId))
+          .all()
+          .map(toRewardForeignSpendEvidenceDTO)
+          .filter((row) => {
+            const transaction = db
+              .select({ accountId: transactions.accountId })
+              .from(transactions)
+              .where(eq(transactions.id, row.transactionId))
+              .get();
+            return transaction !== undefined && selectedAccounts.has(transaction.accountId);
+          });
+    const evidenceTransactionRows = evidence.length
+      ? db
+          .select({ id: transactions.id, accountId: transactions.accountId })
+          .from(transactions)
+          .where(inArray(transactions.id, evidence.map((row) => row.transactionId)))
+          .all()
+      : [];
+    const accountByTransaction = new Map(
+      evidenceTransactionRows.map((row) => [row.id, row.accountId]),
+    );
+    for (const row of evidence) {
+      const accountId = accountByTransaction.get(row.transactionId);
+      if (accountId === undefined) throw new Error(`Transaction not found: ${row.transactionId}`);
+      if (!selectedAccounts.has(accountId))
+        throw new Error('Foreign-spend evidence must belong to an account included in the run');
+      const transaction = db
+        .select({ amount: transactions.amount })
+        .from(transactions)
+        .where(eq(transactions.id, row.transactionId))
+        .get();
+      const account = db
+        .select({ currency: accounts.currency })
+        .from(accounts)
+        .where(eq(accounts.id, accountId))
+        .get();
+      if (!transaction || !account) throw new Error(`Transaction not found: ${row.transactionId}`);
+      if (transaction.amount === 0)
+        throw new Error(`Foreign-spend evidence cannot use zero-value transaction ${row.transactionId}`);
+      parseRewardSpendItem({
+        id: String(row.transactionId),
+        date: '2000-01-01',
+        amountMinor: -transaction.amount,
+        currency: account.currency,
+        foreignTransaction: row.details,
+      });
+    }
+    const fxRates = input.fxRateAssumptionsSnapshot
+      ? input.fxRateAssumptionsSnapshot.map((rate) => parseRewardFxRateAssumption(rate))
+      : db
+          .select()
+          .from(rewardFxRateAssumptions)
+          .orderBy(
+            asc(rewardFxRateAssumptions.sourceCurrency),
+            asc(rewardFxRateAssumptions.targetCurrency),
+            asc(rewardFxRateAssumptions.effectiveFrom),
+            asc(rewardFxRateAssumptions.id),
+          )
+          .all()
+          .map((row) => toRewardFxRateAssumptionDTO(row).assumption);
+    return { evidence, fxRates };
+  };
+
   const toRewardAccountTermsRecordDTO = (
     row: typeof rewardAccountTermsRecords.$inferSelect,
   ): RewardAccountTermsRecordDTO =>
@@ -1848,6 +2115,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .from(rewardCategoryOverrides)
       .where(eq(rewardCategoryOverrides.enabled, true))
       .all();
+    const foreignEvidenceByTransaction = new Map(
+      db
+        .select()
+        .from(rewardForeignTransactionEvidence)
+        .all()
+        .map((row) => [row.transactionId, toRewardForeignSpendEvidenceDTO(row)]),
+    );
     const conditions = [
       gte(transactions.postedDate, request.from),
       lte(transactions.postedDate, request.to),
@@ -1868,6 +2142,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           return {
             ...classifyRewardTransaction(transaction, kinds),
             currency: accountCurrency.get(transaction.accountId) ?? 'USD',
+            ...(foreignEvidenceByTransaction.get(transaction.id)
+              ? { foreignTransaction: foreignEvidenceByTransaction.get(transaction.id)!.details }
+              : {}),
             rewardCategory: resolveRewardCategoryWithOverrides(
               {
                 categoryName: budgetCategory?.name,
@@ -2183,12 +2460,29 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     assertDateRange(input.termsAsOf, input.termsAsOf, 'Terms');
     if (input.accountIds.length === 0) throw new Error('At least one account is required');
     const categoryElections = categoryElectionsForRun(input);
-    const preview = await previewRewardSpend({
+    const foreignContext = foreignContextForRun(input);
+    const classifiedPreview = await previewRewardSpend({
       from: input.observationFrom,
       to: input.observationTo,
       accountIds: input.accountIds,
       eligibilityOverrides: input.eligibilityOverrides,
     });
+    const evidenceByTransaction = new Map(
+      foreignContext.evidence.map((row) => [String(row.transactionId), row.details]),
+    );
+    const preview = {
+      ...classifiedPreview,
+      items: classifiedPreview.items.map((item) => {
+        const foreignTransaction = evidenceByTransaction.get(item.id);
+        if (foreignTransaction) return { ...item, foreignTransaction };
+        if (input.foreignSpendEvidenceSnapshot) {
+          const withoutForeign = { ...item };
+          delete withoutForeign.foreignTransaction;
+          return withoutForeign;
+        }
+        return item;
+      }),
+    } satisfies RewardOptimizerRunResult['preview'];
     let productIds: string[];
     const pinnedVersions = new Map<string, string>();
     const currentLinks = input.accountIds
@@ -2307,6 +2601,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         amountMinor: item.amountMinor,
         currency: item.currency,
         eligibility: item.eligibility,
+        ...(evidenceByTransaction.get(item.id)
+          ? { foreignTransaction: evidenceByTransaction.get(item.id) }
+          : {}),
         rewardCategoryId: item.rewardCategory?.categoryId,
         rewardCategoryConfidenceBps: item.rewardCategory?.confidenceBps,
       }));
@@ -2330,6 +2627,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
             },
           }
         : {}),
+      ...(foreignContext.fxRates.length > 0 ? { fxRates: foreignContext.fxRates } : {}),
     };
     const cashFloorContext = {
       ...evaluationContext,
@@ -2493,6 +2791,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         offers: accountOffers,
         offerEvaluations: accountOfferEvaluations,
       },
+      foreign: {
+        evidence: foreignContext.evidence,
+        fxRates: foreignContext.fxRates,
+      },
       valuationApplications: valuationApplicationsForPortfolio(portfolio),
       valuationProfiles: selectedValuationProfiles.rows.map(toRewardValuationProfileDTO),
       selectionRequirements: selectionRequirementsForTimelines(
@@ -2530,6 +2832,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
             relationship: relationshipContext,
             accountTerms,
             accountOffers,
+            foreign: foreignContext,
           }),
         ),
         // Persist the exact election context used by this immutable analysis.
@@ -2540,6 +2843,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           relationshipProgramVersionsSnapshot: relationshipContext.programVersions,
           accountTermsSnapshot: accountTerms,
           accountOffersSnapshot: accountOffers,
+          foreignSpendEvidenceSnapshot: foreignContext.evidence,
+          fxRateAssumptionsSnapshot: foreignContext.fxRates,
         },
         result,
         label: input.label?.trim() ?? '',
@@ -2604,6 +2909,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       delete rerunRequest.relationshipProgramVersionsSnapshot;
       delete rerunRequest.accountTermsSnapshot;
       delete rerunRequest.accountOffersSnapshot;
+      delete rerunRequest.foreignSpendEvidenceSnapshot;
+      delete rerunRequest.fxRateAssumptionsSnapshot;
     }
     return runRewardOptimizer({
       ...rerunRequest,
@@ -4672,7 +4979,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 13;
+  const EXPORT_VERSION = 14;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
@@ -4681,7 +4988,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // the card optimizer catalog, mappings, and saved runs; v10 adds category
   // mapping overrides; v11 adds effective-dated category elections; v12 adds
   // acquisition application profiles; v13 adds relationship evidence, account
-  // terms, and owned-account offers.
+  // terms, and owned-account offers; v14 adds foreign-spend evidence and local
+  // FX-rate assumptions.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -4721,6 +5029,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     rewardAccountTermsRecords: db.select().from(rewardAccountTermsRecords).all(),
     rewardAccountOffers: db.select().from(rewardAccountOffers).all(),
     rewardAccountOfferStates: db.select().from(rewardAccountOfferStates).all(),
+    rewardForeignTransactionEvidence: db.select().from(rewardForeignTransactionEvidence).all(),
+    rewardFxRateAssumptions: db.select().from(rewardFxRateAssumptions).all(),
     optimizerRuns: db.select().from(optimizerRuns).all(),
     rewardCategoryOverrides: db.select().from(rewardCategoryOverrides).all(),
     rewardCategoryElections: db.select().from(rewardCategoryElections).all(),
@@ -4739,6 +5049,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       db.delete(rewardAccountOfferStates).run();
       db.delete(rewardAccountOffers).run();
       db.delete(rewardAccountTermsRecords).run();
+      db.delete(rewardForeignTransactionEvidence).run();
+      db.delete(rewardFxRateAssumptions).run();
       db.delete(rewardRelationshipBalanceSamples).run();
       db.delete(rewardRelationshipProfileAccounts).run();
       db.delete(rewardRelationshipProfiles).run();
@@ -4898,6 +5210,14 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         bundle.rewardAccountOfferStates,
       ))
         db.insert(rewardAccountOfferStates).values(r).run();
+      for (const r of rows<typeof rewardForeignTransactionEvidence.$inferInsert>(
+        bundle.rewardForeignTransactionEvidence,
+      ))
+        db.insert(rewardForeignTransactionEvidence).values(r).run();
+      for (const r of rows<typeof rewardFxRateAssumptions.$inferInsert>(
+        bundle.rewardFxRateAssumptions,
+      ))
+        db.insert(rewardFxRateAssumptions).values(r).run();
       for (const r of rows<typeof optimizerRuns.$inferInsert>(bundle.optimizerRuns))
         db.insert(optimizerRuns).values(r).run();
       for (const r of rows<typeof rewardCategoryOverrides.$inferInsert>(
@@ -4954,6 +5274,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     listRewardAccountOffers,
     createRewardAccountOffer,
     saveRewardAccountOfferState,
+    listRewardForeignSpendEvidence,
+    saveRewardForeignSpendEvidence,
+    deleteRewardForeignSpendEvidence,
+    listRewardFxRateAssumptions,
+    saveRewardFxRateAssumption,
+    deleteRewardFxRateAssumption,
     runRewardOptimizer,
     listRewardOptimizerRuns,
     getRewardOptimizerRun,

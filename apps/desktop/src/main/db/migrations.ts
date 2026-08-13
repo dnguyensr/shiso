@@ -602,6 +602,38 @@ CREATE INDEX idx_reward_account_offer_states_account
   ON reward_account_offer_states(account_id);
 `;
 
+const FOREIGN_SPEND_REWARDS_WORKFLOW = /* sql */ `
+CREATE TABLE reward_foreign_transaction_evidence (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_id INTEGER NOT NULL UNIQUE REFERENCES transactions(id) ON DELETE CASCADE,
+  status TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  original_amount_minor INTEGER,
+  original_currency TEXT,
+  notes TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_reward_foreign_transaction_evidence_transaction
+  ON reward_foreign_transaction_evidence(transaction_id);
+
+CREATE TABLE reward_fx_rate_assumptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  assumption_id TEXT NOT NULL UNIQUE,
+  source_currency TEXT NOT NULL,
+  target_currency TEXT NOT NULL,
+  rate_numerator INTEGER NOT NULL,
+  rate_denominator INTEGER NOT NULL,
+  rounding TEXT NOT NULL,
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  observed_at TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_reward_fx_rate_assumptions_pair_date
+  ON reward_fx_rate_assumptions(source_currency, target_currency, effective_from);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -620,4 +652,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 15, name: 'reward-category-elections', sql: REWARD_CATEGORY_ELECTIONS },
   { version: 16, name: 'acquisition-economics', sql: ACQUISITION_ECONOMICS },
   { version: 17, name: 'relationship-rewards-workflow', sql: RELATIONSHIP_REWARDS_WORKFLOW },
+  { version: 18, name: 'foreign-spend-rewards-workflow', sql: FOREIGN_SPEND_REWARDS_WORKFLOW },
 ];

@@ -247,6 +247,30 @@ test('previews spend, compares another card, and reruns a saved analysis', async
   await expect(win.getByTestId(/reward-rerun-/)).toHaveCount(2);
 });
 
+test('captures foreign-spend evidence and local FX assumptions in the Rewards workflow', async () => {
+  await win.getByTestId('nav-rewards').click();
+  await win.getByText('Optimize current mapped cards', { exact: true }).click();
+  await win.getByRole('button', { name: 'Preview spending' }).click();
+
+  await win.getByLabel('Foreign transaction evidence').selectOption({ index: 1 });
+  await win.getByLabel('Original amount').fill('100.00');
+  await win.getByLabel('Original currency').fill('EUR');
+  await win.getByRole('button', { name: 'Save transaction evidence' }).click();
+  await expect(win.getByText(/Transaction .*: foreign/)).toBeVisible();
+
+  await win.getByLabel('Source currency').fill('EUR');
+  await win.getByLabel('Target currency').fill('USD');
+  await win.getByLabel('Rate numerator').fill('1');
+  await win.getByLabel('Rate denominator').fill('1');
+  await win.getByRole('button', { name: 'Save FX assumption' }).click();
+  await expect(win.getByText(/EUR → USD: 1/)).toBeVisible();
+
+  await win.getByRole('button', { name: 'Run optimizer' }).click();
+  await expect(win.getByTestId('reward-foreign-summary')).toContainText(
+    'Foreign-spend evidence and conversion',
+  );
+});
+
 test('editing an imported row preserves its original CSV dedup identity', async () => {
   await win.getByTestId('nav-transactions').click();
   await win.getByTestId('txn-search').fill('SHELL OIL 555');
@@ -369,7 +393,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(13);
+  expect(bundle.version).toBe(14);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

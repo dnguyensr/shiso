@@ -170,6 +170,132 @@ describe('credit-card rewards backend', () => {
     );
   });
 
+  it('persists foreign evidence and FX assumptions, then replays their immutable snapshots', async () => {
+    const account = await backend.createAccount({
+      name: 'Euro cash card',
+      type: 'credit_card',
+      currency: 'EUR',
+    });
+    await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });
+    const transaction = await backend.createTransaction({
+      accountId: account.id,
+      postedDate: '2026-08-10',
+      amount: -10_000,
+      description: 'Foreign market purchase',
+    });
+    const evidence = await backend.saveRewardForeignSpendEvidence({
+      transactionId: transaction.id,
+      details: {
+        status: 'foreign',
+        provenance: 'user_supplied',
+        originalAmountMinor: 10_000,
+        originalCurrency: 'EUR',
+      },
+      notes: 'Statement settlement evidence',
+    });
+    const fx = await backend.saveRewardFxRateAssumption({
+      assumption: {
+        id: 'eur-usd-2026-08-10',
+        sourceCurrency: 'EUR',
+        targetCurrency: 'USD',
+        rate: { numerator: 11, denominator: 10 },
+        rounding: 'nearest',
+        effectiveFrom: '2026-08-01',
+        effectiveTo: '2026-08-31',
+        observedAt: '2026-08-10',
+        provenance: 'user_supplied',
+      },
+    });
+    expect((await backend.listRewardForeignSpendEvidence(account.id))[0]).toMatchObject({
+      transactionId: transaction.id,
+      details: { status: 'foreign', originalCurrency: 'EUR' },
+      notes: 'Statement settlement evidence',
+    });
+    expect((await backend.listRewardFxRateAssumptions())[0]).toMatchObject({
+      recordId: fx.recordId,
+      assumption: { id: 'eur-usd-2026-08-10', sourceCurrency: 'EUR', targetCurrency: 'USD' },
+    });
+
+    const run = await backend.runRewardOptimizer({
+      goal: 'current_cards',
+      observationFrom: '2026-08-01',
+      observationTo: '2026-08-31',
+      projectionFrom: '2026-08-01',
+      projectionTo: '2026-08-31',
+      termsAsOf: '2026-08-09',
+      accountIds: [account.id],
+      includeCosts: false,
+    });
+    expect(run.result.foreign?.evidence).toHaveLength(1);
+    expect(run.result.foreign?.fxRates[0]?.id).toBe('eur-usd-2026-08-10');
+    expect(run.result.portfolio.currencyConversions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          spendItemId: String(transaction.id),
+          sourceCurrency: 'EUR',
+          settlementCurrency: 'USD',
+          settledAmountMinor: 11_000,
+        }),
+      ]),
+    );
+
+    await backend.deleteRewardForeignSpendEvidence(transaction.id);
+    await backend.deleteRewardFxRateAssumption(fx.recordId);
+    expect(await backend.listRewardForeignSpendEvidence(account.id)).toEqual([]);
+    expect(await backend.listRewardFxRateAssumptions()).toEqual([]);
+
+    const replay = await backend.rerunRewardOptimizerRun(run.id, '2026-08-10');
+    expect(replay.result.foreign?.evidence).toHaveLength(1);
+    expect(replay.result.foreign?.fxRates[0]?.id).toBe('eur-usd-2026-08-10');
+    expect(replay.result.portfolio.currencyConversions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ settledAmountMinor: 11_000 })]),
+    );
+
+    const currentState = await backend.rerunRewardOptimizerRun(run.id, '2026-08-10', true);
+    expect(currentState.result.foreign?.evidence).toEqual([]);
+    expect(currentState.result.foreign?.fxRates).toEqual([]);
+    expect(currentState.result.portfolio.currencyConversions ?? []).toEqual([]);
+    expect(currentState.result.portfolio.warnings[0]?.code).toBe('MISSING_FX_RATE');
+
+    await backend.importData(await backend.exportData());
+    const bundle = await backend.exportData();
+    expect(bundle.rewardForeignTransactionEvidence).toEqual([]);
+    expect(bundle.rewardFxRateAssumptions).toEqual([]);
+    await backend.importData({
+      ...bundle,
+      rewardForeignTransactionEvidence: [
+        {
+          id: evidence.id,
+          originalAmountMinor: evidence.details.originalAmountMinor,
+          originalCurrency: evidence.details.originalCurrency,
+          transactionId: transaction.id,
+          status: evidence.details.status,
+          provenance: evidence.details.provenance,
+          notes: evidence.notes,
+          updatedAt: evidence.updatedAt,
+        },
+      ],
+      rewardFxRateAssumptions: [
+        {
+          id: fx.recordId,
+          assumptionId: fx.assumption.id,
+          sourceCurrency: fx.assumption.sourceCurrency,
+          targetCurrency: fx.assumption.targetCurrency,
+          rateNumerator: fx.assumption.rate.numerator,
+          rateDenominator: fx.assumption.rate.denominator,
+          rounding: fx.assumption.rounding,
+          effectiveFrom: fx.assumption.effectiveFrom,
+          effectiveTo: fx.assumption.effectiveTo ?? null,
+          observedAt: fx.assumption.observedAt,
+          provenance: fx.assumption.provenance,
+          updatedAt: fx.updatedAt,
+        },
+      ],
+    });
+    expect(await backend.listRewardForeignSpendEvidence(account.id)).toHaveLength(1);
+    expect(await backend.listRewardFxRateAssumptions()).toHaveLength(1);
+  });
+
   it('reports incremental value when comparing one other card', async () => {
     const account = await backend.createAccount({ name: 'Cash card', type: 'credit_card' });
     await backend.setAccountProductLink(account.id, { productId: 'wells-fargo-active-cash' });
@@ -439,7 +565,7 @@ describe('credit-card rewards backend', () => {
     const listed = await backend.listRewardCategoryOverrides();
     expect(listed).toHaveLength(2);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(13);
+    expect(bundle.version).toBe(14);
     expect(bundle.rewardCategoryOverrides).toHaveLength(2);
 
     await backend.deleteRewardCategoryOverride(updated.id);
@@ -530,7 +656,7 @@ describe('credit-card rewards backend', () => {
       includeCosts: false,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(13);
+    expect(bundle.version).toBe(14);
     expect(bundle.rewardCategoryElections).toHaveLength(1);
     const savedRequest = (
       bundle.optimizerRuns?.[0] as { request?: { categoryElections?: unknown[] } }
@@ -745,7 +871,7 @@ describe('credit-card rewards backend', () => {
     expect((await backend.getRewardOptimizerRun(run.id))?.result).toEqual(run.result);
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(13);
+    expect(bundle.version).toBe(14);
     expect(bundle.rewardRelationshipProgramVersions).toHaveLength(1);
     expect(bundle.rewardAccountTermsRecords).toHaveLength(1);
     expect(bundle.rewardAccountOffers).toHaveLength(1);
@@ -890,7 +1016,7 @@ describe('credit-card rewards backend', () => {
     expect(await backend.listRewardAcquisitionProfiles(account.id)).toHaveLength(1);
     expect(await backend.listRewardAcquisitionProfiles()).toHaveLength(1);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(13);
+    expect(bundle.version).toBe(14);
     expect(bundle.accountAcquisitionProfiles).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: profile.id, productId: product.id })]),
     );

@@ -734,6 +734,49 @@ export const rewardAccountOfferStates = sqliteTable(
   (t) => ({ byAccount: index('idx_reward_account_offer_states_account').on(t.accountId) }),
 );
 
+export const rewardForeignTransactionEvidence = sqliteTable(
+  'reward_foreign_transaction_evidence',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    transactionId: integer('transaction_id')
+      .notNull()
+      .unique()
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    status: text('status', { enum: ['domestic', 'foreign', 'unknown'] }).notNull(),
+    provenance: text('provenance', {
+      enum: ['issuer_settlement', 'imported', 'user_supplied'],
+    }).notNull(),
+    originalAmountMinor: integer('original_amount_minor'),
+    originalCurrency: text('original_currency'),
+    notes: text('notes').notNull().default(''),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({ byTransaction: index('idx_reward_foreign_transaction_evidence_transaction').on(t.transactionId) }),
+);
+
+export const rewardFxRateAssumptions = sqliteTable(
+  'reward_fx_rate_assumptions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    assumptionId: text('assumption_id').notNull().unique(),
+    sourceCurrency: text('source_currency').notNull(),
+    targetCurrency: text('target_currency').notNull(),
+    rateNumerator: integer('rate_numerator').notNull(),
+    rateDenominator: integer('rate_denominator').notNull(),
+    rounding: text('rounding', { enum: ['floor', 'nearest', 'ceil'] }).notNull(),
+    effectiveFrom: text('effective_from').notNull(),
+    effectiveTo: text('effective_to'),
+    observedAt: text('observed_at').notNull(),
+    provenance: text('provenance', { enum: ['issuer_settlement', 'user_supplied'] }).notNull(),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({ byPairDate: index('idx_reward_fx_rate_assumptions_pair_date').on(t.sourceCurrency, t.targetCurrency, t.effectiveFrom) }),
+);
+
 export const optimizerRuns = sqliteTable(
   'optimizer_runs',
   {
@@ -871,3 +914,5 @@ export type RewardRelationshipBalanceSampleRow =
 export type RewardAccountTermsRecordRow = typeof rewardAccountTermsRecords.$inferSelect;
 export type RewardAccountOfferRow = typeof rewardAccountOffers.$inferSelect;
 export type RewardAccountOfferStateRow = typeof rewardAccountOfferStates.$inferSelect;
+export type RewardForeignTransactionEvidenceRow = typeof rewardForeignTransactionEvidence.$inferSelect;
+export type RewardFxRateAssumptionRow = typeof rewardFxRateAssumptions.$inferSelect;

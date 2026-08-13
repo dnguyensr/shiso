@@ -37,6 +37,8 @@ import type {
   RewardRelationshipEvaluation,
   RewardRelationshipProfile,
   RewardRelationshipProgramVersion,
+  RewardForeignTransactionDetails,
+  RewardFxRateAssumption,
 } from '@shiso/core';
 
 export type {
@@ -246,6 +248,30 @@ export interface RewardAccountOfferDTO {
 export type CreateRewardAccountOfferInput = RewardAccountOffer;
 export type SaveRewardAccountOfferStateInput = RewardAccountOfferState;
 
+export interface RewardForeignSpendEvidenceDTO {
+  id: number;
+  transactionId: number;
+  details: RewardForeignTransactionDetails;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface SaveRewardForeignSpendEvidenceInput {
+  transactionId: number;
+  details: RewardForeignTransactionDetails;
+  notes?: string;
+}
+
+export interface RewardFxRateAssumptionDTO {
+  recordId: number;
+  assumption: RewardFxRateAssumption;
+  updatedAt: string;
+}
+
+export interface SaveRewardFxRateAssumptionInput {
+  assumption: RewardFxRateAssumption;
+}
+
 export interface RewardSpendPreviewItemDTO {
   id: string;
   accountId: number;
@@ -256,6 +282,7 @@ export interface RewardSpendPreviewItemDTO {
   eligibility: RewardSpendEligibility;
   reason: string | null;
   rewardCategory?: RewardCategoryMappingDTO;
+  foreignTransaction?: RewardForeignTransactionDetails;
 }
 
 export interface RewardSpendPreviewDTO {
@@ -299,6 +326,10 @@ export interface RewardOptimizerRunInput {
   accountTermsSnapshot?: RewardAccountTermsRecordDTO[];
   accountOfferIds?: string[];
   accountOffersSnapshot?: RewardAccountOfferDTO[];
+  /** Exact foreign-spend evidence captured for an immutable run. */
+  foreignSpendEvidenceSnapshot?: RewardForeignSpendEvidenceDTO[];
+  /** Exact local FX assumptions captured for an immutable run. */
+  fxRateAssumptionsSnapshot?: RewardFxRateAssumption[];
   label?: string;
 }
 
@@ -315,6 +346,11 @@ export interface RewardAccountProgramsRunResult {
   termResolutions: RewardAccountTermsResolution[];
   offers: RewardAccountOfferDTO[];
   offerEvaluations: RewardAccountOfferEvaluation[];
+}
+
+export interface RewardForeignRunResult {
+  evidence: RewardForeignSpendEvidenceDTO[];
+  fxRates: RewardFxRateAssumption[];
 }
 
 export interface RewardAcquisitionRunSelection {
@@ -369,6 +405,8 @@ export interface RewardOptimizerRunResult {
   relationship?: RewardRelationshipRunResult;
   /** Exact account overrides and owned-account offer state used by this saved run. */
   accountPrograms?: RewardAccountProgramsRunResult;
+  /** Exact foreign transaction evidence and local FX assumptions used by this run. */
+  foreign?: RewardForeignRunResult;
 }
 
 export interface RewardOptimizerRunDTO {
@@ -890,6 +928,8 @@ export interface ExportBundle {
   rewardAccountTermsRecords?: unknown[];
   rewardAccountOffers?: unknown[];
   rewardAccountOfferStates?: unknown[];
+  rewardForeignTransactionEvidence?: unknown[];
+  rewardFxRateAssumptions?: unknown[];
   optimizerRuns?: unknown[];
   rewardCategoryOverrides?: unknown[];
   rewardCategoryElections?: unknown[];
@@ -961,6 +1001,16 @@ export interface ShisoApi {
   saveRewardAccountOfferState(
     input: SaveRewardAccountOfferStateInput,
   ): Promise<RewardAccountOfferDTO>;
+  listRewardForeignSpendEvidence(accountId?: number): Promise<RewardForeignSpendEvidenceDTO[]>;
+  saveRewardForeignSpendEvidence(
+    input: SaveRewardForeignSpendEvidenceInput,
+  ): Promise<RewardForeignSpendEvidenceDTO>;
+  deleteRewardForeignSpendEvidence(transactionId: number): Promise<void>;
+  listRewardFxRateAssumptions(): Promise<RewardFxRateAssumptionDTO[]>;
+  saveRewardFxRateAssumption(
+    input: SaveRewardFxRateAssumptionInput,
+  ): Promise<RewardFxRateAssumptionDTO>;
+  deleteRewardFxRateAssumption(recordId: number): Promise<void>;
   /** Evaluate and persist a versioned baseline optimizer run. */
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
@@ -1159,6 +1209,12 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'listRewardAccountOffers',
   'createRewardAccountOffer',
   'saveRewardAccountOfferState',
+  'listRewardForeignSpendEvidence',
+  'saveRewardForeignSpendEvidence',
+  'deleteRewardForeignSpendEvidence',
+  'listRewardFxRateAssumptions',
+  'saveRewardFxRateAssumption',
+  'deleteRewardFxRateAssumption',
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',

@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 6A engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
+Status: Phase 6B engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -1158,6 +1158,13 @@ gates remain deferred and are not reopened by Phase 6 engineering.
    **Exit criteria:** migration, backup, restore, rerun, deletion, and legacy-run
    fixtures prove immutable replay without network access or silent FX updates.
 
+   - **Engineering complete:** migration 18 persists per-transaction foreign
+     evidence and exact local FX assumptions; API save/list/delete paths validate
+     account ownership and dates. Run requests/results snapshot the selected
+     evidence and assumptions, `useCurrentState` reruns deliberately drop those
+     snapshots, and export/import v14 carries both new tables while accepting
+     legacy bundles.
+
 4. **Slice 6.4 - foreign-spend Rewards workflow**
    - Add accessible preview controls for foreign classification, original
      currency/amount, posted settlement, selected FX assumption, and fee policy.
@@ -1167,6 +1174,13 @@ gates remain deferred and are not reopened by Phase 6 engineering.
 
    **Exit criteria:** a user can inspect and rerun a mixed-currency scenario
    offline; backend, UI, accessibility, Electron E2E, and privacy paths pass.
+
+   - **Engineering complete:** Rewards now exposes local evidence and FX forms,
+     conversion/fee provenance summaries, and deletion controls. Backend,
+     renderer, backup, and Electron regression coverage is added for the offline
+     workflow and immutable replay; no live rate lookup or raw description leaves
+     the device. Full Electron E2E execution remains environment-dependent when
+     the launcher/display is unavailable.
 
 **Manual commit boundary:** `feat: add foreign spend optimizer workflow`.
 
