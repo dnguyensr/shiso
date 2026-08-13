@@ -39,6 +39,11 @@ import type {
   RewardRelationshipProgramVersion,
   RewardForeignTransactionDetails,
   RewardFxRateAssumption,
+  RewardReconciliationStatus,
+  RewardStatementLine,
+  RewardStatementPeriod,
+  RewardStatementReconciliation,
+  RewardStatementTotals,
 } from '@shiso/core';
 
 export type {
@@ -266,6 +271,86 @@ export interface RewardFxRateAssumptionDTO {
   recordId: number;
   assumption: RewardFxRateAssumption;
   updatedAt: string;
+}
+
+export interface RewardStatementImportDTO {
+  id: number;
+  importKey: string;
+  issuer: string;
+  accountId: number;
+  productId: string | null;
+  productVersionId: string | null;
+  sourceName: string;
+  importedAt: string;
+  rawRows: unknown[];
+  rowCount: number;
+  periods: RewardStatementPeriodDTO[];
+  lines: RewardStatementLineDTO[];
+}
+
+export interface RewardStatementPeriodDTO {
+  id: number;
+  importId: number;
+  periodKey: string;
+  issuer: string;
+  accountId: number;
+  productId: string | null;
+  productVersionId: string | null;
+  periodFrom: string;
+  periodTo: string;
+  statementDate: string;
+  currency: string;
+  status: RewardStatementPeriod['status'];
+  totals: RewardStatementTotals | null;
+  notes: string;
+}
+
+export interface RewardStatementLineDTO {
+  id: number;
+  importId: number;
+  periodId: number;
+  lineId: string;
+  sourceRowHash: string;
+  postedDate: string;
+  kind: RewardStatementLine['kind'];
+  rewardCurrencyId: string | null;
+  units: RewardStatementLine['units'] | null;
+  valueMinor: number | null;
+  description: string;
+  mappingStatus: RewardStatementLine['mappingStatus'];
+  raw: unknown;
+}
+
+export interface ImportRewardStatementInput {
+  /** Stable issuer/account/file fingerprint. Re-importing it is a no-op. */
+  importKey: string;
+  issuer: string;
+  accountId: number;
+  productId?: string;
+  productVersionId?: string;
+  sourceName?: string;
+  rawRows: unknown[];
+  periods: RewardStatementPeriod[];
+  lines: RewardStatementLine[];
+}
+
+export interface RewardStatementReconciliationDTO {
+  id: number;
+  periodId: number;
+  optimizerRunId: number | null;
+  status: RewardReconciliationStatus;
+  result: RewardStatementReconciliation;
+  createdAt: string;
+}
+
+export interface ReconcileRewardStatementInput {
+  periodId: number;
+  optimizerRunId?: number;
+  /** Optional exact unit estimate when the saved run does not expose units. */
+  estimatedUnits?: RewardStatementLine['units'];
+  /** Overrides the run's modeled value when an explicit statement valuation is supplied. */
+  estimatedValueMinor?: number;
+  valueKnown?: boolean;
 }
 
 export interface SaveRewardFxRateAssumptionInput {
@@ -930,6 +1015,10 @@ export interface ExportBundle {
   rewardAccountOfferStates?: unknown[];
   rewardForeignTransactionEvidence?: unknown[];
   rewardFxRateAssumptions?: unknown[];
+  rewardStatementImports?: unknown[];
+  rewardStatementPeriods?: unknown[];
+  rewardStatementLines?: unknown[];
+  rewardStatementReconciliations?: unknown[];
   optimizerRuns?: unknown[];
   rewardCategoryOverrides?: unknown[];
   rewardCategoryElections?: unknown[];
@@ -1011,6 +1100,16 @@ export interface ShisoApi {
     input: SaveRewardFxRateAssumptionInput,
   ): Promise<RewardFxRateAssumptionDTO>;
   deleteRewardFxRateAssumption(recordId: number): Promise<void>;
+  listRewardStatementImports(accountId?: number): Promise<RewardStatementImportDTO[]>;
+  importRewardStatement(input: ImportRewardStatementInput): Promise<RewardStatementImportDTO>;
+  deleteRewardStatementImport(id: number): Promise<void>;
+  listRewardStatementPeriods(accountId?: number): Promise<RewardStatementPeriodDTO[]>;
+  reconcileRewardStatement(
+    input: ReconcileRewardStatementInput,
+  ): Promise<RewardStatementReconciliationDTO>;
+  listRewardStatementReconciliations(
+    periodId?: number,
+  ): Promise<RewardStatementReconciliationDTO[]>;
   /** Evaluate and persist a versioned baseline optimizer run. */
   runRewardOptimizer(input: RewardOptimizerRunInput): Promise<RewardOptimizerRunDTO>;
   listRewardOptimizerRuns(): Promise<RewardOptimizerRunDTO[]>;
@@ -1215,6 +1314,12 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'listRewardFxRateAssumptions',
   'saveRewardFxRateAssumption',
   'deleteRewardFxRateAssumption',
+  'listRewardStatementImports',
+  'importRewardStatement',
+  'deleteRewardStatementImport',
+  'listRewardStatementPeriods',
+  'reconcileRewardStatement',
+  'listRewardStatementReconciliations',
   'runRewardOptimizer',
   'listRewardOptimizerRuns',
   'getRewardOptimizerRun',

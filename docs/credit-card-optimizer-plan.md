@@ -1,6 +1,6 @@
 # On-demand card optimizer plan
 
-Status: Phase 6B engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
+Status: Phase 6C engineering complete; Phase 4 and Phase 5 manual reviewer gates deferred
 
 Phase 4A/4B foundation is implemented: versioned acquisition-offer terms,
 application/eligibility profiles, migration 16, and backup version 12 support.
@@ -35,6 +35,11 @@ availability.
 Phase 6A adds backward-compatible original-currency evidence, local dated FX
 assumptions, immutable foreign-transaction-fee terms, exact conversion and fee
 economics, deterministic refund reversals, and net-of-fee portfolio routing.
+Phase 6B persists those inputs and exposes the offline foreign-spend workflow.
+Phase 6C adds adapter-neutral issuer statement imports, raw-row audit
+preservation, deterministic deduplication, and local estimated-versus-actual
+reconciliation; statement descriptions and unknown reward mappings never mutate
+catalog terms or optimizer history.
 
 Prepared: 2026-08-09  
 Phase 5 plan expanded: 2026-08-11
@@ -1197,6 +1202,13 @@ gates remain deferred and are not reopened by Phase 6 engineering.
    periods, unmapped currencies, and malformed totals without mutating catalog
    terms or optimizer history.
 
+   - **Engineering complete:** core statement schemas cover the complete import,
+     period, line, earned-unit, redemption, adjustment, and reversal contracts.
+     SQLite migration 19 stores issuer/account/product/version identity, raw rows,
+     normalized lines, and source hashes. Import keys and row hashes deduplicate
+     locally; mapped lines must reference a known reward currency while unknown
+     kinds/currencies remain explicitly unmapped or ambiguous.
+
 6. **Slice 6.6 - estimated-versus-actual reconciliation**
    - Match statement periods and normalized activity to immutable optimizer
      estimates with explicit matched, unmatched, excluded, and ambiguous states.
@@ -1208,6 +1220,15 @@ gates remain deferred and are not reopened by Phase 6 engineering.
    **Exit criteria:** deterministic reconciliation totals conserve imported and
    estimated units, reruns remain immutable, and a local UI explains every
    unmatched amount and provenance boundary.
+
+   - **Engineering complete:** immutable optimizer runs can be compared to
+     imported periods with matched, unmatched, excluded, and ambiguous states.
+     Unit and value variance are separate exact fields; unknown redemption value
+     omits cash variance. Rewards lists raw provenance, mapping exclusions, and
+     likely variance reasons locally without rewriting rules, mappings, or
+     valuations. Backend/core fixtures cover reversals, adjustments, partial
+     periods, duplicate hashes, unmapped currencies, malformed totals, backup,
+     deletion, and deterministic re-reconciliation.
 
 **Manual commit boundary:** `feat: reconcile issuer reward statements`.
 

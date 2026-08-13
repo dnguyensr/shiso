@@ -753,7 +753,9 @@ export const rewardForeignTransactionEvidence = sqliteTable(
       .notNull()
       .default(sql`(datetime('now'))`),
   },
-  (t) => ({ byTransaction: index('idx_reward_foreign_transaction_evidence_transaction').on(t.transactionId) }),
+  (t) => ({
+    byTransaction: index('idx_reward_foreign_transaction_evidence_transaction').on(t.transactionId),
+  }),
 );
 
 export const rewardFxRateAssumptions = sqliteTable(
@@ -774,7 +776,109 @@ export const rewardFxRateAssumptions = sqliteTable(
       .notNull()
       .default(sql`(datetime('now'))`),
   },
-  (t) => ({ byPairDate: index('idx_reward_fx_rate_assumptions_pair_date').on(t.sourceCurrency, t.targetCurrency, t.effectiveFrom) }),
+  (t) => ({
+    byPairDate: index('idx_reward_fx_rate_assumptions_pair_date').on(
+      t.sourceCurrency,
+      t.targetCurrency,
+      t.effectiveFrom,
+    ),
+  }),
+);
+
+/** Raw issuer statement imports are immutable, local-only audit records. */
+export const rewardStatementImports = sqliteTable(
+  'reward_statement_imports',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    importKey: text('import_key').notNull().unique(),
+    issuer: text('issuer').notNull(),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    productId: text('product_id'),
+    productVersionId: text('product_version_id'),
+    sourceName: text('source_name').notNull().default(''),
+    rawRows: text('raw_rows', { mode: 'json' }).notNull(),
+    rowCount: integer('row_count').notNull().default(0),
+    importedAt: text('imported_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({ byAccount: index('idx_reward_statement_imports_account').on(t.accountId) }),
+);
+
+export const rewardStatementPeriods = sqliteTable(
+  'reward_statement_periods',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    importId: integer('import_id')
+      .notNull()
+      .references(() => rewardStatementImports.id, { onDelete: 'cascade' }),
+    periodKey: text('period_key').notNull(),
+    issuer: text('issuer').notNull(),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    productId: text('product_id'),
+    productVersionId: text('product_version_id'),
+    periodFrom: text('period_from').notNull(),
+    periodTo: text('period_to').notNull(),
+    statementDate: text('statement_date').notNull(),
+    currency: text('currency').notNull(),
+    status: text('status', { enum: ['complete', 'partial', 'unknown'] }).notNull(),
+    totals: text('totals', { mode: 'json' }),
+    notes: text('notes').notNull().default(''),
+  },
+  (t) => ({
+    uniqueImportPeriod: uniqueIndex('uniq_reward_statement_period_import_key').on(
+      t.importId,
+      t.periodKey,
+    ),
+    byAccountDate: index('idx_reward_statement_periods_account_date').on(
+      t.accountId,
+      t.periodFrom,
+      t.periodTo,
+    ),
+  }),
+);
+
+export const rewardStatementLines = sqliteTable(
+  'reward_statement_lines',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    importId: integer('import_id')
+      .notNull()
+      .references(() => rewardStatementImports.id, { onDelete: 'cascade' }),
+    periodId: integer('period_id')
+      .notNull()
+      .references(() => rewardStatementPeriods.id, { onDelete: 'cascade' }),
+    lineId: text('line_id').notNull(),
+    sourceRowHash: text('source_row_hash').notNull(),
+    postedDate: text('posted_date').notNull(),
+    kind: text('kind', {
+      enum: ['earned', 'redemption', 'adjustment', 'reversal', 'fee', 'unknown'],
+    }).notNull(),
+    rewardCurrencyId: text('reward_currency_id'),
+    unitsNumerator: integer('units_numerator'),
+    unitsDenominator: integer('units_denominator'),
+    valueMinor: integer('value_minor'),
+    description: text('description').notNull().default(''),
+    mappingStatus: text('mapping_status', {
+      enum: ['mapped', 'unmapped', 'ambiguous', 'excluded'],
+    }).notNull(),
+    raw: text('raw', { mode: 'json' }),
+  },
+  (t) => ({
+    uniqueImportHash: uniqueIndex('uniq_reward_statement_line_import_hash').on(
+      t.importId,
+      t.sourceRowHash,
+    ),
+    uniqueImportLine: uniqueIndex('uniq_reward_statement_line_import_line').on(
+      t.importId,
+      t.lineId,
+    ),
+    byPeriod: index('idx_reward_statement_lines_period').on(t.periodId),
+  }),
 );
 
 export const optimizerRuns = sqliteTable(
@@ -798,6 +902,31 @@ export const optimizerRuns = sqliteTable(
       .default(sql`(datetime('now'))`),
   },
   (t) => ({ byCreated: index('idx_optimizer_runs_created').on(t.createdAt) }),
+);
+
+export const rewardStatementReconciliations = sqliteTable(
+  'reward_statement_reconciliations',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    periodId: integer('period_id')
+      .notNull()
+      .references(() => rewardStatementPeriods.id, { onDelete: 'cascade' }),
+    optimizerRunId: integer('optimizer_run_id').references(() => optimizerRuns.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status', { enum: ['matched', 'unmatched', 'excluded', 'ambiguous'] }).notNull(),
+    result: text('result', { mode: 'json' }).notNull(),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    uniquePeriodRun: uniqueIndex('uniq_reward_statement_reconciliation_period_run').on(
+      t.periodId,
+      t.optimizerRunId,
+    ),
+    byPeriod: index('idx_reward_statement_reconciliations_period').on(t.periodId),
+  }),
 );
 
 /** User-owned reward-category mappings, kept separate from budgeting categories. */
@@ -914,5 +1043,10 @@ export type RewardRelationshipBalanceSampleRow =
 export type RewardAccountTermsRecordRow = typeof rewardAccountTermsRecords.$inferSelect;
 export type RewardAccountOfferRow = typeof rewardAccountOffers.$inferSelect;
 export type RewardAccountOfferStateRow = typeof rewardAccountOfferStates.$inferSelect;
-export type RewardForeignTransactionEvidenceRow = typeof rewardForeignTransactionEvidence.$inferSelect;
+export type RewardForeignTransactionEvidenceRow =
+  typeof rewardForeignTransactionEvidence.$inferSelect;
 export type RewardFxRateAssumptionRow = typeof rewardFxRateAssumptions.$inferSelect;
+export type RewardStatementImportRow = typeof rewardStatementImports.$inferSelect;
+export type RewardStatementPeriodRow = typeof rewardStatementPeriods.$inferSelect;
+export type RewardStatementLineRow = typeof rewardStatementLines.$inferSelect;
+export type RewardStatementReconciliationRow = typeof rewardStatementReconciliations.$inferSelect;

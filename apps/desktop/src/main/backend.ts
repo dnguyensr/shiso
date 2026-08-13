@@ -46,6 +46,8 @@ import {
   parseRewardRelationshipProfile,
   parseRewardRelationshipProgramVersion,
   parseRewardValuationProfile,
+  parseRewardStatementImport,
+  reconcileRewardStatement as reconcileRewardStatementCore,
   resolveRewardCategory,
   resolveRewardAccountTerms,
   validateRewardAccountTermsRecords,
@@ -76,6 +78,8 @@ import {
   type RewardRelationshipProfile,
   type RewardRelationshipProgramVersion,
   type RewardFxRateAssumption,
+  type RewardStatementLine,
+  type RewardStatementPeriod,
 } from '@shiso/core';
 import type { DB } from './db/client.js';
 import {
@@ -92,6 +96,10 @@ import {
   rewardAccountOfferStates,
   rewardForeignTransactionEvidence,
   rewardFxRateAssumptions,
+  rewardStatementImports,
+  rewardStatementPeriods,
+  rewardStatementLines,
+  rewardStatementReconciliations,
   adapters,
   attachments,
   bills,
@@ -207,6 +215,12 @@ import type {
   SaveRewardForeignSpendEvidenceInput,
   RewardFxRateAssumptionDTO,
   SaveRewardFxRateAssumptionInput,
+  ImportRewardStatementInput,
+  RewardStatementImportDTO,
+  RewardStatementPeriodDTO,
+  RewardStatementLineDTO,
+  RewardStatementReconciliationDTO,
+  ReconcileRewardStatementInput,
 } from '../shared/api.js';
 
 /**
@@ -1616,7 +1630,15 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const transactionIds = db
       .select({ id: transactions.id })
       .from(transactions)
-      .where(and(eq(transactions.accountId, accountId), inArray(transactions.id, rows.map((row) => row.transactionId))))
+      .where(
+        and(
+          eq(transactions.accountId, accountId),
+          inArray(
+            transactions.id,
+            rows.map((row) => row.transactionId),
+          ),
+        ),
+      )
       .all()
       .map((row) => row.id);
     const selected = new Set(transactionIds);
@@ -1768,8 +1790,394 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   };
 
   const deleteRewardFxRateAssumption = async (recordId: number): Promise<void> => {
-    const result = db.delete(rewardFxRateAssumptions).where(eq(rewardFxRateAssumptions.id, recordId)).run();
+    const result = db
+      .delete(rewardFxRateAssumptions)
+      .where(eq(rewardFxRateAssumptions.id, recordId))
+      .run();
     if (result.changes === 0) throw new Error(`FX rate assumption not found: ${recordId}`);
+  };
+
+  const periodDTO = (
+    row: typeof rewardStatementPeriods.$inferSelect,
+  ): RewardStatementPeriodDTO => ({
+    id: row.id,
+    importId: row.importId,
+    periodKey: row.periodKey,
+    issuer: row.issuer,
+    accountId: row.accountId,
+    productId: row.productId,
+    productVersionId: row.productVersionId,
+    periodFrom: row.periodFrom,
+    periodTo: row.periodTo,
+    statementDate: row.statementDate,
+    currency: row.currency,
+    status: row.status,
+    totals: (row.totals as RewardStatementPeriodDTO['totals']) ?? null,
+    notes: row.notes,
+  });
+
+  const lineDTO = (row: typeof rewardStatementLines.$inferSelect): RewardStatementLineDTO => ({
+    id: row.id,
+    importId: row.importId,
+    periodId: row.periodId,
+    lineId: row.lineId,
+    sourceRowHash: row.sourceRowHash,
+    postedDate: row.postedDate,
+    kind: row.kind,
+    rewardCurrencyId: row.rewardCurrencyId,
+    units:
+      row.unitsNumerator === null || row.unitsDenominator === null
+        ? null
+        : { numerator: row.unitsNumerator, denominator: row.unitsDenominator },
+    valueMinor: row.valueMinor,
+    description: row.description,
+    mappingStatus: row.mappingStatus,
+    raw: row.raw ?? null,
+  });
+
+  const toRewardStatementImportDTO = (
+    row: typeof rewardStatementImports.$inferSelect,
+  ): RewardStatementImportDTO => {
+    const periods = db
+      .select()
+      .from(rewardStatementPeriods)
+      .where(eq(rewardStatementPeriods.importId, row.id))
+      .orderBy(asc(rewardStatementPeriods.periodFrom), asc(rewardStatementPeriods.id))
+      .all();
+    const lines = db
+      .select()
+      .from(rewardStatementLines)
+      .where(eq(rewardStatementLines.importId, row.id))
+      .orderBy(asc(rewardStatementLines.postedDate), asc(rewardStatementLines.id))
+      .all();
+    return {
+      id: row.id,
+      importKey: row.importKey,
+      issuer: row.issuer,
+      accountId: row.accountId,
+      productId: row.productId,
+      productVersionId: row.productVersionId,
+      sourceName: row.sourceName,
+      importedAt: row.importedAt,
+      rawRows: (row.rawRows as unknown[]) ?? [],
+      rowCount: row.rowCount,
+      periods: periods.map(periodDTO),
+      lines: lines.map(lineDTO),
+    };
+  };
+
+  const listRewardStatementImports = async (
+    accountId?: number,
+  ): Promise<RewardStatementImportDTO[]> => {
+    const query = db.select().from(rewardStatementImports).orderBy(desc(rewardStatementImports.id));
+    const rows =
+      accountId === undefined
+        ? query.all()
+        : db
+            .select()
+            .from(rewardStatementImports)
+            .where(eq(rewardStatementImports.accountId, accountId))
+            .orderBy(desc(rewardStatementImports.id))
+            .all();
+    return rows.map(toRewardStatementImportDTO);
+  };
+
+  const importRewardStatement = async (
+    input: ImportRewardStatementInput,
+  ): Promise<RewardStatementImportDTO> => {
+    const account = db
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(eq(accounts.id, input.accountId))
+      .get();
+    if (!account) throw new Error(`Account not found: ${input.accountId}`);
+    const statement = parseRewardStatementImport({
+      ...input,
+      sourceName: input.sourceName ?? '',
+      importedAt: new Date().toISOString(),
+    });
+    const knownCurrencies = new Set(
+      db
+        .select({ id: rewardCurrencies.id })
+        .from(rewardCurrencies)
+        .all()
+        .map((row) => row.id),
+    );
+    for (const line of statement.lines) {
+      if (
+        line.mappingStatus === 'mapped' &&
+        (!line.rewardCurrencyId || !knownCurrencies.has(line.rewardCurrencyId))
+      )
+        throw new Error(
+          `Mapped statement line ${line.lineId} requires a known reward currency; mark it unmapped or add an explicit mapping first`,
+        );
+    }
+    const existing = db
+      .select()
+      .from(rewardStatementImports)
+      .where(eq(rewardStatementImports.importKey, statement.importKey))
+      .get();
+    if (existing) return toRewardStatementImportDTO(existing);
+
+    let importId = 0;
+    db.transaction(() => {
+      const inserted = db
+        .insert(rewardStatementImports)
+        .values({
+          importKey: statement.importKey,
+          issuer: statement.issuer,
+          accountId: statement.accountId,
+          productId: statement.productId ?? null,
+          productVersionId: statement.productVersionId ?? null,
+          sourceName: statement.sourceName ?? '',
+          rawRows: statement.rawRows,
+          rowCount: statement.rawRows.length,
+          importedAt: statement.importedAt ?? new Date().toISOString(),
+        })
+        .returning()
+        .get();
+      if (!inserted) throw new Error('Failed to save reward statement import');
+      importId = inserted.id;
+      const periodIds = new Map<string, number>();
+      for (const period of statement.periods) {
+        const insertedPeriod = db
+          .insert(rewardStatementPeriods)
+          .values({
+            importId,
+            periodKey: period.periodKey,
+            issuer: period.issuer,
+            accountId: period.accountId,
+            productId: period.productId ?? null,
+            productVersionId: period.productVersionId ?? null,
+            periodFrom: period.periodFrom,
+            periodTo: period.periodTo,
+            statementDate: period.statementDate,
+            currency: period.currency,
+            status: period.status,
+            totals: period.totals ?? null,
+            notes: period.notes ?? '',
+          })
+          .returning()
+          .get();
+        if (!insertedPeriod) throw new Error(`Failed to save statement period ${period.periodKey}`);
+        periodIds.set(period.periodKey, insertedPeriod.id);
+      }
+      for (const line of statement.lines) {
+        const periodId = periodIds.get(line.periodKey);
+        if (!periodId)
+          throw new Error(`Statement line ${line.lineId} references an unknown period`);
+        db.insert(rewardStatementLines)
+          .values({
+            importId,
+            periodId,
+            lineId: line.lineId,
+            sourceRowHash: line.sourceRowHash,
+            postedDate: line.postedDate,
+            kind: line.kind,
+            rewardCurrencyId: line.rewardCurrencyId ?? null,
+            unitsNumerator: line.units?.numerator ?? null,
+            unitsDenominator: line.units?.denominator ?? null,
+            valueMinor: line.valueMinor ?? null,
+            description: line.description ?? '',
+            mappingStatus: line.mappingStatus,
+            raw: line.raw ?? null,
+          })
+          .run();
+      }
+    });
+    const saved = db
+      .select()
+      .from(rewardStatementImports)
+      .where(eq(rewardStatementImports.id, importId))
+      .get();
+    if (!saved) throw new Error('Failed to read saved reward statement import');
+    return toRewardStatementImportDTO(saved);
+  };
+
+  const deleteRewardStatementImport = async (id: number): Promise<void> => {
+    const result = db.delete(rewardStatementImports).where(eq(rewardStatementImports.id, id)).run();
+    if (result.changes === 0) throw new Error(`Reward statement import not found: ${id}`);
+  };
+
+  const listRewardStatementPeriods = async (
+    accountId?: number,
+  ): Promise<RewardStatementPeriodDTO[]> => {
+    const rows =
+      accountId === undefined
+        ? db.select().from(rewardStatementPeriods).orderBy(desc(rewardStatementPeriods.id)).all()
+        : db
+            .select()
+            .from(rewardStatementPeriods)
+            .where(eq(rewardStatementPeriods.accountId, accountId))
+            .orderBy(desc(rewardStatementPeriods.id))
+            .all();
+    return rows.map(periodDTO);
+  };
+
+  const reconciliationDTO = (
+    row: typeof rewardStatementReconciliations.$inferSelect,
+  ): RewardStatementReconciliationDTO => ({
+    id: row.id,
+    periodId: row.periodId,
+    optimizerRunId: row.optimizerRunId,
+    status: row.status,
+    result: row.result as RewardStatementReconciliationDTO['result'],
+    createdAt: row.createdAt,
+  });
+
+  const reconcileRewardStatement = async (
+    input: ReconcileRewardStatementInput,
+  ): Promise<RewardStatementReconciliationDTO> => {
+    const periodRow = db
+      .select()
+      .from(rewardStatementPeriods)
+      .where(eq(rewardStatementPeriods.id, input.periodId))
+      .get();
+    if (!periodRow) throw new Error(`Reward statement period not found: ${input.periodId}`);
+    const lines = db
+      .select()
+      .from(rewardStatementLines)
+      .where(eq(rewardStatementLines.periodId, input.periodId))
+      .orderBy(asc(rewardStatementLines.postedDate), asc(rewardStatementLines.id))
+      .all();
+    const period: RewardStatementPeriod = {
+      issuer: periodRow.issuer,
+      accountId: periodRow.accountId,
+      ...(periodRow.productId ? { productId: periodRow.productId } : {}),
+      ...(periodRow.productVersionId ? { productVersionId: periodRow.productVersionId } : {}),
+      periodKey: periodRow.periodKey,
+      periodFrom: periodRow.periodFrom,
+      periodTo: periodRow.periodTo,
+      statementDate: periodRow.statementDate,
+      currency: periodRow.currency,
+      status: periodRow.status,
+      ...(periodRow.totals ? { totals: periodRow.totals as RewardStatementPeriod['totals'] } : {}),
+      ...(periodRow.notes ? { notes: periodRow.notes } : {}),
+    };
+    const normalizedLines: RewardStatementLine[] = lines.map((line) => ({
+      lineId: line.lineId,
+      periodKey: periodRow.periodKey,
+      postedDate: line.postedDate,
+      kind: line.kind,
+      ...(line.rewardCurrencyId ? { rewardCurrencyId: line.rewardCurrencyId } : {}),
+      ...(line.unitsNumerator === null || line.unitsDenominator === null
+        ? {}
+        : { units: { numerator: line.unitsNumerator, denominator: line.unitsDenominator } }),
+      ...(line.valueMinor === null ? {} : { valueMinor: line.valueMinor }),
+      ...(line.description ? { description: line.description } : {}),
+      sourceRowHash: line.sourceRowHash,
+      mappingStatus: line.mappingStatus,
+      ...(line.raw === null ? {} : { raw: line.raw }),
+    }));
+    let estimate: import('@shiso/core').RewardStatementEstimate | undefined;
+    if (input.optimizerRunId !== undefined) {
+      const run = db
+        .select()
+        .from(optimizerRuns)
+        .where(eq(optimizerRuns.id, input.optimizerRunId))
+        .get();
+      if (!run) throw new Error(`Optimizer run not found: ${input.optimizerRunId}`);
+      const request = run.request as RewardOptimizerRunInput;
+      if (request.accountIds && !request.accountIds.includes(periodRow.accountId))
+        throw new Error('Optimizer run does not include the statement account');
+      const warningCodes = (run.result as RewardOptimizerRunResult).portfolio.warnings.map(
+        (warning) => warning.code,
+      );
+      const valueKnown =
+        input.valueKnown ??
+        !warningCodes.some(
+          (code) =>
+            code === 'UNKNOWN_REWARD_CURRENCY' ||
+            code === 'UNKNOWN_REDEMPTION_OPTION' ||
+            code === 'MISSING_FX_RATE',
+        );
+      estimate = {
+        periodFrom: run.observationFrom,
+        periodTo: run.observationTo,
+        ...(input.estimatedUnits ? { estimatedUnits: input.estimatedUnits } : {}),
+        estimatedValueMinor:
+          input.estimatedValueMinor ??
+          (valueKnown
+            ? (run.result as RewardOptimizerRunResult).portfolio.grossRewardMinor
+            : undefined),
+        valueKnown,
+      };
+    } else if (
+      input.estimatedUnits ||
+      input.estimatedValueMinor !== undefined ||
+      input.valueKnown !== undefined
+    ) {
+      estimate = {
+        periodFrom: periodRow.periodFrom,
+        periodTo: periodRow.periodTo,
+        ...(input.estimatedUnits ? { estimatedUnits: input.estimatedUnits } : {}),
+        ...(input.estimatedValueMinor === undefined
+          ? {}
+          : { estimatedValueMinor: input.estimatedValueMinor }),
+        valueKnown: input.valueKnown,
+      };
+    }
+    const result = reconcileRewardStatementCore(period, normalizedLines, estimate);
+    const existing =
+      input.optimizerRunId === undefined
+        ? db
+            .select()
+            .from(rewardStatementReconciliations)
+            .where(
+              and(
+                eq(rewardStatementReconciliations.periodId, input.periodId),
+                isNull(rewardStatementReconciliations.optimizerRunId),
+              ),
+            )
+            .get()
+        : db
+            .select()
+            .from(rewardStatementReconciliations)
+            .where(
+              and(
+                eq(rewardStatementReconciliations.periodId, input.periodId),
+                eq(rewardStatementReconciliations.optimizerRunId, input.optimizerRunId),
+              ),
+            )
+            .get();
+    const saved = existing
+      ? db
+          .update(rewardStatementReconciliations)
+          .set({ status: result.status, result, createdAt: new Date().toISOString() })
+          .where(eq(rewardStatementReconciliations.id, existing.id))
+          .returning()
+          .get()
+      : db
+          .insert(rewardStatementReconciliations)
+          .values({
+            periodId: input.periodId,
+            optimizerRunId: input.optimizerRunId ?? null,
+            status: result.status,
+            result,
+          })
+          .returning()
+          .get();
+    if (!saved) throw new Error('Failed to save statement reconciliation');
+    return reconciliationDTO(saved);
+  };
+
+  const listRewardStatementReconciliations = async (
+    periodId?: number,
+  ): Promise<RewardStatementReconciliationDTO[]> => {
+    const rows =
+      periodId === undefined
+        ? db
+            .select()
+            .from(rewardStatementReconciliations)
+            .orderBy(desc(rewardStatementReconciliations.id))
+            .all()
+        : db
+            .select()
+            .from(rewardStatementReconciliations)
+            .where(eq(rewardStatementReconciliations.periodId, periodId))
+            .orderBy(desc(rewardStatementReconciliations.id))
+            .all();
+    return rows.map(reconciliationDTO);
   };
 
   const foreignContextForRun = (
@@ -1799,7 +2207,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       ? db
           .select({ id: transactions.id, accountId: transactions.accountId })
           .from(transactions)
-          .where(inArray(transactions.id, evidence.map((row) => row.transactionId)))
+          .where(
+            inArray(
+              transactions.id,
+              evidence.map((row) => row.transactionId),
+            ),
+          )
           .all()
       : [];
     const accountByTransaction = new Map(
@@ -1822,7 +2235,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         .get();
       if (!transaction || !account) throw new Error(`Transaction not found: ${row.transactionId}`);
       if (transaction.amount === 0)
-        throw new Error(`Foreign-spend evidence cannot use zero-value transaction ${row.transactionId}`);
+        throw new Error(
+          `Foreign-spend evidence cannot use zero-value transaction ${row.transactionId}`,
+        );
       parseRewardSpendItem({
         id: String(row.transactionId),
         date: '2000-01-01',
@@ -4979,7 +5394,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 14;
+  const EXPORT_VERSION = 15;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
@@ -4989,7 +5404,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // mapping overrides; v11 adds effective-dated category elections; v12 adds
   // acquisition application profiles; v13 adds relationship evidence, account
   // terms, and owned-account offers; v14 adds foreign-spend evidence and local
-  // FX-rate assumptions.
+  // FX-rate assumptions; v15 adds local issuer statement imports and reconciliations.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
@@ -5031,6 +5446,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     rewardAccountOfferStates: db.select().from(rewardAccountOfferStates).all(),
     rewardForeignTransactionEvidence: db.select().from(rewardForeignTransactionEvidence).all(),
     rewardFxRateAssumptions: db.select().from(rewardFxRateAssumptions).all(),
+    rewardStatementImports: db.select().from(rewardStatementImports).all(),
+    rewardStatementPeriods: db.select().from(rewardStatementPeriods).all(),
+    rewardStatementLines: db.select().from(rewardStatementLines).all(),
+    rewardStatementReconciliations: db.select().from(rewardStatementReconciliations).all(),
     optimizerRuns: db.select().from(optimizerRuns).all(),
     rewardCategoryOverrides: db.select().from(rewardCategoryOverrides).all(),
     rewardCategoryElections: db.select().from(rewardCategoryElections).all(),
@@ -5042,6 +5461,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const rows = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
     db.transaction(() => {
       db.delete(transactionTags).run();
+      db.delete(rewardStatementReconciliations).run();
+      db.delete(rewardStatementLines).run();
+      db.delete(rewardStatementPeriods).run();
+      db.delete(rewardStatementImports).run();
       db.delete(optimizerRuns).run();
       db.delete(rewardCategoryElections).run();
       db.delete(rewardCategoryOverrides).run();
@@ -5220,6 +5643,20 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         db.insert(rewardFxRateAssumptions).values(r).run();
       for (const r of rows<typeof optimizerRuns.$inferInsert>(bundle.optimizerRuns))
         db.insert(optimizerRuns).values(r).run();
+      for (const r of rows<typeof rewardStatementImports.$inferInsert>(
+        bundle.rewardStatementImports,
+      ))
+        db.insert(rewardStatementImports).values(r).run();
+      for (const r of rows<typeof rewardStatementPeriods.$inferInsert>(
+        bundle.rewardStatementPeriods,
+      ))
+        db.insert(rewardStatementPeriods).values(r).run();
+      for (const r of rows<typeof rewardStatementLines.$inferInsert>(bundle.rewardStatementLines))
+        db.insert(rewardStatementLines).values(r).run();
+      for (const r of rows<typeof rewardStatementReconciliations.$inferInsert>(
+        bundle.rewardStatementReconciliations,
+      ))
+        db.insert(rewardStatementReconciliations).values(r).run();
       for (const r of rows<typeof rewardCategoryOverrides.$inferInsert>(
         bundle.rewardCategoryOverrides,
       ))
@@ -5280,6 +5717,12 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     listRewardFxRateAssumptions,
     saveRewardFxRateAssumption,
     deleteRewardFxRateAssumption,
+    listRewardStatementImports,
+    importRewardStatement,
+    deleteRewardStatementImport,
+    listRewardStatementPeriods,
+    reconcileRewardStatement,
+    listRewardStatementReconciliations,
     runRewardOptimizer,
     listRewardOptimizerRuns,
     getRewardOptimizerRun,

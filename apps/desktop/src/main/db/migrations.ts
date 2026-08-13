@@ -634,6 +634,76 @@ CREATE INDEX idx_reward_fx_rate_assumptions_pair_date
   ON reward_fx_rate_assumptions(source_currency, target_currency, effective_from);
 `;
 
+const REWARD_STATEMENT_RECONCILIATION = /* sql */ `
+CREATE TABLE reward_statement_imports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  import_key TEXT NOT NULL UNIQUE,
+  issuer TEXT NOT NULL,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  product_id TEXT,
+  product_version_id TEXT,
+  source_name TEXT NOT NULL DEFAULT '',
+  raw_rows TEXT NOT NULL,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  imported_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_reward_statement_imports_account
+  ON reward_statement_imports(account_id);
+
+CREATE TABLE reward_statement_periods (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  import_id INTEGER NOT NULL REFERENCES reward_statement_imports(id) ON DELETE CASCADE,
+  period_key TEXT NOT NULL,
+  issuer TEXT NOT NULL,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  product_id TEXT,
+  product_version_id TEXT,
+  period_from TEXT NOT NULL,
+  period_to TEXT NOT NULL,
+  statement_date TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  status TEXT NOT NULL,
+  totals TEXT,
+  notes TEXT NOT NULL DEFAULT '',
+  UNIQUE (import_id, period_key)
+);
+CREATE INDEX idx_reward_statement_periods_account_date
+  ON reward_statement_periods(account_id, period_from, period_to);
+
+CREATE TABLE reward_statement_lines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  import_id INTEGER NOT NULL REFERENCES reward_statement_imports(id) ON DELETE CASCADE,
+  period_id INTEGER NOT NULL REFERENCES reward_statement_periods(id) ON DELETE CASCADE,
+  line_id TEXT NOT NULL,
+  source_row_hash TEXT NOT NULL,
+  posted_date TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  reward_currency_id TEXT,
+  units_numerator INTEGER,
+  units_denominator INTEGER,
+  value_minor INTEGER,
+  description TEXT NOT NULL DEFAULT '',
+  mapping_status TEXT NOT NULL,
+  raw TEXT,
+  UNIQUE (import_id, source_row_hash),
+  UNIQUE (import_id, line_id)
+);
+CREATE INDEX idx_reward_statement_lines_period
+  ON reward_statement_lines(period_id);
+
+CREATE TABLE reward_statement_reconciliations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  period_id INTEGER NOT NULL REFERENCES reward_statement_periods(id) ON DELETE CASCADE,
+  optimizer_run_id INTEGER REFERENCES optimizer_runs(id) ON DELETE SET NULL,
+  status TEXT NOT NULL,
+  result TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (period_id, optimizer_run_id)
+);
+CREATE INDEX idx_reward_statement_reconciliations_period
+  ON reward_statement_reconciliations(period_id);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -653,4 +723,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 16, name: 'acquisition-economics', sql: ACQUISITION_ECONOMICS },
   { version: 17, name: 'relationship-rewards-workflow', sql: RELATIONSHIP_REWARDS_WORKFLOW },
   { version: 18, name: 'foreign-spend-rewards-workflow', sql: FOREIGN_SPEND_REWARDS_WORKFLOW },
+  { version: 19, name: 'reward-statement-reconciliation', sql: REWARD_STATEMENT_RECONCILIATION },
 ];

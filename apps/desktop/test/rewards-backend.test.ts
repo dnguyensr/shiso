@@ -565,7 +565,7 @@ describe('credit-card rewards backend', () => {
     const listed = await backend.listRewardCategoryOverrides();
     expect(listed).toHaveLength(2);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(14);
+    expect(bundle.version).toBe(15);
     expect(bundle.rewardCategoryOverrides).toHaveLength(2);
 
     await backend.deleteRewardCategoryOverride(updated.id);
@@ -656,7 +656,7 @@ describe('credit-card rewards backend', () => {
       includeCosts: false,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(14);
+    expect(bundle.version).toBe(15);
     expect(bundle.rewardCategoryElections).toHaveLength(1);
     const savedRequest = (
       bundle.optimizerRuns?.[0] as { request?: { categoryElections?: unknown[] } }
@@ -871,7 +871,7 @@ describe('credit-card rewards backend', () => {
     expect((await backend.getRewardOptimizerRun(run.id))?.result).toEqual(run.result);
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(14);
+    expect(bundle.version).toBe(15);
     expect(bundle.rewardRelationshipProgramVersions).toHaveLength(1);
     expect(bundle.rewardAccountTermsRecords).toHaveLength(1);
     expect(bundle.rewardAccountOffers).toHaveLength(1);
@@ -1016,7 +1016,7 @@ describe('credit-card rewards backend', () => {
     expect(await backend.listRewardAcquisitionProfiles(account.id)).toHaveLength(1);
     expect(await backend.listRewardAcquisitionProfiles()).toHaveLength(1);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(14);
+    expect(bundle.version).toBe(15);
     expect(bundle.accountAcquisitionProfiles).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: profile.id, productId: product.id })]),
     );
@@ -1040,5 +1040,116 @@ describe('credit-card rewards backend', () => {
     expect((await backend.getAccountProductLink(account.id))?.product?.productKind).toBe(
       'debit_card',
     );
+  });
+
+  it('imports issuer statement rows once, preserves raw data, and reconciles without mutating runs', async () => {
+    const account = await backend.createAccount({ name: 'Statement account', type: 'credit_card' });
+    const input = {
+      importKey: 'issuer:statement-account:2026-01',
+      issuer: 'Example issuer',
+      accountId: account.id,
+      productId: 'unknown-issuer-product',
+      rawRows: [{ statementLine: 'earn' }, { statementLine: 'reverse' }],
+      periods: [
+        {
+          issuer: 'Example issuer',
+          accountId: account.id,
+          productId: 'unknown-issuer-product',
+          periodKey: '2026-01',
+          periodFrom: '2026-01-01',
+          periodTo: '2026-01-31',
+          statementDate: '2026-01-31',
+          currency: 'USD',
+          status: 'complete' as const,
+        },
+      ],
+      lines: [
+        {
+          lineId: 'earn-1',
+          periodKey: '2026-01',
+          postedDate: '2026-01-10',
+          kind: 'earned' as const,
+          rewardCurrencyId: 'cash-usd',
+          units: { numerator: 100, denominator: 1 },
+          valueMinor: 100,
+          sourceRowHash: 'hash-earn',
+          mappingStatus: 'mapped' as const,
+          raw: { statementLine: 'earn' },
+        },
+        {
+          lineId: 'reverse-1',
+          periodKey: '2026-01',
+          postedDate: '2026-01-20',
+          kind: 'reversal' as const,
+          rewardCurrencyId: 'cash-usd',
+          units: { numerator: 20, denominator: 1 },
+          valueMinor: -20,
+          sourceRowHash: 'hash-reverse',
+          mappingStatus: 'mapped' as const,
+          raw: { statementLine: 'reverse' },
+        },
+      ],
+    };
+    const first = await backend.importRewardStatement(input);
+    const duplicate = await backend.importRewardStatement(input);
+    expect(duplicate.id).toBe(first.id);
+    expect(first.rawRows).toEqual(input.rawRows);
+    expect(first.lines).toHaveLength(2);
+
+    const reconciliation = await backend.reconcileRewardStatement({
+      periodId: first.periods[0]!.id,
+      estimatedUnits: { numerator: 80, denominator: 1 },
+      estimatedValueMinor: 80,
+      valueKnown: true,
+    });
+    expect(reconciliation.status).toBe('matched');
+    expect(reconciliation.result.actualUnits).toEqual({ numerator: 80, denominator: 1 });
+    expect(reconciliation.result.valueVarianceMinor).toBe(0);
+    expect(await backend.listRewardStatementReconciliations(first.periods[0]!.id)).toHaveLength(1);
+    expect(await backend.listRewardStatementImports(account.id)).toHaveLength(1);
+
+    await backend.deleteRewardStatementImport(first.id);
+    expect(await backend.listRewardStatementImports(account.id)).toHaveLength(0);
+    expect(await backend.listRewardStatementPeriods(account.id)).toHaveLength(0);
+  });
+
+  it('keeps unmapped statement currencies out of mapped reconciliation totals', async () => {
+    const account = await backend.createAccount({
+      name: 'Unmapped statement',
+      type: 'credit_card',
+    });
+    await expect(
+      backend.importRewardStatement({
+        importKey: 'issuer:unmapped:2026-01',
+        issuer: 'Example issuer',
+        accountId: account.id,
+        rawRows: [{ reward: 'mystery' }],
+        periods: [
+          {
+            issuer: 'Example issuer',
+            accountId: account.id,
+            periodKey: '2026-01',
+            periodFrom: '2026-01-01',
+            periodTo: '2026-01-31',
+            statementDate: '2026-01-31',
+            currency: 'USD',
+            status: 'complete' as const,
+          },
+        ],
+        lines: [
+          {
+            lineId: 'mystery-1',
+            periodKey: '2026-01',
+            postedDate: '2026-01-02',
+            kind: 'earned' as const,
+            rewardCurrencyId: 'issuer-points-not-mapped',
+            units: { numerator: 1, denominator: 1 },
+            sourceRowHash: 'mystery-hash',
+            mappingStatus: 'mapped' as const,
+            raw: { reward: 'mystery' },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/known reward currency/);
   });
 });

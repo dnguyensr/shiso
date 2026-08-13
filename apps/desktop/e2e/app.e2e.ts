@@ -126,6 +126,56 @@ test('maps a credit card and exposes the accessible baseline optimizer workflow'
   await expect(product).toHaveValue('wells-fargo-active-cash');
 });
 
+test('imports and reconciles a local issuer reward statement without rewriting catalog state', async () => {
+  await win.getByTestId('nav-rewards').click();
+  const accountId = await win.evaluate(async () => {
+    const account = (await window.shiso.listAccounts()).find((row) => row.name === 'E2E Cash Card');
+    if (!account) throw new Error('E2E Cash Card was not created');
+    return account.id;
+  });
+  const statement = {
+    importKey: 'e2e:issuer:e2e-cash-card:2026-01',
+    issuer: 'E2E Issuer',
+    accountId,
+    productId: 'wells-fargo-active-cash',
+    rawRows: [{ kind: 'earned', source: 'statement' }],
+    periods: [
+      {
+        issuer: 'E2E Issuer',
+        accountId,
+        productId: 'wells-fargo-active-cash',
+        periodKey: '2026-01',
+        periodFrom: '2026-01-01',
+        periodTo: '2026-01-31',
+        statementDate: '2026-01-31',
+        currency: 'USD',
+        status: 'complete',
+      },
+    ],
+    lines: [
+      {
+        lineId: 'e2e-earned-1',
+        periodKey: '2026-01',
+        postedDate: '2026-01-12',
+        kind: 'earned',
+        rewardCurrencyId: 'cash-usd',
+        units: { numerator: 80, denominator: 1 },
+        valueMinor: 80,
+        sourceRowHash: 'e2e-statement-row-1',
+        mappingStatus: 'mapped',
+        raw: { kind: 'earned', source: 'statement' },
+      },
+    ],
+  };
+  await win.getByLabel('Normalized reward statement JSON').fill(JSON.stringify(statement));
+  await win.getByTestId('import-reward-statement').click();
+  await expect(win.getByText(/e2e:issuer:e2e-cash-card:2026-01/)).toBeVisible();
+  await win.getByLabel('Statement period for reconciliation').selectOption({ index: 1 });
+  await win.getByLabel('Estimated reward units JSON').fill('{"numerator":80,"denominator":1}');
+  await win.getByTestId('reconcile-reward-statement').click();
+  await expect(win.getByText('matched', { exact: true })).toBeVisible();
+});
+
 test('configures source-backed relationship evidence with visible privacy boundaries', async () => {
   await win.getByTestId('nav-rewards').click();
   await expect(win.getByText('Relationship and account-specific rewards')).toBeVisible();
@@ -393,7 +443,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(14);
+  expect(bundle.version).toBe(15);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

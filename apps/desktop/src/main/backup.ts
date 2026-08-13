@@ -26,6 +26,10 @@ import {
   rewardAccountOfferStates,
   rewardForeignTransactionEvidence,
   rewardFxRateAssumptions,
+  rewardStatementImports,
+  rewardStatementPeriods,
+  rewardStatementLines,
+  rewardStatementReconciliations,
   catalogSources,
   optimizerRuns,
   paymentProducts,
@@ -47,8 +51,10 @@ import {
 } from './db/schema.js';
 import type { ExportBundle } from '../shared/api.js';
 
-const EXPORT_VERSION = 14;
-export const SUPPORTED_IMPORT_VERSIONS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+const EXPORT_VERSION = 15;
+export const SUPPORTED_IMPORT_VERSIONS = new Set([
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+]);
 
 type BundleTable = Exclude<keyof ExportBundle, 'version' | 'exportedAt'>;
 type ColumnShape = {
@@ -97,6 +103,10 @@ const BUNDLE_TABLES = [
   ['rewardAccountOfferStates', rewardAccountOfferStates, 13],
   ['rewardForeignTransactionEvidence', rewardForeignTransactionEvidence, 14],
   ['rewardFxRateAssumptions', rewardFxRateAssumptions, 14],
+  ['rewardStatementImports', rewardStatementImports, 15],
+  ['rewardStatementPeriods', rewardStatementPeriods, 15],
+  ['rewardStatementLines', rewardStatementLines, 15],
+  ['rewardStatementReconciliations', rewardStatementReconciliations, 15],
   ['optimizerRuns', optimizerRuns, 9],
   ['rewardCategoryOverrides', rewardCategoryOverrides, 10],
   ['rewardCategoryElections', rewardCategoryElections, 11],

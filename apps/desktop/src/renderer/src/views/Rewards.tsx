@@ -9,6 +9,7 @@ import type {
   RewardProductDTO,
   RewardAcquisitionProfileDTO,
   RewardAccountOfferDTO,
+  RewardStatementImportDTO,
 } from '../../../shared/api';
 import type {
   RewardAcquisitionApplicationStatus,
@@ -185,6 +186,18 @@ export default function Rewards() {
     queryKey: ['rewardFxRateAssumptions'],
     queryFn: () => api.listRewardFxRateAssumptions(),
   });
+  const statementImports = useQuery({
+    queryKey: ['rewardStatementImports'],
+    queryFn: () => api.listRewardStatementImports(),
+  });
+  const statementPeriods = useQuery({
+    queryKey: ['rewardStatementPeriods'],
+    queryFn: () => api.listRewardStatementPeriods(),
+  });
+  const statementReconciliations = useQuery({
+    queryKey: ['rewardStatementReconciliations'],
+    queryFn: () => api.listRewardStatementReconciliations(),
+  });
   const cardAccounts = useMemo(
     () =>
       (accounts.data ?? []).filter(
@@ -248,6 +261,11 @@ export default function Rewards() {
     provenance: 'user_supplied' as 'issuer_settlement' | 'user_supplied',
   });
   const [selectedFxRateRecordId, setSelectedFxRateRecordId] = useState('');
+  const [statementImportJson, setStatementImportJson] = useState('');
+  const [selectedStatementPeriodId, setSelectedStatementPeriodId] = useState('');
+  const [selectedStatementRunId, setSelectedStatementRunId] = useState('');
+  const [statementEstimatedUnitsJson, setStatementEstimatedUnitsJson] = useState('');
+  const [statementValueKnown, setStatementValueKnown] = useState(true);
   const [acquisitionProfileForm, setAcquisitionProfileForm] = useState({
     productId: '',
     offerId: '',
@@ -807,6 +825,64 @@ export default function Rewards() {
   const deleteFxRateMutation = useMutation({
     mutationFn: (recordId: number) => api.deleteRewardFxRateAssumption(recordId),
     onSuccess: () => fxRateAssumptions.refetch(),
+  });
+  const importStatementMutation = useMutation({
+    mutationFn: () => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(statementImportJson);
+      } catch (error) {
+        throw new Error(
+          `Statement JSON is invalid: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        throw new Error('Statement import must be a JSON object');
+      return api.importRewardStatement(parsed as Parameters<typeof api.importRewardStatement>[0]);
+    },
+    onSuccess: (result: RewardStatementImportDTO) => {
+      setStatementImportJson('');
+      setSelectedStatementPeriodId(String(result.periods[0]?.id ?? ''));
+      statementImports.refetch();
+      statementPeriods.refetch();
+      statementReconciliations.refetch();
+    },
+  });
+  const deleteStatementImportMutation = useMutation({
+    mutationFn: (id: number) => api.deleteRewardStatementImport(id),
+    onSuccess: () => {
+      setSelectedStatementPeriodId('');
+      statementImports.refetch();
+      statementPeriods.refetch();
+      statementReconciliations.refetch();
+    },
+  });
+  const reconcileStatementMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedStatementPeriodId) throw new Error('Choose a statement period');
+      let estimatedUnits: { numerator: number; denominator: number } | undefined;
+      if (statementEstimatedUnitsJson.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(statementEstimatedUnitsJson);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+            throw new Error('Estimated units must be an object');
+          estimatedUnits = parsed as { numerator: number; denominator: number };
+        } catch (error) {
+          throw new Error(
+            `Estimated units JSON is invalid: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+      }
+      return api.reconcileRewardStatement({
+        periodId: Number(selectedStatementPeriodId),
+        ...(selectedStatementRunId ? { optimizerRunId: Number(selectedStatementRunId) } : {}),
+        ...(estimatedUnits ? { estimatedUnits } : {}),
+        valueKnown: statementValueKnown,
+      });
+    },
+    onSuccess: () => statementReconciliations.refetch(),
   });
   const customMutation = useMutation({
     mutationFn: () => {
@@ -2013,7 +2089,12 @@ export default function Rewards() {
                       </option>
                     ))}
                     {(foreignEvidence.data ?? [])
-                      .filter((row) => !(preview?.items ?? []).some((item) => item.id === String(row.transactionId)))
+                      .filter(
+                        (row) =>
+                          !(preview?.items ?? []).some(
+                            (item) => item.id === String(row.transactionId),
+                          ),
+                      )
                       .map((row) => (
                         <option key={row.transactionId} value={row.transactionId}>
                           {row.transactionId} · saved evidence
@@ -2086,7 +2167,10 @@ export default function Rewards() {
                     className={inputClass}
                     value={foreignEvidenceForm.notes}
                     onChange={(event) =>
-                      setForeignEvidenceForm((current) => ({ ...current, notes: event.target.value }))
+                      setForeignEvidenceForm((current) => ({
+                        ...current,
+                        notes: event.target.value,
+                      }))
                     }
                     placeholder="Statement evidence"
                   />
@@ -2216,7 +2300,10 @@ export default function Rewards() {
                     type="date"
                     value={fxRateForm.effectiveFrom}
                     onChange={(event) =>
-                      setFxRateForm((current) => ({ ...current, effectiveFrom: event.target.value }))
+                      setFxRateForm((current) => ({
+                        ...current,
+                        effectiveFrom: event.target.value,
+                      }))
                     }
                   />
                 </Field>
@@ -2244,7 +2331,9 @@ export default function Rewards() {
                   <input
                     className={inputClass}
                     value={fxRateForm.id}
-                    onChange={(event) => setFxRateForm((current) => ({ ...current, id: event.target.value }))}
+                    onChange={(event) =>
+                      setFxRateForm((current) => ({ ...current, id: event.target.value }))
+                    }
                     placeholder="Auto-generated"
                   />
                 </Field>
@@ -2291,9 +2380,10 @@ export default function Rewards() {
                     >
                       <span>
                         {row.assumption.sourceCurrency} → {row.assumption.targetCurrency}:{' '}
-                        {formatUnitRatio(row.assumption.rate)}; effective {row.assumption.effectiveFrom}
-                        {row.assumption.effectiveTo ? ` through ${row.assumption.effectiveTo}` : ''};{' '}
-                        {row.assumption.rounding} rounding
+                        {formatUnitRatio(row.assumption.rate)}; effective{' '}
+                        {row.assumption.effectiveFrom}
+                        {row.assumption.effectiveTo ? ` through ${row.assumption.effectiveTo}` : ''}
+                        ; {row.assumption.rounding} rounding
                       </span>
                       <button
                         type="button"
@@ -2308,6 +2398,175 @@ export default function Rewards() {
                 </div>
               )}
             </div>
+          </div>
+        </Card>
+
+        <Card title="Issuer reward statements">
+          <div data-testid="reward-statement-workflow">
+            <p className="text-sm text-slate-500">
+              Import a normalized, adapter-neutral statement without changing catalog terms or saved
+              optimizer runs. Raw rows stay on this device for audit. Unknown currencies and line
+              kinds must be marked <code>unmapped</code> or <code>ambiguous</code>.
+            </p>
+            <div className="mt-4 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+              <Field label="Normalized statement JSON">
+                <textarea
+                  className={`${inputClass} min-h-52 font-mono text-xs`}
+                  value={statementImportJson}
+                  onChange={(event) => setStatementImportJson(event.target.value)}
+                  placeholder={
+                    '{\n  "importKey": "issuer:file:period",\n  "issuer": "Example issuer",\n  "accountId": 1,\n  "rawRows": [],\n  "periods": [],\n  "lines": []\n}'
+                  }
+                  aria-label="Normalized reward statement JSON"
+                />
+              </Field>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <Button
+                  testId="import-reward-statement"
+                  disabled={importStatementMutation.isPending || !statementImportJson.trim()}
+                  onClick={() => importStatementMutation.mutate()}
+                >
+                  {importStatementMutation.isPending ? 'Importingâ€¦' : 'Import statement'}
+                </Button>
+                <span className="text-xs text-slate-500">
+                  Reusing the same import key is a no-op and does not overwrite the original rows.
+                </span>
+              </div>
+              {importStatementMutation.isError && (
+                <p className="mt-2 text-xs text-rose-600">
+                  {String(importStatementMutation.error)}
+                </p>
+              )}
+            </div>
+
+            {(statementPeriods.data ?? []).length > 0 && (
+              <div className="mt-4 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                <p className="text-sm font-semibold">Reconcile against an immutable estimate</p>
+                <div className="mt-3 grid gap-3 md:grid-cols-4">
+                  <Field label="Statement period">
+                    <select
+                      className={inputClass}
+                      value={selectedStatementPeriodId}
+                      onChange={(event) => setSelectedStatementPeriodId(event.target.value)}
+                      aria-label="Statement period for reconciliation"
+                    >
+                      <option value="">Choose a period</option>
+                      {(statementPeriods.data ?? []).map((period) => (
+                        <option key={period.id} value={period.id}>
+                          {period.issuer} Â· {period.periodKey} Â· {period.status}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Saved optimizer estimate (optional)">
+                    <select
+                      className={inputClass}
+                      value={selectedStatementRunId}
+                      onChange={(event) => setSelectedStatementRunId(event.target.value)}
+                      aria-label="Saved optimizer estimate for reconciliation"
+                    >
+                      <option value="">No saved estimate</option>
+                      {(runs.data ?? []).map((run) => (
+                        <option key={run.id} value={run.id}>
+                          #{run.id} Â· {run.observationFrom}â€“{run.observationTo}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Estimated units JSON (optional)">
+                    <input
+                      className={`${inputClass} font-mono text-xs`}
+                      value={statementEstimatedUnitsJson}
+                      onChange={(event) => setStatementEstimatedUnitsJson(event.target.value)}
+                      placeholder='{"numerator": 100, "denominator": 1}'
+                      aria-label="Estimated reward units JSON"
+                    />
+                  </Field>
+                  <label className="flex items-center gap-2 pt-6 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={statementValueKnown}
+                      onChange={(event) => setStatementValueKnown(event.target.checked)}
+                    />
+                    Redemption value is known
+                  </label>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <Button
+                    testId="reconcile-reward-statement"
+                    disabled={reconcileStatementMutation.isPending || !selectedStatementPeriodId}
+                    onClick={() => reconcileStatementMutation.mutate()}
+                  >
+                    {reconcileStatementMutation.isPending
+                      ? 'Reconcilingâ€¦'
+                      : 'Reconcile statement'}
+                  </Button>
+                  <span className="text-xs text-slate-500">
+                    Units and value variance are reported separately; unknown value never becomes a
+                    synthetic cash difference.
+                  </span>
+                </div>
+                {reconcileStatementMutation.isError && (
+                  <p className="mt-2 text-xs text-rose-600">
+                    {String(reconcileStatementMutation.error)}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {(statementImports.data ?? []).length > 0 && (
+              <div className="mt-4 space-y-2 text-xs">
+                {statementImports.data!.map((statement) => (
+                  <div
+                    key={statement.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-2 dark:border-slate-700"
+                  >
+                    <span>
+                      {statement.issuer} Â· {statement.importKey} Â· {statement.rowCount} raw row
+                      {statement.rowCount === 1 ? '' : 's'} Â· {statement.periods.length} period
+                      {statement.periods.length === 1 ? '' : 's'}
+                    </span>
+                    <button
+                      type="button"
+                      className="text-rose-600 hover:underline dark:text-rose-400"
+                      disabled={deleteStatementImportMutation.isPending}
+                      onClick={() => deleteStatementImportMutation.mutate(statement.id)}
+                    >
+                      Delete import
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(statementReconciliations.data ?? []).length > 0 && (
+              <div className="mt-4 space-y-2 text-xs">
+                <p className="font-semibold">Reconciliation history</p>
+                {statementReconciliations.data!.slice(0, 10).map((reconciliation) => (
+                  <div
+                    key={reconciliation.id}
+                    className="rounded border border-slate-200 p-2 dark:border-slate-700"
+                  >
+                    <span className="font-medium">{reconciliation.status}</span>
+                    <span className="ml-2 text-slate-500">
+                      {reconciliation.result.reasons.length > 0
+                        ? reconciliation.result.reasons.join(', ')
+                        : 'No variance reasons'}
+                    </span>
+                    {reconciliation.result.unitVariance && (
+                      <span className="ml-2">
+                        Unit variance {formatUnitRatio(reconciliation.result.unitVariance)}
+                      </span>
+                    )}
+                    {reconciliation.result.valueVarianceMinor !== undefined && (
+                      <span className="ml-2">
+                        Value variance {formatCurrency(reconciliation.result.valueVarianceMinor)}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </Card>
 
@@ -2979,8 +3238,8 @@ export default function Rewards() {
                       {runResult.result.portfolio.perProduct.flatMap((evaluation) =>
                         (evaluation.foreignTransactionFees ?? []).map((fee) => (
                           <li key={`${evaluation.productVersionId}:${fee.spendItemId}`}>
-                            {fee.label}: {formatUnitRatio(fee.rate)} on settled amount; refund policy{' '}
-                            {fee.refundPolicy.replaceAll('_', ' ')}.
+                            {fee.label}: {formatUnitRatio(fee.rate)} on settled amount; refund
+                            policy {fee.refundPolicy.replaceAll('_', ' ')}.
                           </li>
                         )),
                       )}
