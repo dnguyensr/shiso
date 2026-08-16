@@ -1186,6 +1186,8 @@ export function findRewardRelationshipCatalogReviewDue(
 const reviewDate = '2026-08-09T00:00:00Z';
 const catalogDate = '2026-08-09';
 const relationshipReviewDate = '2026-08-13T00:00:00Z';
+const fidelityReviewDate = '2026-08-15T00:00:00Z';
+const fidelityCatalogDate = '2026-08-15';
 
 const chaseFreedomUnlimited: RewardCatalogProduct = {
   id: 'chase-freedom-unlimited',
@@ -1306,6 +1308,80 @@ const wellsFargoActiveCash: RewardCatalogProduct = {
           reviewedAt: reviewDate,
           notes:
             'Terms describe two cents per dollar on net purchases; issuer exclusions and rounding are retained for later refinement.',
+        },
+      ],
+      dataQuality: 'partial',
+    },
+  ],
+};
+
+const fidelityRewardsVisaSignature: RewardCatalogProduct = {
+  id: 'fidelity-rewards-visa-signature',
+  issuer: 'Fidelity',
+  slug: 'fidelity-rewards-visa-signature',
+  productKind: 'credit_card',
+  versions: [
+    {
+      id: 'fidelity-rewards-visa-signature-v2026-08-15',
+      productId: 'fidelity-rewards-visa-signature',
+      displayName: 'Fidelity Rewards Visa Signature Card',
+      productKind: 'credit_card',
+      status: 'active',
+      currency: 'USD',
+      effectiveFrom: fidelityCatalogDate,
+      recordedAt: fidelityReviewDate,
+      baseRuleId: 'fidelity-rewards-visa-signature-v2026-08-15-base',
+      redemptionOptions: [
+        {
+          id: 'fidelity-rewards-visa-signature-v2026-08-15-account-deposit',
+          label: 'Deposit into an eligible Fidelity account',
+          kind: 'cash',
+          rewardCurrencyId: 'fidelity-points',
+          value: { numerator: 1, denominator: 1 },
+          cashFloor: true,
+        },
+      ],
+      rules: [
+        {
+          id: 'fidelity-rewards-visa-signature-v2026-08-15-base',
+          kind: 'base',
+          scope: 'all_eligible_purchases',
+          earnRate: { numerator: 2, denominator: 100 },
+          rewardCurrencyId: 'fidelity-points',
+          redemptionValue: { numerator: 1, denominator: 1 },
+          redemptionOptionId: 'fidelity-rewards-visa-signature-v2026-08-15-account-deposit',
+          requirements: [
+            {
+              key: 'fidelityEligibleAccountOpen',
+              label: 'Eligible Fidelity account open for reward deposits',
+              expected: true,
+            },
+            {
+              key: 'redemptionMethod',
+              label: 'Deposit into an eligible Fidelity account selected',
+              expected: 'fidelity_account_deposit',
+            },
+          ],
+        },
+      ],
+      sources: [
+        {
+          id: 'fidelity-rewards-visa-signature-card-page-2026-08-15',
+          url: 'https://www.fidelity.com/spend-save/visa-signature-card',
+          title: 'Fidelity Rewards Visa Signature Card product page',
+          retrievedAt: fidelityReviewDate,
+          reviewedAt: fidelityReviewDate,
+          notes:
+            'Two points per dollar on eligible net purchases with no annual fee, no foreign transaction fee, no caps, and no category restrictions. The card is issued by Elan Financial Services; the issuer field records the consumer-facing Fidelity brand used for search.',
+        },
+        {
+          id: 'fidelity-rewards-visa-signature-rewards-terms-2026-08-15',
+          url: 'https://www.fidelity.com/spend-save/help-center/credit-card/rewards',
+          title: 'Fidelity Visa Signature Card rewards overview',
+          retrievedAt: fidelityReviewDate,
+          reviewedAt: fidelityReviewDate,
+          notes:
+            'The 2% cash back value applies only to points redeemed as a deposit into an eligible Fidelity account, so the point value is modeled through that redemption option rather than as a flat rate. Points do not expire while the account remains open. Gift card, statement credit, merchandise, and travel redemptions are stated to carry different values and are intentionally omitted until each value has a primary source.',
         },
       ],
       dataQuality: 'partial',
@@ -1838,6 +1914,7 @@ const bankOfAmericaRewards: RewardRelationshipCatalogProgram = {
 export const BUILTIN_REWARD_CATALOG: readonly RewardCatalogProduct[] = [
   chaseFreedomUnlimited,
   wellsFargoActiveCash,
+  fidelityRewardsVisaSignature,
   robinhoodGold,
   amexBlueCashEveryday,
   paypalDebitCard,

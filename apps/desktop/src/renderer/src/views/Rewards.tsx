@@ -2,7 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { parseAmountToMinor, REWARD_CATEGORIES, type RewardCategoryId } from '@shiso/core';
 import { api, formatCurrency } from '../api';
-import { Button, Card, Empty, Field, PageHeader, inputClass, queryState } from '../components/ui';
+import {
+  Button,
+  Card,
+  Empty,
+  Field,
+  InfoTooltip,
+  PageHeader,
+  inputClass,
+  queryState,
+} from '../components/ui';
 import type {
   AccountDTO,
   RewardCategoryOverrideScope,
@@ -31,6 +40,54 @@ import type {
   RewardRenewalEvidenceStatus,
 } from '@shiso/core';
 import type { RewardProjectionDTO, RewardProjectionItemDTO } from '../../../shared/api';
+
+/**
+ * Distinct requirement labels across a product's versions. A headline rate that
+ * depends on a membership, a linked account, or a specific redemption method is
+ * not comparable to an unconditional rate, so the UI has to say so wherever the
+ * product is named.
+ */
+function productRequirementLabels(product: RewardProductDTO): string[] {
+  const labels = new Map<string, string>();
+  for (const version of product.versions) {
+    for (const rule of version.rules) {
+      for (const requirement of rule.requirements ?? []) {
+        if (!labels.has(requirement.key)) labels.set(requirement.key, requirement.label);
+      }
+    }
+  }
+  return [...labels.values()];
+}
+
+/**
+ * Footnote marker for a conditional headline rate. Renders nothing for products
+ * whose rate applies unconditionally, so the asterisk stays meaningful.
+ */
+function ProductRequirementNote({ product }: { product: RewardProductDTO }) {
+  const requirements = productRequirementLabels(product);
+  if (requirements.length === 0) return null;
+  const name = product.versions.at(-1)?.displayName ?? product.slug;
+  return (
+    <InfoTooltip
+      marker="*"
+      label={`${name}: this rate has additional requirements`}
+      testId={`product-requirements-${product.id}`}
+    >
+      <span className="block font-semibold text-slate-700 dark:text-slate-200">
+        This rate has conditions
+      </span>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4">
+        {requirements.map((requirement) => (
+          <li key={requirement}>{requirement}</li>
+        ))}
+      </ul>
+      <span className="mt-2 block">
+        Answer these under Prerequisites. Until then the card stays provisional rather than earning
+        the headline rate.
+      </span>
+    </InfoTooltip>
+  );
+}
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
 const isoYearAgo = () =>
@@ -3880,14 +3937,17 @@ export default function Rewards() {
                 <p className="mb-2 text-xs font-medium text-slate-500">Candidate cards</p>
                 <div className="space-y-2">
                   {(products.data ?? []).map((product) => (
-                    <label key={product.id} className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        checked={candidateIds.includes(product.id)}
-                        onChange={() => toggleCandidate(product.id)}
-                      />
-                      {product.issuer} · {product.versions[0]?.displayName}
-                    </label>
+                    <div key={product.id} className="flex items-center gap-2 text-sm">
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={candidateIds.includes(product.id)}
+                          onChange={() => toggleCandidate(product.id)}
+                        />
+                        {product.issuer} · {product.versions[0]?.displayName}
+                      </label>
+                      <ProductRequirementNote product={product} />
+                    </div>
                   ))}
                 </div>
               </div>
@@ -4517,9 +4577,15 @@ export default function Rewards() {
                             {categoryId ? rewardCategoryLabel(categoryId) : 'Unclassified'}
                           </td>
                           <td className="py-2 pr-3 text-xs">
-                            {product
-                              ? `${product.issuer} · ${product.versions[0]?.displayName ?? product.slug}`
-                              : allocation.productId}
+                            {product ? (
+                              <span className="inline-flex items-center gap-1">
+                                {product.issuer} ·{' '}
+                                {product.versions[0]?.displayName ?? product.slug}
+                                <ProductRequirementNote product={product} />
+                              </span>
+                            ) : (
+                              allocation.productId
+                            )}
                             {selection && (
                               <span
                                 className={`mt-1 block text-[11px] ${selection.status === 'missing' ? 'font-semibold text-amber-700' : 'text-slate-400'}`}
@@ -4578,8 +4644,9 @@ export default function Rewards() {
                           className="border-t border-slate-100 align-top dark:border-slate-800"
                         >
                           <td className="py-2 pr-3">
-                            <p className="font-medium">
+                            <p className="flex items-center gap-1 font-medium">
                               {product.issuer} Â· {version.displayName}
+                              <ProductRequirementNote product={product} />
                             </p>
                             <p className="text-xs text-slate-500">
                               Effective {version.effectiveFrom}

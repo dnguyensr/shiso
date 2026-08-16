@@ -126,6 +126,21 @@ test('maps a credit card and exposes the accessible baseline optimizer workflow'
   await expect(product).toHaveValue('wells-fargo-active-cash');
 });
 
+test('marks conditional headline rates with a keyboard-reachable footnote', async () => {
+  await win.getByTestId('nav-rewards').click();
+  await win.getByLabel('Compare another catalog card').check();
+
+  // Fidelity's 2% depends on a redemption path, so it carries the marker while
+  // the unconditional Active Cash 2% does not.
+  const fidelityNote = win.getByTestId('product-requirements-fidelity-rewards-visa-signature');
+  await expect(fidelityNote).toBeVisible();
+  await expect(fidelityNote).toHaveAccessibleName(/additional requirements/i);
+  await expect(win.getByTestId('product-requirements-wells-fargo-active-cash')).toHaveCount(0);
+
+  await fidelityNote.focus();
+  await expect(win.getByText('Eligible Fidelity account open for reward deposits')).toBeVisible();
+});
+
 test('exposes reward-readiness explanations and local threshold controls', async () => {
   await win.getByTestId('nav-rewards').click();
   await expect(win.getByRole('heading', { name: 'Reward-readiness inputs' })).toBeVisible();

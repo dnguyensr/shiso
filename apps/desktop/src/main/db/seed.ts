@@ -86,6 +86,10 @@ function seedRewardCatalog(db: DB): void {
     .values({ id: 'paypal-points', kind: 'points', name: 'PayPal Rewards points' })
     .onConflictDoNothing()
     .run();
+  db.insert(rewardCurrencies)
+    .values({ id: 'fidelity-points', kind: 'points', name: 'Fidelity Rewards points' })
+    .onConflictDoNothing()
+    .run();
 
   for (const catalogProduct of BUILTIN_REWARD_CATALOG) {
     db.insert(paymentProducts)

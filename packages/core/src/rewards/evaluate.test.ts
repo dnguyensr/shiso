@@ -452,6 +452,50 @@ describe('optimizeCatchAllPortfolioTimeline', () => {
   });
 });
 
+describe('Fidelity Rewards Visa Signature catalog template', () => {
+  const fidelity = BUILTIN_REWARD_CATALOG.find(
+    (item) => item.id === 'fidelity-rewards-visa-signature',
+  )!.versions[0]!;
+  const fidelityPeriod = { from: '2026-08-15', to: '2027-08-14' } as const;
+  const facts = {
+    fidelityEligibleAccountOpen: true,
+    redemptionMethod: 'fidelity_account_deposit',
+  } as const;
+
+  it('values two points per dollar at one cent when deposited into a Fidelity account', () => {
+    const result = evaluateRewardProduct(fidelity, [spend('annual', 2_400_000, '2026-09-01')], {
+      period: fidelityPeriod,
+      facts,
+    });
+    expect(result.status).toBe('eligible');
+    expect(result.grossRewardMinor).toBe(48_000);
+    expect(result.netRewardMinor).toBe(48_000);
+    expect(result.effectiveRateBps).toBe(200);
+  });
+
+  it('fails closed instead of assuming a redemption value when the account is unconfirmed', () => {
+    const result = evaluateRewardProduct(fidelity, [spend('annual', 2_400_000, '2026-09-01')], {
+      period: fidelityPeriod,
+    });
+    expect(result.status).toBe('provisional');
+    expect(result.grossRewardMinor).toBe(0);
+    expect(result.warnings.some((item) => item.code === 'MISSING_PREREQUISITE')).toBe(true);
+  });
+
+  it('ties the unconditional floor comparison to Wells Fargo Active Cash', () => {
+    const activeCash = BUILTIN_REWARD_CATALOG.find((item) => item.id === 'wells-fargo-active-cash')!
+      .versions[0]!;
+    const items = [spend('annual', 2_400_000, '2026-09-01')];
+    const fidelityResult = evaluateRewardProduct(fidelity, items, {
+      period: fidelityPeriod,
+      facts,
+    });
+    const activeCashResult = evaluateRewardProduct(activeCash, items, { period: fidelityPeriod });
+    expect(fidelityResult.grossRewardMinor).toBe(activeCashResult.grossRewardMinor);
+    expect(fidelityResult.effectiveRateBps).toBe(activeCashResult.effectiveRateBps);
+  });
+});
+
 describe('selectable-category catalog templates', () => {
   it('applies PayPal monthly category rewards, cap overflow, and fallback', () => {
     const product = BUILTIN_REWARD_CATALOG.find((item) => item.id === 'paypal-debit-card')!

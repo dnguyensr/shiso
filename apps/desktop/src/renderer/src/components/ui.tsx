@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
 
 export function PageHeader({ title, subtitle }: { title: string; subtitle?: string }) {
   return (
@@ -44,24 +44,32 @@ export function Empty({ title, hint }: { title: string; hint?: string }) {
 
 export function InfoTooltip({
   label = 'More info',
+  marker = 'i',
   children,
   testId,
 }: {
   label?: string;
+  /** Glyph shown in the trigger. Use `*` for a footnote-style qualifier. */
+  marker?: string;
   children: ReactNode;
   testId?: string;
 }) {
+  // The hover panel is also the trigger's accessible description, so the note
+  // reaches screen readers that never fire a hover or focus-visible state.
+  const describedById = useId();
   return (
     <span className="group relative inline-flex">
       <button
         type="button"
         aria-label={label}
+        aria-describedby={describedById}
         data-testid={testId}
         className="flex h-4 w-4 items-center justify-center rounded-full border border-slate-300 text-[10px] font-semibold leading-none text-slate-400 hover:border-slate-400 hover:text-slate-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-slate-600 dark:text-slate-500 dark:hover:text-slate-300"
       >
-        i
+        {marker}
       </button>
       <span
+        id={describedById}
         role="tooltip"
         className="pointer-events-none absolute left-1/2 top-full z-20 mt-2 w-64 -translate-x-1/2 rounded-lg border border-slate-200 bg-white p-3 text-left text-xs font-normal text-slate-600 opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
       >

@@ -20,6 +20,7 @@ describe('credit-card rewards backend', () => {
       'amex-blue-cash-everyday',
       'bank-of-america-unlimited-cash-rewards',
       'chase-freedom-unlimited',
+      'fidelity-rewards-visa-signature',
       'paypal-debit-card',
       'robinhood-gold-card',
       'us-bank-cash-plus',
