@@ -727,6 +727,13 @@ CREATE TABLE alert_dismissals (
 );
 `;
 
+const IMPORT_FILE_IDENTITY = /* sql */ `
+ALTER TABLE import_batches ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE holding_snapshots ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_import_batches_content_hash ON import_batches(content_hash);
+CREATE INDEX idx_holding_snapshots_content_hash ON holding_snapshots(content_hash);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'init', sql: INIT },
   { version: 2, name: 'editable-ledger', sql: EDITABLE_LEDGER },
@@ -749,4 +756,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 19, name: 'reward-statement-reconciliation', sql: REWARD_STATEMENT_RECONCILIATION },
   { version: 20, name: 'renewal-decision-analysis', sql: RENEWAL_DECISION_ANALYSIS },
   { version: 21, name: 'reward-readiness-alerts', sql: REWARD_READINESS_ALERTS },
+  { version: 22, name: 'import-file-identity', sql: IMPORT_FILE_IDENTITY },
 ];

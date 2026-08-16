@@ -1,63 +1,41 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { test, expect, type ElectronApplication, type Page } from '@playwright/test';
 import {
-  test,
-  expect,
-  _electron as electron,
-  type ElectronApplication,
-  type Page,
-} from '@playwright/test';
+  addTransaction,
+  createAccount,
+  goto,
+  labeled,
+  launchApp,
+  previewImport,
+  setRunGoal,
+  setSpendSource,
+  type AppHandle,
+} from './helpers.js';
 
 /**
  * Critical-path E2E: launch the built Electron app against an isolated temp DB,
  * create an account, import the Chase sample CSV, re-import it (dedup), and
  * confirm the dashboards populate. See playwright.config.ts for the environment
  * requirements (build + native rebuild + display).
+ *
+ * The tests in this file intentionally share one app and build on each other's
+ * data — it is a single long user journey. Independent flows belong in their
+ * own spec file so they get a clean database (see helpers.launchApp).
  */
 
-const fixturePath = fileURLToPath(new URL('../fixtures/chase-sample.csv', import.meta.url));
-const brokerageFixture = fileURLToPath(
-  new URL('../fixtures/schwab-brokerage-sample.csv', import.meta.url),
-);
-const positionsFixture = fileURLToPath(
-  new URL('../fixtures/schwab-positions-sample.csv', import.meta.url),
-);
-const validationFixture = fileURLToPath(
-  new URL('../fixtures/schwab-brokerage-validation-sample.csv', import.meta.url),
-);
-
+let handle: AppHandle;
 let app: ElectronApplication;
 let win: Page;
 let dbDir: string;
 
 test.beforeAll(async () => {
-  dbDir = mkdtempSync(join(tmpdir(), 'shiso-e2e-'));
-  const launchEnv = { ...process.env };
-  // IDEs and Node-based Electron tooling may set this for their own subprocesses.
-  // A real Electron launch must not inherit it or Chromium flags are rejected as
-  // unknown Node options before Playwright can connect.
-  delete launchEnv.ELECTRON_RUN_AS_NODE;
-  app = await electron.launch({
-    args: ['.'],
-    env: {
-      ...launchEnv,
-      SHISO_DB_PATH: join(dbDir, 'e2e.sqlite'),
-      SHISO_USER_DATA_PATH: join(dbDir, 'user-data'),
-    },
-  });
-  win = await app.firstWindow();
-  await win.waitForLoadState('domcontentloaded');
-  // A fresh profile opens the first-run setup wizard, which overlays the app.
-  // Skip it ("show everything") so every module/tab stays visible for the flow.
-  const skip = win.getByTestId('onboard-skip');
-  if (await skip.isVisible().catch(() => false)) await skip.click();
+  handle = await launchApp();
+  ({ app, win, dbDir } = handle);
 });
 
 test.afterAll(async () => {
-  await app?.close();
-  if (dbDir) rmSync(dbDir, { recursive: true, force: true });
+  await handle?.close();
 });
 
 test('runs the preload in a sandbox with renderer navigation guards', async () => {
@@ -80,26 +58,20 @@ test('runs the preload in a sandbox with renderer navigation guards', async () =
 });
 
 test('create account, import CSV, and see dashboards populate', async () => {
-  // Create an account.
-  await win.getByRole('button', { name: 'Accounts' }).click();
-  await win.getByPlaceholder('Everyday Checking').fill('E2E Checking');
-  await win.getByRole('combobox').nth(1).selectOption('chase-credit'); // adapter select
-  await win.getByTestId('account-starting').fill('1000.00');
-  await win.getByTestId('account-starting-date').fill('2024-01-15');
-  await win.getByRole('button', { name: 'Add account' }).click();
-  await expect(win.getByText('E2E Checking')).toBeVisible();
+  await createAccount(win, {
+    name: 'E2E Checking',
+    adapterId: 'chase-credit',
+    starting: '1000.00',
+    startingDate: '2024-01-15',
+  });
 
-  // Import the sample CSV.
-  await win.getByRole('button', { name: 'Import CSV' }).click();
-  await win.getByRole('combobox').first().selectOption({ label: 'E2E Checking' });
-  await win.locator('input[type="file"]').setInputFiles(fixturePath);
-  await win.getByRole('button', { name: 'Preview' }).click();
+  await previewImport(win, { account: 'E2E Checking', file: 'chase-sample.csv' });
   await expect(win.getByText('7 new')).toBeVisible();
-  await win.getByRole('button', { name: /Import \d+ transaction/ }).click();
+  await win.getByTestId('import-commit').click();
   await expect(win.getByText(/Imported 7 transaction/)).toBeVisible();
 
   // Dashboards should now render.
-  await win.getByRole('button', { name: 'Dashboard' }).click();
+  await goto(win, 'dashboard');
   await expect(win.getByRole('heading', { name: 'Net worth over time' })).toBeVisible();
   await expect(win.getByText('Spending by category')).toBeVisible();
   // At least one chart SVG should be present.
@@ -107,13 +79,9 @@ test('create account, import CSV, and see dashboards populate', async () => {
 });
 
 test('maps a credit card and exposes the accessible baseline optimizer workflow', async () => {
-  await win.getByTestId('nav-accounts').click();
-  await win.getByTestId('account-name').fill('E2E Cash Card');
-  await win.getByTestId('account-type').selectOption('credit_card');
-  await win.getByTestId('account-submit').click();
-  await expect(win.getByText('E2E Cash Card')).toBeVisible();
+  await createAccount(win, { name: 'E2E Cash Card', type: 'credit_card' });
 
-  await win.getByTestId('nav-rewards').click();
+  await goto(win, 'rewards');
   await expect(win.getByRole('heading', { name: 'Card optimizer' })).toBeVisible();
   await expect(win.getByText('Run a baseline optimizer')).toBeVisible();
   await expect(win.getByText('Add a custom or legacy card')).toBeVisible();
@@ -127,8 +95,8 @@ test('maps a credit card and exposes the accessible baseline optimizer workflow'
 });
 
 test('marks conditional headline rates with a keyboard-reachable footnote', async () => {
-  await win.getByTestId('nav-rewards').click();
-  await win.getByLabel('Compare another catalog card').check();
+  await goto(win, 'rewards');
+  await setRunGoal(win, 'Compare another catalog card');
 
   // Fidelity's 2% depends on a redemption path, so it carries the marker while
   // the unconditional Active Cash 2% does not.
@@ -138,15 +106,21 @@ test('marks conditional headline rates with a keyboard-reachable footnote', asyn
   await expect(win.getByTestId('product-requirements-wells-fargo-active-cash')).toHaveCount(0);
 
   await fidelityNote.focus();
-  await expect(win.getByText('Eligible Fidelity account open for reward deposits')).toBeVisible();
+  // The same label also appears in the Prerequisites section, so scope the
+  // assertion to the tooltip's own list item rather than matching page-wide.
+  await expect(
+    win
+      .getByRole('listitem')
+      .filter({ hasText: 'Eligible Fidelity account open for reward deposits' }),
+  ).toBeVisible();
 });
 
 test('exposes reward-readiness explanations and local threshold controls', async () => {
-  await win.getByTestId('nav-rewards').click();
+  await goto(win, 'rewards');
   await expect(win.getByRole('heading', { name: 'Reward-readiness inputs' })).toBeVisible();
   await expect(win.getByText(/same local evaluator state as reward runs/i)).toBeVisible();
 
-  await win.getByTestId('nav-settings').click();
+  await goto(win, 'settings');
   await expect(win.getByRole('heading', { name: 'Reward-readiness alerts' })).toBeVisible();
   await expect(win.getByLabel('Reward election alert lead days')).toHaveValue('14');
   await expect(win.getByLabel('Reward cap near threshold percent')).toHaveValue('90');
@@ -154,18 +128,23 @@ test('exposes reward-readiness explanations and local threshold controls', async
 });
 
 test('builds a separate prospective reward-spend scenario', async () => {
-  await win.getByTestId('nav-rewards').click();
-  await win.getByText('Prospective scenario', { exact: true }).click();
+  await goto(win, 'rewards');
+  await setSpendSource(win, 'Prospective scenario');
   await expect(win.getByTestId('prospective-planning')).toBeVisible();
   await expect(
     win.getByText(/historical ledger rows are not mixed into this scenario/i),
   ).toBeVisible();
   await win.getByTestId('build-prospective-projection').click();
   await expect(win.getByText(/Projection: .* dated items/)).toBeVisible();
+
+  // The spend source persists for the life of the page; leaving it on
+  // "prospective" hides the historical workflow every later test needs.
+  await setSpendSource(win, 'Historical ledger');
+  await expect(win.getByTestId('prospective-planning')).toHaveCount(0);
 });
 
 test('imports and reconciles a local issuer reward statement without rewriting catalog state', async () => {
-  await win.getByTestId('nav-rewards').click();
+  await goto(win, 'rewards');
   const accountId = await win.evaluate(async () => {
     const account = (await window.shiso.listAccounts()).find((row) => row.name === 'E2E Cash Card');
     if (!account) throw new Error('E2E Cash Card was not created');
@@ -215,7 +194,7 @@ test('imports and reconciles a local issuer reward statement without rewriting c
 });
 
 test('configures source-backed relationship evidence with visible privacy boundaries', async () => {
-  await win.getByTestId('nav-rewards').click();
+  await goto(win, 'rewards');
   await expect(win.getByText('Relationship and account-specific rewards')).toBeVisible();
   await expect(
     win.getByText(/Relationship balances and offer details stay on this device/),
@@ -224,66 +203,60 @@ test('configures source-backed relationship evidence with visible privacy bounda
     win.getByText(/not a recommendation to move money or increase assets/),
   ).toBeVisible();
 
-  await win.getByLabel('Relationship program').selectOption('bank-of-america-bofa-rewards');
+  // 'Relationship program JSON' further down is a textarea, so match on the
+  // combobox role — the label text alone is ambiguous between the two.
+  await win
+    .getByRole('combobox', { name: /^Relationship program/ })
+    .selectOption('bank-of-america-bofa-rewards');
   await win.getByLabel('Evidence method').selectOption('manual_balance');
   await win.getByLabel('Qualifying balance ($)').fill('30000.00');
   await win.getByLabel('Measurement date').fill('2026-08-13');
   await win.getByRole('button', { name: 'Save relationship evidence' }).click();
 
+  // The save must actually succeed — a failed mutation invalidates the shared
+  // query cache and leaves the whole Rewards page in a loading/error state.
+  await expect(win.getByText(/saveRelationshipProfile|Error:/)).toHaveCount(0);
+
   const profile = win.getByLabel('Relationship profile for optimizer run');
   await expect(profile.locator('option')).toHaveCount(2);
   await profile.selectOption({ index: 1 });
   await win.getByText('Maintain this relationship in the comparison scenario').click();
+
+  // The provenance note lives inside the collapsed "Advanced local terms entry"
+  // disclosure, so it is present but hidden until the summary is opened.
+  await win.getByText('Advanced local terms entry').click();
   await expect(win.getByText(/User-supplied provenance remains visible in results/)).toBeVisible();
 });
 
 test('adds a capped custom legacy card from the optimizer UI', async () => {
-  await win.getByTestId('nav-rewards').click();
+  await goto(win, 'rewards');
   await win.getByPlaceholder('Legacy Bank').fill('E2E Legacy Bank');
   await win.getByPlaceholder('Legacy Cash Card').fill('E2E Legacy Cash Card');
-  await win
-    .locator('label')
-    .filter({ hasText: 'Catch-all rate (%)' })
-    .first()
-    .locator('input')
-    .fill('3');
-  await win
-    .locator('label')
-    .filter({ hasText: 'Annual fee ($)' })
-    .first()
-    .locator('input')
-    .fill('49');
-  await win
-    .locator('label')
-    .filter({ hasText: 'Cap spend ($, optional)' })
-    .first()
-    .locator('input')
-    .fill('50');
-  await win
-    .locator('label')
-    .filter({ hasText: 'Cap period' })
-    .first()
-    .locator('select')
-    .selectOption('calendar_month');
+  await labeled(win, 'Catch-all rate (%)').fill('3');
+  await labeled(win, 'Annual fee ($)').fill('49');
+  await labeled(win, 'Cap spend ($, optional)').fill('50');
+  await labeled(win, 'Cap period', 'select').selectOption('calendar_month');
   await win.getByRole('button', { name: 'Add custom card' }).click();
   await expect(win.getByText('Add a future terms version')).toBeVisible();
   await expect(win.getByLabel(/Custom card/)).toHaveValue(/custom-/);
 });
 
 test('creates and removes a reward-category mapping override', async () => {
-  await win.getByTestId('nav-rewards').click();
+  await goto(win, 'rewards');
   await expect(win.getByText('Reward-category mapping overrides')).toBeVisible();
   await win.getByLabel('Reward category override match value').fill('Amazon grocery delivery');
   await win.getByLabel('Reward category override category').selectOption('groceries');
   await win.getByRole('button', { name: 'Save override' }).click();
-  await expect(win.getByText('amazon grocery delivery')).toBeVisible();
-  await expect(win.getByRole('cell', { name: 'Groceries', exact: true })).toBeVisible();
-  await win.getByRole('button', { name: 'Delete' }).click();
+  const overrideRow = win.getByRole('row').filter({ hasText: 'amazon grocery delivery' });
+  await expect(overrideRow).toBeVisible();
+  await expect(overrideRow.getByRole('cell', { name: 'Groceries', exact: true })).toBeVisible();
+  // Scope the Delete to this row — other sections on the page have their own.
+  await overrideRow.getByRole('button', { name: 'Delete' }).click();
   await expect(win.getByText('No overrides yet.')).toBeVisible();
 });
 
 test('creates and removes an effective-dated category election', async () => {
-  await win.getByTestId('nav-rewards').click();
+  await goto(win, 'rewards');
   await win.getByLabel('Category election key').fill('e2e-quarterly-bonus');
   await win.getByLabel('Category election effective from').fill('2026-01-01');
   await win.getByLabel('Category election effective to').fill('2026-03-31');
@@ -299,28 +272,20 @@ test('creates and removes an effective-dated category election', async () => {
 });
 
 test('previews spend, compares another card, and reruns a saved analysis', async () => {
-  await win.getByTestId('nav-transactions').click();
-  await win.getByTestId('txn-add').click();
-  await win.getByTestId('txn-form-account').selectOption({ label: 'E2E Cash Card' });
-  await win.getByTestId('txn-form-date').fill('2026-08-09');
-  await win.getByTestId('txn-form-amount').fill('-100.00');
-  await win.getByTestId('txn-form-description').fill('E2E optimizer purchase');
-  await win.getByTestId('txn-form-submit').click();
+  await addTransaction(win, {
+    account: 'E2E Cash Card',
+    date: '2026-08-09',
+    amount: '-100.00',
+    description: 'E2E optimizer purchase',
+  });
   await expect(win.getByText('E2E optimizer purchase')).toBeVisible();
 
-  await win.getByTestId('nav-rewards').click();
-  await win.getByText('Compare another catalog card', { exact: true }).click();
-  await expect(win.getByText('Prerequisites')).toBeVisible();
-  await win
-    .locator('label')
-    .filter({ hasText: 'Chase Freedom Unlimited' })
-    .getByRole('checkbox')
-    .uncheck();
-  await win
-    .locator('label')
-    .filter({ hasText: 'Wells Fargo Active Cash' })
-    .getByRole('checkbox')
-    .uncheck();
+  await goto(win, 'rewards');
+  await setRunGoal(win, 'Compare another catalog card');
+  // Exact: the conditional-rate tooltips also say "Answer these under Prerequisites".
+  await expect(win.getByText('Prerequisites', { exact: true })).toBeVisible();
+  await labeled(win, 'Chase Freedom Unlimited', 'input').uncheck();
+  await labeled(win, 'Wells Fargo Active Cash', 'input').uncheck();
   await win.getByRole('button', { name: 'Preview spending' }).click();
   const eligibleMetric = win.getByText('Eligible spend').locator('..');
   await expect(eligibleMetric).toContainText('$100.00');
@@ -336,8 +301,8 @@ test('previews spend, compares another card, and reruns a saved analysis', async
 });
 
 test('captures foreign-spend evidence and local FX assumptions in the Rewards workflow', async () => {
-  await win.getByTestId('nav-rewards').click();
-  await win.getByText('Optimize current mapped cards', { exact: true }).click();
+  await goto(win, 'rewards');
+  await setRunGoal(win, 'Optimize current mapped cards');
   await win.getByRole('button', { name: 'Preview spending' }).click();
 
   await win.getByLabel('Foreign transaction evidence').selectOption({ index: 1 });
@@ -360,7 +325,7 @@ test('captures foreign-spend evidence and local FX assumptions in the Rewards wo
 });
 
 test('editing an imported row preserves its original CSV dedup identity', async () => {
-  await win.getByTestId('nav-transactions').click();
+  await goto(win, 'transactions');
   await win.getByTestId('txn-search').fill('SHELL OIL 555');
   const shellRow = win.getByRole('row').filter({ hasText: 'SHELL OIL 555' });
   await shellRow.getByRole('button', { name: 'edit' }).click();
@@ -372,42 +337,37 @@ test('editing an imported row preserves its original CSV dedup identity', async 
   await win.getByTestId('txn-search').fill('CORRECTED SHELL OIL');
   await expect(win.getByText('CORRECTED SHELL OIL')).toBeVisible();
 
-  await win.getByRole('button', { name: 'Import CSV' }).click();
-  await win.getByTestId('import-account').selectOption({ label: 'E2E Checking' });
-  await win.locator('input[type="file"]').setInputFiles(fixturePath);
-  await win.getByRole('button', { name: 'Preview' }).click();
+  await previewImport(win, { account: 'E2E Checking', file: 'chase-sample.csv' });
   await expect(win.getByText('7 duplicate')).toBeVisible();
   await expect(win.getByTestId('import-commit')).toBeDisabled();
 });
 
 test('import a brokerage CSV and see holdings + realized gains in Investments', async () => {
-  // Create an investment account bound to the Schwab brokerage adapter.
-  await win.getByRole('button', { name: 'Accounts' }).click();
-  await win.getByTestId('account-name').fill('E2E Brokerage');
-  await win.getByTestId('account-type').selectOption('investment');
-  await win.getByRole('combobox').nth(1).selectOption('schwab-brokerage'); // adapter select
-  await win.getByTestId('account-submit').click();
-  await expect(win.getByText('E2E Brokerage')).toBeVisible();
+  await createAccount(win, {
+    name: 'E2E Brokerage',
+    type: 'investment',
+    adapterId: 'schwab-brokerage',
+  });
 
   // Import the Schwab brokerage sample (4 rows: buy, sell, dividend, reinvest).
-  await win.getByRole('button', { name: 'Import CSV' }).click();
-  await win.getByRole('combobox').first().selectOption({ label: 'E2E Brokerage' });
-  await win.getByTestId('import-adapter').selectOption('schwab-brokerage');
-  await win.locator('input[type="file"]').setInputFiles(brokerageFixture);
-  await win.getByRole('button', { name: 'Preview' }).click();
+  await previewImport(win, {
+    account: 'E2E Brokerage',
+    file: 'schwab-brokerage-sample.csv',
+    adapterId: 'schwab-brokerage',
+  });
   await expect(win.getByText('4 new')).toBeVisible();
-  await win.getByRole('button', { name: /Import \d+ transaction/ }).click();
+  await win.getByTestId('import-commit').click();
   await expect(win.getByText(/Imported 4 transaction/)).toBeVisible();
 
   // Investments view should surface the open holding and the realized sale.
-  await win.getByRole('button', { name: 'Investments' }).click();
+  await goto(win, 'investments');
   await expect(win.getByTestId('holding-row-XYZ')).toBeVisible();
   await expect(win.getByTestId('holding-row-ABC')).toBeVisible();
   await expect(win.getByTestId('realized-row-XYZ')).toBeVisible();
 });
 
 test('dated net worth retains prior history across date and account filters', async () => {
-  await win.getByTestId('nav-dashboard').click();
+  await goto(win, 'dashboard');
   await win
     .getByTestId('account-filter')
     .getByRole('button', { name: 'E2E Checking', exact: true })
@@ -427,11 +387,11 @@ test('dated net worth retains prior history across date and account filters', as
 });
 
 test('blocks invalid lot rows and keeps unsupported brokerage actions visible', async () => {
-  await win.getByRole('button', { name: 'Import CSV' }).click();
-  await win.getByTestId('import-account').selectOption({ label: 'E2E Brokerage' });
-  await win.getByTestId('import-adapter').selectOption('schwab-brokerage');
-  await win.locator('input[type="file"]').setInputFiles(validationFixture);
-  await win.getByRole('button', { name: 'Preview' }).click();
+  await previewImport(win, {
+    account: 'E2E Brokerage',
+    file: 'schwab-brokerage-validation-sample.csv',
+    adapterId: 'schwab-brokerage',
+  });
 
   await expect(win.getByText('1 error(s)')).toBeVisible();
   await expect(win.getByText('2 warning(s)')).toBeVisible();
@@ -444,20 +404,20 @@ test('blocks invalid lot rows and keeps unsupported brokerage actions visible', 
 });
 
 test('import and undo a positions snapshot with visible valuation provenance', async () => {
-  await win.getByRole('button', { name: 'Import CSV' }).click();
-  await win.getByRole('button', { name: 'Positions snapshot' }).click();
-  await win.getByTestId('import-account').selectOption({ label: 'E2E Brokerage' });
-  await win.getByTestId('import-adapter').selectOption('schwab-positions');
-  await win.locator('input[type="date"]').fill('2024-03-31');
-  await win.locator('input[type="file"]').setInputFiles(positionsFixture);
-  await win.getByRole('button', { name: 'Preview' }).click();
+  await previewImport(win, {
+    mode: 'positions',
+    account: 'E2E Brokerage',
+    file: 'schwab-positions-sample.csv',
+    adapterId: 'schwab-positions',
+    effectiveDate: '2024-03-31',
+  });
   await expect(win.getByText('2 holdings')).toBeVisible();
   await expect(win.getByText('Complete account value')).toBeVisible();
   await expect(win.getByText(/Account total/)).toContainText('$1,293.84');
   await win.getByRole('button', { name: /Save 2-holding snapshot/ }).click();
   await expect(win.getByText(/Saved a 2-holding positions snapshot/)).toBeVisible();
 
-  await win.getByRole('button', { name: 'Investments' }).click();
+  await goto(win, 'investments');
   await win.getByTestId('inv-account-select').selectOption({ label: 'E2E Brokerage' });
   await expect(win.getByText('Brokerage total')).toBeVisible();
   await expect(win.getByText(/snapshot · 2024-03-31/i).first()).toBeVisible();
@@ -476,16 +436,16 @@ test('exports, mutates, and restores a portable backup through Settings', async 
     });
   }, backupPath);
 
-  await win.getByTestId('nav-settings').click();
+  await goto(win, 'settings');
   await win.getByTestId('data-export').click();
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(17);
+  expect(bundle.version).toBe(18);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 
-  await win.getByTestId('nav-accounts').click();
+  await goto(win, 'accounts');
   await win.getByTestId('account-name').fill('Temporary after backup');
   await win.getByTestId('account-submit').click();
   await expect(win.getByText('Temporary after backup')).toBeVisible();
@@ -496,12 +456,12 @@ test('exports, mutates, and restores a portable backup through Settings', async 
       value: async () => ({ canceled: false, filePaths: [filePath] }),
     });
   }, backupPath);
-  await win.getByTestId('nav-settings').click();
+  await goto(win, 'settings');
   win.once('dialog', (dialog) => dialog.accept());
   await win.getByTestId('data-import').click();
   await expect(win.getByTestId('data-status')).toContainText('Restored from');
 
-  await win.getByTestId('nav-accounts').click();
+  await goto(win, 'accounts');
   await expect(win.getByText('Temporary after backup')).toHaveCount(0);
   await expect(win.getByText('E2E Checking')).toBeVisible();
   await expect(win.getByText('E2E Brokerage')).toBeVisible();

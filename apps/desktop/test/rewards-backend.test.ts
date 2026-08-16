@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDatabase, type ShisoDb } from '../src/main/db/client.js';
 import { createBackend } from '../src/main/backend.js';
+import { EXPORT_VERSION } from '../src/main/backup.js';
 import type { ShisoApi } from '../src/shared/api.js';
 
 describe('credit-card rewards backend', () => {
@@ -644,7 +645,7 @@ describe('credit-card rewards backend', () => {
     const listed = await backend.listRewardCategoryOverrides();
     expect(listed).toHaveLength(2);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     expect(bundle.rewardCategoryOverrides).toHaveLength(2);
 
     await backend.deleteRewardCategoryOverride(updated.id);
@@ -735,7 +736,7 @@ describe('credit-card rewards backend', () => {
       includeCosts: false,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     expect(bundle.rewardCategoryElections).toHaveLength(1);
     const savedRequest = (
       bundle.optimizerRuns?.[0] as { request?: { categoryElections?: unknown[] } }
@@ -950,7 +951,7 @@ describe('credit-card rewards backend', () => {
     expect((await backend.getRewardOptimizerRun(run.id))?.result).toEqual(run.result);
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     expect(bundle.rewardRelationshipProgramVersions).toHaveLength(1);
     expect(bundle.rewardAccountTermsRecords).toHaveLength(1);
     expect(bundle.rewardAccountOffers).toHaveLength(1);
@@ -1095,7 +1096,7 @@ describe('credit-card rewards backend', () => {
     expect(await backend.listRewardAcquisitionProfiles(account.id)).toHaveLength(1);
     expect(await backend.listRewardAcquisitionProfiles()).toHaveLength(1);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     expect(bundle.accountAcquisitionProfiles).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: profile.id, productId: product.id })]),
     );
@@ -1310,7 +1311,7 @@ describe('credit-card rewards backend', () => {
     expect(rerun.id).not.toBe(plan.id);
     expect(rerun.result).toEqual(plan.result);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     expect(bundle.rewardRenewalPlans).toHaveLength(2);
     await backend.deleteRewardRenewalPlan(plan.id);
     await backend.importData(bundle);

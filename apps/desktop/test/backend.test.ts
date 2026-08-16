@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { openDatabase, type ShisoDb } from '../src/main/db/client.js';
 import { createBackend } from '../src/main/backend.js';
+import { EXPORT_VERSION, SUPPORTED_IMPORT_VERSIONS } from '../src/main/backup.js';
 import {
   holdingSnapshotItems,
   holdingSnapshots,
@@ -92,6 +93,116 @@ describe('fixture round-trips', () => {
       expect(result.inserted).toBe(c.expectNew);
     });
   }
+});
+
+/**
+ * Institutions hand out the same export under whatever name the browser picked
+ * — `activity.csv`, `activity (1).csv`. The filename can never be the identity,
+ * so these pin the content-hash behavior for both import paths.
+ */
+describe('re-importing the same file under a different name', () => {
+  const CSV = () => fixture('chase-sample.csv');
+
+  it('reports the earlier import of an identical file and still dedups its rows', async () => {
+    const acct = await account('chase-credit');
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'chase-credit',
+      csvText: CSV(),
+      filename: 'activity.csv',
+    });
+
+    const preview = await backend.previewImport({
+      accountId: acct.id,
+      adapterId: 'chase-credit',
+      csvText: CSV(),
+      filename: 'activity (1).csv',
+    });
+    expect(preview.counts).toEqual({ new: 0, duplicate: 7, review: 0 });
+    expect(preview.fileMatch).toMatchObject({
+      accountId: acct.id,
+      filename: 'activity.csv',
+      sameAccount: true,
+    });
+
+    const result = await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'chase-credit',
+      csvText: CSV(),
+      filename: 'activity (1).csv',
+    });
+    expect(result).toMatchObject({ batchId: null, inserted: 0, duplicates: 7 });
+    expect(await backend.listImportBatches(acct.id)).toHaveLength(1);
+  });
+
+  it('matches a re-download that differs only in line endings or a BOM', async () => {
+    const acct = await account('chase-credit');
+    await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'chase-credit',
+      csvText: CSV(),
+      filename: 'activity.csv',
+    });
+
+    const bom = String.fromCharCode(0xfeff);
+    const reencoded = `${bom}${CSV().replace(/\n/g, '\r\n')}\r\n`;
+    const preview = await backend.previewImport({
+      accountId: acct.id,
+      adapterId: 'chase-credit',
+      csvText: reencoded,
+      filename: 'activity-again.csv',
+    });
+    expect(preview.fileMatch).toMatchObject({ filename: 'activity.csv', sameAccount: true });
+  });
+
+  /**
+   * The case row-level dedup structurally cannot catch: dedup is scoped per
+   * account, so a misfiled export looks entirely new and would double-count.
+   */
+  it('flags a file previously imported into a different account', async () => {
+    const first = await backend.createAccount({
+      name: 'Everyday Checking',
+      adapterId: 'chase-credit',
+      type: 'checking',
+    });
+    const second = await backend.createAccount({
+      name: 'Second Checking',
+      adapterId: 'chase-credit',
+      type: 'checking',
+    });
+    await backend.commitImport({
+      accountId: first.id,
+      adapterId: 'chase-credit',
+      csvText: CSV(),
+      filename: 'activity.csv',
+    });
+
+    const preview = await backend.previewImport({
+      accountId: second.id,
+      adapterId: 'chase-credit',
+      csvText: CSV(),
+      filename: 'activity-copy.csv',
+    });
+    // Every row is genuinely new for this account — the warning is the only signal.
+    expect(preview.counts.new).toBe(7);
+    expect(preview.fileMatch).toMatchObject({
+      accountId: first.id,
+      accountName: 'Everyday Checking',
+      filename: 'activity.csv',
+      sameAccount: false,
+    });
+  });
+
+  it('leaves fileMatch null for a genuinely new file', async () => {
+    const acct = await account('chase-credit');
+    const preview = await backend.previewImport({
+      accountId: acct.id,
+      adapterId: 'chase-credit',
+      csvText: CSV(),
+      filename: 'activity.csv',
+    });
+    expect(preview.fileMatch).toBeNull();
+  });
 });
 
 describe('investment import (brokerage phase step 2)', () => {
@@ -212,7 +323,7 @@ describe('investment import (brokerage phase step 2)', () => {
   it('round-trips securities and investment_transactions through export/import', async () => {
     await importSchwab();
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     expect(bundle.securities).toHaveLength(2);
     expect(bundle.investmentTransactions).toHaveLength(4);
 
@@ -411,6 +522,61 @@ describe('investment import (brokerage phase step 2)', () => {
     ).toBe(15_000_000);
   });
 
+  /**
+   * Snapshots have no row-level dedup behind them, so before content hashing a
+   * renamed re-import silently produced a second snapshot for the same date —
+   * which shadowed the first and made Undo appear to do nothing.
+   */
+  it('reuses the existing snapshot when the same file is saved under a new name', async () => {
+    const acct = await importSchwab();
+    const request = {
+      accountId: acct.id,
+      adapterId: 'schwab-positions',
+      csvText: fixture('schwab-positions-sample.csv'),
+      filename: 'positions.csv',
+      effectiveDate: '2024-03-31',
+    };
+    const first = await backend.commitPositionsImport(request);
+    expect(first).toMatchObject({ inserted: 2, duplicate: false });
+
+    const preview = await backend.previewPositionsImport({
+      ...request,
+      filename: 'positions (1).csv',
+    });
+    expect(preview.fileMatch).toMatchObject({ filename: 'positions.csv', sameAccount: true });
+
+    const second = await backend.commitPositionsImport({
+      ...request,
+      filename: 'positions (1).csv',
+    });
+    expect(second).toMatchObject({ snapshotId: first.snapshotId, inserted: 0, duplicate: true });
+    expect(handle.db.select().from(holdingSnapshots).all()).toHaveLength(1);
+    expect(handle.db.select().from(holdingSnapshotItems).all()).toHaveLength(2);
+
+    // One undo must fully remove it — no stale twin left behind.
+    await backend.undoHoldingSnapshot(first.snapshotId);
+    expect(handle.db.select().from(holdingSnapshots).all()).toHaveLength(0);
+  });
+
+  it('still accepts a genuinely restated snapshot for the same date', async () => {
+    const acct = await importSchwab();
+    const base = {
+      accountId: acct.id,
+      adapterId: 'schwab-positions',
+      csvText: fixture('schwab-positions-sample.csv'),
+      filename: 'positions.csv',
+      effectiveDate: '2024-03-31',
+    };
+    await backend.commitPositionsImport(base);
+    const corrected = await backend.commitPositionsImport({
+      ...base,
+      csvText: base.csvText.replace('"15"', '"20"'),
+      filename: 'positions-corrected.csv',
+    });
+    expect(corrected.duplicate).toBe(false);
+    expect(await backend.listHoldingSnapshots(acct.id)).toHaveLength(2);
+  });
+
   it('refreshes snapshot-only symbols and uses only marks newer than the snapshot', async () => {
     const priced = createBackend(handle.db, {
       priceProviderFactory: fakeFactory({ ABC: 6000, XYZ: 7000 }, '2024-04-01T20:00:00Z'),
@@ -440,6 +606,17 @@ describe('investment import (brokerage phase step 2)', () => {
       valuationSource: 'live',
     });
     expect(report.accountValue).toBe(129_384);
+  });
+
+  /**
+   * `exportData` once kept its own EXPORT_VERSION copy alongside backup.ts's.
+   * Bumping one and not the other made every automatic backup fail at runtime
+   * while the mocked unit tests stayed green, so pin them to the same value.
+   */
+  it('stamps exports with the version createDailyBackup accepts', async () => {
+    const bundle = await backend.exportData();
+    expect(bundle.version).toBe(EXPORT_VERSION);
+    expect(SUPPORTED_IMPORT_VERSIONS.has(bundle.version)).toBe(true);
   });
 
   it('round-trips positions snapshots through the current backup format', async () => {
@@ -1677,7 +1854,7 @@ describe('bills', () => {
     });
 
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     await backend.deleteBill(bill.id);
     expect(await backend.listBills()).toHaveLength(0);
 
@@ -1784,7 +1961,7 @@ describe('alerts', () => {
     expect((await backend.listAlerts()).some((alert) => alert.id === cap!.id)).toBe(true);
     await backend.dismissAlert(cap!.id);
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     expect(bundle.alertDismissals).toEqual(
       expect.arrayContaining([expect.objectContaining({ alertId: cap!.id })]),
     );
@@ -1890,7 +2067,7 @@ describe('attachments', () => {
       data: HELLO,
     });
     const bundle = await backend.exportData();
-    expect(bundle.version).toBe(17);
+    expect(bundle.version).toBe(EXPORT_VERSION);
     expect(bundle.attachments).toHaveLength(1);
 
     await backend.importData(bundle);

@@ -12,6 +12,7 @@ import {
   deriveMerchant,
   detectRecurring,
   saltedContentHash,
+  fileContentHash,
   wouldCreateCycle,
   findCategoryConflict,
   ruleMatcherSchema,
@@ -143,7 +144,7 @@ import {
   transactions,
 } from './db/schema.js';
 import type { PriceProviderFactory } from './prices/types.js';
-import { validateExportBundle } from './backup.js';
+import { EXPORT_VERSION, validateExportBundle } from './backup.js';
 import type {
   AccountDTO,
   AddAttachmentInput,
@@ -167,6 +168,7 @@ import type {
   GoalDTO,
   HoldingSnapshotDTO,
   ImportBatchDTO,
+  ImportFileMatch,
   ImportPreview,
   ImportRequest,
   ImportResult,
@@ -4090,6 +4092,37 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     });
   };
 
+  /**
+   * Find the most recent earlier import of this exact file, searching *every*
+   * account. Scoping it to the selected account would miss the one failure mode
+   * row-level dedup can't cover: the same export committed to the wrong
+   * account, where every row looks new because dedup is per-account by design.
+   */
+  const findImportFileMatch = (
+    hash: string,
+    accountId: number,
+    source: 'transactions' | 'positions',
+  ): ImportFileMatch | null => {
+    if (!hash) return null;
+    const table = source === 'transactions' ? importBatches : holdingSnapshots;
+    const row = db
+      .select({
+        accountId: table.accountId,
+        accountName: accounts.name,
+        filename: table.filename,
+        importedAt: table.importedAt,
+      })
+      .from(table)
+      .innerJoin(accounts, eq(table.accountId, accounts.id))
+      .where(eq(table.contentHash, hash))
+      // Same-account matches first: that is the one the user most likely means,
+      // even when a cross-account misfile happened more recently.
+      .orderBy(sql`${table.accountId} = ${accountId} desc`, desc(table.importedAt), desc(table.id))
+      .get();
+    if (!row) return null;
+    return { ...row, sameAccount: row.accountId === accountId };
+  };
+
   const previewImport = async (req: ImportRequest): Promise<ImportPreview> => {
     const config = resolveAdapterConfig(req.adapterId);
     const { transactions: parsed, errors, warnings } = parseCsv(req.csvText, config);
@@ -4112,6 +4145,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         reason: warning.reason,
       })),
       counts,
+      fileMatch: findImportFileMatch(
+        fileContentHash(req.csvText),
+        req.accountId,
+        'transactions',
+      ),
     };
   };
 
@@ -4167,6 +4205,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           accountId: req.accountId,
           adapterId: req.adapterId,
           filename: req.filename,
+          contentHash: fileContentHash(req.csvText),
           rowCount: toInsert.length,
         })
         .returning({ id: importBatches.id })
@@ -4263,7 +4302,11 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   const listPositionsAdapters = async (): Promise<AdapterDTO[]> =>
     BUILTIN_POSITIONS_ADAPTERS.map((adapter) => ({ ...adapter }));
 
-  const resolvePositionsImport = (req: PositionsImportRequest): PositionsImportPreview => {
+  // Shared by preview and commit; the file-identity lookup is layered on top by
+  // the async preview, so parsing stays free of DB access.
+  const resolvePositionsImport = (
+    req: PositionsImportRequest,
+  ): Omit<PositionsImportPreview, 'fileMatch'> => {
     const adapter = BUILTIN_POSITIONS_ADAPTERS.find((candidate) => candidate.id === req.adapterId);
     if (!adapter) throw new Error(`Unknown positions adapter: ${req.adapterId}`);
     const parsedDate = new Date(`${req.effectiveDate}T00:00:00Z`);
@@ -4285,7 +4328,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   const previewPositionsImport = async (
     req: PositionsImportRequest,
-  ): Promise<PositionsImportPreview> => resolvePositionsImport(req);
+  ): Promise<PositionsImportPreview> => ({
+    ...resolvePositionsImport(req),
+    fileMatch: findImportFileMatch(fileContentHash(req.csvText), req.accountId, 'positions'),
+  });
 
   const commitPositionsImport = async (
     req: PositionsImportRequest,
@@ -4304,6 +4350,25 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       symbols.add(holding.symbol);
     }
 
+    // Saving the same file twice — typically the same export re-downloaded under
+    // a new name — must not create a second snapshot for the statement date.
+    // Point the caller at what already exists instead of writing a twin, which
+    // would shadow the original and make Undo look like it did nothing.
+    const contentHash = fileContentHash(req.csvText);
+    const existing = contentHash
+      ? db
+          .select({ id: holdingSnapshots.id })
+          .from(holdingSnapshots)
+          .where(
+            and(
+              eq(holdingSnapshots.accountId, req.accountId),
+              eq(holdingSnapshots.contentHash, contentHash),
+            ),
+          )
+          .get()
+      : undefined;
+    if (existing) return { snapshotId: existing.id, inserted: 0, duplicate: true };
+
     const snapshotId = db.transaction(() => {
       const [snapshot] = db
         .insert(holdingSnapshots)
@@ -4311,6 +4376,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           accountId: req.accountId,
           adapterId: req.adapterId,
           filename: req.filename.trim(),
+          contentHash,
           effectiveDate: req.effectiveDate,
           cashValue: preview.cashValue,
           accountTotal: preview.accountTotal,
@@ -4333,7 +4399,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       }
       return snapshot!.id;
     });
-    return { snapshotId, inserted: preview.holdings.length };
+    return { snapshotId, inserted: preview.holdings.length, duplicate: false };
   };
 
   const listHoldingSnapshots = async (accountId?: number): Promise<HoldingSnapshotDTO[]> => {
@@ -6203,7 +6269,6 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- data management -----------------------------------------------------
 
-  const EXPORT_VERSION = 17;
   // Versions this build can restore. v1 bundles predate the editable-ledger tables
   // (missing `transactionSplits`/`source` default to empty/'import'); v2 predates
   // `goals`, v3 predates `bills`, v4 predates `attachments`, v5 predates
@@ -6215,7 +6280,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
   // terms, and owned-account offers; v14 adds foreign-spend evidence and local
   // FX-rate assumptions; v15 adds local issuer statement imports and reconciliations;
   // v16 adds immutable renewal-cycle decision analyses; v17 adds local alert
-  // dismissal rows to the portable bundle.
+  // dismissal rows to the portable bundle; v18 adds import/snapshot content
+  // hashes so a renamed re-import can be recognized.
   const exportData = async (): Promise<ExportBundle> => ({
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),

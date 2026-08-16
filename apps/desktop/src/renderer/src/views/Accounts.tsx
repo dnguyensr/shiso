@@ -132,6 +132,7 @@ export default function Accounts() {
             <Field label="CSV adapter">
               <select
                 className={inputClass}
+                data-testid="account-adapter"
                 value={form.adapterId}
                 onChange={(e) => patch({ adapterId: e.target.value })}
               >

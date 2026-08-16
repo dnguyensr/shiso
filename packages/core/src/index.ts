@@ -19,7 +19,13 @@ export {
   type DateRangePreset,
 } from './dateRange.js';
 // Hashing / normalization
-export { fnv1a64, normalizeDescription, contentHash, saltedContentHash } from './hash.js';
+export {
+  fnv1a64,
+  normalizeDescription,
+  contentHash,
+  saltedContentHash,
+  fileContentHash,
+} from './hash.js';
 // Merchant normalization
 export { deriveMerchant } from './merchant.js';
 // Recurring detection

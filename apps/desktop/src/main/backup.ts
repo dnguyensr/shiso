@@ -53,9 +53,18 @@ import {
 } from './db/schema.js';
 import type { ExportBundle } from '../shared/api.js';
 
-const EXPORT_VERSION = 17;
+/**
+ * Version stamped on every bundle this build writes, and the single source of
+ * truth for it — `backend.exportData` imports this rather than keeping its own
+ * copy. It used to declare a duplicate constant, and bumping only one of the
+ * two made `createDailyBackup` reject the very bundles the app produced.
+ *
+ * 18 adds import_batches.content_hash / holding_snapshots.content_hash. Both
+ * carry a NOT NULL DEFAULT '', so older bundles that omit them still restore.
+ */
+export const EXPORT_VERSION = 18;
 export const SUPPORTED_IMPORT_VERSIONS = new Set([
-  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
 ]);
 
 type BundleTable = Exclude<keyof ExportBundle, 'version' | 'exportedAt'>;

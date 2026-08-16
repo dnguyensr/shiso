@@ -662,11 +662,19 @@ export interface PositionsImportPreview {
   cashValue: number | null;
   accountTotal: number | null;
   completeness: 'complete' | 'securities_only';
+  /** The most recent prior import of this exact file, if any. */
+  fileMatch: ImportFileMatch | null;
 }
 
 export interface PositionsImportResult {
   snapshotId: number;
   inserted: number;
+  /**
+   * True when this exact file was already saved for this account: nothing was
+   * written and `snapshotId` points at the existing snapshot. Unlike
+   * transactions, snapshots have no row-level dedup to fall back on.
+   */
+  duplicate: boolean;
 }
 
 export interface HoldingSnapshotDTO {
@@ -675,6 +683,7 @@ export interface HoldingSnapshotDTO {
   accountName: string;
   adapterId: string;
   filename: string;
+  contentHash: string;
   effectiveDate: string;
   importedAt: string;
   cashValue: number | null;
@@ -907,11 +916,29 @@ export interface ImportPreviewRow {
   reason: string;
 }
 
+/**
+ * An earlier import whose file *contents* match the one being previewed, found
+ * by content hash rather than filename. Row-level dedup already makes a
+ * same-account re-import a no-op, so the value here is naming it ("you already
+ * imported this on Aug 14 as activity.csv") and — the case dedup cannot see —
+ * catching a file about to land on the wrong account.
+ */
+export interface ImportFileMatch {
+  accountId: number;
+  accountName: string;
+  filename: string;
+  importedAt: string;
+  /** False when the earlier import landed on a *different* account. */
+  sameAccount: boolean;
+}
+
 export interface ImportPreview {
   rows: ImportPreviewRow[];
   errors: { sourceLine: number; reason: string }[];
   warnings: { sourceLine: number; reason: string }[];
   counts: { new: number; duplicate: number; review: number };
+  /** The most recent prior import of this exact file, if any. */
+  fileMatch: ImportFileMatch | null;
 }
 
 export interface ImportResult {
@@ -928,6 +955,7 @@ export interface ImportBatchDTO {
   accountId: number;
   adapterId: string | null;
   filename: string;
+  contentHash: string;
   importedAt: string;
   rowCount: number;
 }

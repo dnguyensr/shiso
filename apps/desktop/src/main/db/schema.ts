@@ -54,18 +54,29 @@ export const categories = sqliteTable('categories', {
     .default('expense'),
 });
 
-export const importBatches = sqliteTable('import_batches', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  accountId: integer('account_id')
-    .notNull()
-    .references(() => accounts.id, { onDelete: 'cascade' }),
-  adapterId: text('adapter_id'),
-  filename: text('filename').notNull().default(''),
-  importedAt: text('imported_at')
-    .notNull()
-    .default(sql`(datetime('now'))`),
-  rowCount: integer('row_count').notNull().default(0),
-});
+export const importBatches = sqliteTable(
+  'import_batches',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    adapterId: text('adapter_id'),
+    filename: text('filename').notNull().default(''),
+    // Hash of the file's *contents* (see fileContentHash). The filename can't
+    // identify a re-import — institutions hand out `activity (1).csv` for the
+    // same export — so this is what spots a file already imported here or,
+    // more usefully, onto the wrong account. Empty for pre-migration-22 rows.
+    contentHash: text('content_hash').notNull().default(''),
+    importedAt: text('imported_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    rowCount: integer('row_count').notNull().default(0),
+  },
+  (t) => ({
+    byContentHash: index('idx_import_batches_content_hash').on(t.contentHash),
+  }),
+);
 
 export const transactions = sqliteTable(
   'transactions',
@@ -307,6 +318,10 @@ export const holdingSnapshots = sqliteTable(
       .references(() => accounts.id, { onDelete: 'cascade' }),
     adapterId: text('adapter_id').notNull(),
     filename: text('filename').notNull().default(''),
+    // See the note on importBatches.contentHash. Snapshots need this more than
+    // transactions do: they have no row-level dedup behind them, so without it
+    // a renamed re-import silently creates a twin for the same statement date.
+    contentHash: text('content_hash').notNull().default(''),
     effectiveDate: text('effective_date').notNull(),
     importedAt: text('imported_at')
       .notNull()
@@ -319,6 +334,7 @@ export const holdingSnapshots = sqliteTable(
   },
   (t) => ({
     byAccountDate: index('idx_holding_snapshots_account_date').on(t.accountId, t.effectiveDate),
+    byContentHash: index('idx_holding_snapshots_content_hash').on(t.contentHash),
   }),
 );
 

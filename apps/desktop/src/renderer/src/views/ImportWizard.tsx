@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Field, PageHeader, Empty, inputClass } from '../components/ui';
 import { useAppStore } from '../store';
-import type { ImportPreview, PositionsImportPreview } from '../../../shared/api';
+import type { ImportFileMatch, ImportPreview, PositionsImportPreview } from '../../../shared/api';
 
 export default function ImportWizard() {
   const qc = useQueryClient();
@@ -99,7 +99,11 @@ export default function ImportWizard() {
   const doPositionsCommit = useMutation({
     mutationFn: () => api.commitPositionsImport(positionsRequest()),
     onSuccess: (result) => {
-      setCommitted(`Saved a ${result.inserted}-holding positions snapshot dated ${effectiveDate}.`);
+      setCommitted(
+        result.duplicate
+          ? `This file was already saved for this account — kept the existing snapshot instead of adding a duplicate.`
+          : `Saved a ${result.inserted}-holding positions snapshot dated ${effectiveDate}.`,
+      );
       setPositionsPreview(null);
       qc.invalidateQueries();
     },
@@ -123,6 +127,7 @@ export default function ImportWizard() {
   }
 
   const ready = accountId != null && !!effectiveAdapter && csvText.trim().length > 0;
+  const fileMatch = preview?.fileMatch ?? positionsPreview?.fileMatch ?? null;
   const availableAccounts =
     mode === 'positions' ? (accounts.data ?? []).filter((candidate) => candidate.type === 'investment') : accounts.data ?? [];
 
@@ -135,6 +140,7 @@ export default function ImportWizard() {
           <button
             key={value}
             type="button"
+            data-testid={`import-mode-${value}`}
             className={`rounded-md px-3 py-1.5 text-sm font-medium ${
               mode === value
                 ? 'bg-emerald-600 text-white'
@@ -339,6 +345,7 @@ export default function ImportWizard() {
             {!preview && !positionsPreview && !committed && (
               <Empty title="Nothing to preview" hint="Pick a file and click Preview." />
             )}
+            {fileMatch && <FileMatchNotice match={fileMatch} mode={mode} />}
             {mode === 'transactions' && preview && (
               <div>
                 <div className="mb-3 flex gap-4 text-sm">
@@ -497,6 +504,49 @@ export default function ImportWizard() {
             )}
           </Card>
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Names a file the user has already imported, matched on contents rather than
+ * filename. The cross-account case is the loud one: per-account dedup can't see
+ * it, so every row looks new and committing would double-count.
+ */
+function FileMatchNotice({
+  match,
+  mode,
+}: {
+  match: ImportFileMatch;
+  mode: 'transactions' | 'positions';
+}) {
+  const when = match.importedAt.slice(0, 10);
+  const asName = match.filename ? ` as “${match.filename}”` : '';
+  return (
+    <div
+      data-testid="import-file-match"
+      className={`mb-4 rounded-lg px-4 py-3 text-sm ${
+        match.sameAccount
+          ? 'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-200'
+          : 'bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-200'
+      }`}
+    >
+      {match.sameAccount ? (
+        <>
+          You already imported this exact file into this account on {when}
+          {asName}.{' '}
+          {mode === 'positions'
+            ? 'Saving again will reuse that snapshot rather than creating a second one.'
+            : 'Its rows are already here, so they show below as duplicates.'}
+        </>
+      ) : (
+        <>
+          <strong>This file was imported into a different account.</strong> It went to{' '}
+          {match.accountName} on {when}
+          {asName}. Duplicate detection is per-account, so importing it here would double-count —
+          check the account selection before continuing.
+        </>
       )}
     </div>
   );

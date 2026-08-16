@@ -28,6 +28,20 @@ export function contentHash(postedDate: string, amountMinor: number, normalizedD
 }
 
 /**
+ * Stable identity for an imported file's *contents*, independent of its name.
+ * Institutions hand the same export out as `activity.csv`, `activity (1).csv`,
+ * `Chase_2024.csv`, … so the filename can never tell a re-import from a new
+ * one. Normalizes away a leading BOM, CRLF/CR line endings, and trailing blank
+ * lines so a re-download that differs only in encoding still matches.
+ */
+export function fileContentHash(text: string): string {
+  const BOM = String.fromCharCode(0xfeff);
+  const body = text.startsWith(BOM) ? text.slice(BOM.length) : text;
+  const normalized = body.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+  return fnv1a64(normalized);
+}
+
+/**
  * Content hash for a hand-entered or edited transaction. A caller-supplied salt
  * (e.g. a uuid) makes the hash unique so these rows never collide on the
  * (account, content_hash) dedup index — duplicate manual entries are allowed and
