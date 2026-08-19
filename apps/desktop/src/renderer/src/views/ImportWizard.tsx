@@ -3,7 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, formatCurrency } from '../api';
 import { Button, Card, Field, PageHeader, Empty, inputClass } from '../components/ui';
 import { useAppStore } from '../store';
-import type { ImportFileMatch, ImportPreview, PositionsImportPreview } from '../../../shared/api';
+import type {
+  BalanceAssertionDTO,
+  ImportFileMatch,
+  ImportPreview,
+  PositionsImportPreview,
+} from '../../../shared/api';
 
 export default function ImportWizard() {
   const qc = useQueryClient();
@@ -27,6 +32,7 @@ export default function ImportWizard() {
   const [positionsPreview, setPositionsPreview] = useState<PositionsImportPreview | null>(null);
   const [effectiveDate, setEffectiveDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [committed, setCommitted] = useState<string | null>(null);
+  const [balanceCheck, setBalanceCheck] = useState<BalanceAssertionDTO | null>(null);
 
   const account = accounts.data?.find((a) => a.id === accountId) ?? null;
   // Precedence: an explicit override for this session, then the adapter last used
@@ -75,6 +81,7 @@ export default function ImportWizard() {
           r.errors ? `, ${r.errors} row(s) skipped due to errors` : ''
         }${r.warnings ? `, ${r.warnings} warning(s)` : ''}.`,
       );
+      setBalanceCheck(r.balanceCheck ?? null);
       setPreview(null);
       qc.invalidateQueries();
     },
@@ -325,6 +332,37 @@ export default function ImportWizard() {
                 data-testid="import-committed"
               >
                 {committed}
+              </div>
+            )}
+            {/* Free reconciliation: the file's own balance column against the
+                ledger. Reported, never acted on — what to do about a gap is the
+                user's call. */}
+            {balanceCheck && (
+              <div
+                className={`mb-4 rounded-lg px-4 py-3 text-sm ${
+                  balanceCheck.status === 'balanced'
+                    ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
+                    : 'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100'
+                }`}
+                data-testid="import-balance-check"
+              >
+                {balanceCheck.status === 'balanced' ? (
+                  <>
+                    Balance check ✓ — your bank and Shiso both say{' '}
+                    <strong>{formatCurrency(balanceCheck.assertedBalance)}</strong> on{' '}
+                    {balanceCheck.asOfDate}.
+                  </>
+                ) : (
+                  <>
+                    Balance check — your file says{' '}
+                    <strong>{formatCurrency(balanceCheck.assertedBalance)}</strong> on{' '}
+                    {balanceCheck.asOfDate}, but Shiso computes{' '}
+                    <strong>{formatCurrency(balanceCheck.computedBalance)}</strong>, a difference of{' '}
+                    <strong>{formatCurrency(balanceCheck.delta)}</strong>. This usually means an
+                    earlier statement has not been imported, or the account&rsquo;s starting balance
+                    needs setting.
+                  </>
+                )}
               </div>
             )}
             {doPreview.isError && (

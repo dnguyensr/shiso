@@ -1051,7 +1051,42 @@ export const investmentTransactions = sqliteTable(
   }),
 );
 
+/**
+ * A dated "this account really held $X" record — from a statement, the balance
+ * column of an imported CSV, or physically counting cash. Append-only: a
+ * correction is a new row rather than an update, so what was asserted when stays
+ * auditable. `computedBalance` freezes what the ledger said at the time, which is
+ * what makes a later drift visible.
+ */
+export const balanceAssertions = sqliteTable(
+  'balance_assertions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    asOfDate: text('as_of_date').notNull(),
+    assertedBalance: integer('asserted_balance').notNull(),
+    computedBalance: integer('computed_balance').notNull(),
+    source: text('source', { enum: ['statement', 'csv_balance_column', 'manual'] })
+      .notNull()
+      .default('manual'),
+    adjustmentTxnId: integer('adjustment_txn_id').references(() => transactions.id, {
+      onDelete: 'set null',
+    }),
+    notes: text('notes').notNull().default(''),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    byAccountDate: index('idx_balance_assertions_account_date').on(t.accountId, t.asOfDate),
+  }),
+);
+
 export type Account = typeof accounts.$inferSelect;
+export type BalanceAssertion = typeof balanceAssertions.$inferSelect;
+export type NewBalanceAssertion = typeof balanceAssertions.$inferInsert;
 export type NewAccount = typeof accounts.$inferInsert;
 export type Transaction = typeof transactions.$inferSelect;
 export type NewTransaction = typeof transactions.$inferInsert;

@@ -299,3 +299,38 @@ export function singleCurrency(accounts: readonly { currency: string }[]): strin
   const first = accounts[0]!.currency || 'USD';
   return accounts.every((a) => (a.currency || 'USD') === first) ? first : null;
 }
+
+// ---- reconciliation --------------------------------------------------------
+
+/**
+ * `balanced` — the ledger agrees with the authority.
+ * `short`    — the ledger says less than reality; money arrived that isn't recorded.
+ * `over`     — the ledger says more than reality; money left that isn't recorded.
+ */
+export type ReconcileStatus = 'balanced' | 'short' | 'over';
+
+export interface Reconciliation {
+  computed: number;
+  asserted: number;
+  /** `asserted - computed`: the amount an adjustment would have to add. */
+  delta: number;
+  status: ReconcileStatus;
+}
+
+/**
+ * Compare what the ledger computed against what an authority says is true.
+ *
+ * Deliberately free of any opinion about *why* they differ, because the answer
+ * depends on the account: for a bank account a gap means the ledger is wrong
+ * (a missed import), while for a wallet it means the ledger is incomplete (cash
+ * spent without recording it). Callers apply that meaning; this only measures.
+ */
+export function reconcile(computed: number, asserted: number): Reconciliation {
+  const delta = asserted - computed;
+  return {
+    computed,
+    asserted,
+    delta,
+    status: delta === 0 ? 'balanced' : delta > 0 ? 'short' : 'over',
+  };
+}

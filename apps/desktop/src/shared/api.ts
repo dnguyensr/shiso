@@ -58,6 +58,8 @@ import type {
   LiquidityTier,
   BalanceSummary,
   BalancePoint,
+  Reconciliation,
+  ReconcileStatus,
 } from '@shiso/core';
 
 export type {
@@ -121,6 +123,48 @@ export type BalanceSummaryDTO = BalanceSummary;
 
 /** One day's closing balance for an account. */
 export type BalancePointDTO = BalancePoint;
+
+/** Where a balance assertion's authoritative number came from. */
+export type BalanceAssertionSource = 'statement' | 'csv_balance_column' | 'manual';
+
+/**
+ * A dated record of what an account really held, and what the ledger thought at
+ * the time. Append-only — a correction is a new row, never an edit.
+ */
+export interface BalanceAssertionDTO {
+  id: number;
+  accountId: number;
+  asOfDate: string;
+  /** What the authority says the balance was, signed minor units. */
+  assertedBalance: number;
+  /** What the ledger computed when the assertion was recorded. */
+  computedBalance: number;
+  source: BalanceAssertionSource;
+  /** The adjustment transaction created to close the gap, if one was. */
+  adjustmentTxnId: number | null;
+  notes: string;
+  createdAt: string;
+  /** `assertedBalance - computedBalance`. */
+  delta: number;
+  status: ReconcileStatus;
+}
+
+export interface ReconcileAccountInput {
+  accountId: number;
+  asOfDate: string;
+  /** What the account really held, signed minor units. */
+  assertedBalance: number;
+  /** Post a transaction to make the ledger agree. Defaults to false. */
+  createAdjustment?: boolean;
+  /** Override the category the adjustment lands in. */
+  categoryId?: number;
+  source?: BalanceAssertionSource;
+  notes?: string;
+}
+
+export interface ReconcileResultDTO extends Reconciliation {
+  assertion: BalanceAssertionDTO;
+}
 
 export interface CreateAccountInput {
   name: string;
@@ -978,6 +1022,11 @@ export interface ImportResult {
   review: number;
   errors: number;
   warnings: number;
+  /** Set when the file carried the institution's own balance column: what it
+   * said the balance was, and whether the ledger agrees. Null when the file had
+   * no balance column, the newest date was ambiguous, or the same evidence was
+   * already recorded. */
+  balanceCheck?: BalanceAssertionDTO | null;
 }
 
 export interface ImportBatchDTO {
@@ -1144,6 +1193,7 @@ export interface InvestmentReportDTO {
 export interface ExportBundle {
   version: number;
   exportedAt: string;
+  balanceAssertions: unknown[];
   accounts: unknown[];
   adapters: unknown[];
   categories: unknown[];
@@ -1206,6 +1256,11 @@ export interface ShisoApi {
     accountId: number,
     range?: { from?: string; to?: string },
   ): Promise<BalancePointDTO[]>;
+  /** Record what an account really held on a date, optionally posting an
+   * adjustment so the ledger agrees. */
+  reconcileAccount(input: ReconcileAccountInput): Promise<ReconcileResultDTO>;
+  /** Assertion history for an account, newest first. */
+  listBalanceAssertions(accountId: number): Promise<BalanceAssertionDTO[]>;
 
   // Credit-card rewards optimizer
   /** List the versioned reward catalog, optionally filtered by issuer/name/slug. */
@@ -1470,6 +1525,8 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'deleteAccount',
   'balanceSummary',
   'accountBalanceHistory',
+  'reconcileAccount',
+  'listBalanceAssertions',
   'listRewardProducts',
   'createCustomRewardProduct',
   'createCustomRewardProductVersion',

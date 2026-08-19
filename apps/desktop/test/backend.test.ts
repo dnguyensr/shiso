@@ -2423,7 +2423,7 @@ describe('account balances', () => {
     expect(page.rows[0]!.runningBalance).toBe(7_000);
   });
 
-  it('keeps each account independent in the batch balance pass', async () => {
+  it('keeps each account independent in the batch balance pass (regression)', async () => {
     const a = await backend.createAccount({ name: 'A', startingBalance: 10_000 });
     await backend.createAccount({ name: 'B', startingBalance: 20_000 });
     await post(a.id, '2024-01-02', -5_000);
@@ -2431,6 +2431,286 @@ describe('account balances', () => {
     const byName = new Map((await backend.listAccounts()).map((x) => [x.name, x]));
     expect(byName.get('A')!.balance).toBe(5_000);
     expect(byName.get('B')!.balance).toBe(20_000);
+  });
+});
+
+describe('reconciliation', () => {
+  const post = (accountId: number, postedDate: string, amount: number) =>
+    backend.createTransaction({ accountId, postedDate, amount, description: 'x' });
+
+  it('records an assertion that matches the ledger', async () => {
+    const acct = await backend.createAccount({ name: 'Bank', startingBalance: 100_000 });
+    await post(acct.id, '2024-01-02', -10_000);
+
+    const result = await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 90_000,
+    });
+    expect(result.status).toBe('balanced');
+    expect(result.delta).toBe(0);
+    expect(result.assertion.adjustmentTxnId).toBeNull();
+  });
+
+  it('measures a gap without changing anything when no adjustment is asked for', async () => {
+    const acct = await backend.createAccount({ name: 'Bank', startingBalance: 100_000 });
+
+    const result = await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 82_000,
+    });
+    expect(result.status).toBe('over');
+    expect(result.delta).toBe(-18_000);
+    expect(result.assertion.adjustmentTxnId).toBeNull();
+
+    // The ledger is untouched — an assertion is evidence, not a correction.
+    const listed = (await backend.listAccounts()).find((a) => a.id === acct.id)!;
+    expect(listed.balance).toBe(100_000);
+  });
+
+  it('files a bank adjustment as a transfer so it never distorts spending', async () => {
+    const acct = await backend.createAccount({
+      name: 'Bank',
+      type: 'checking',
+      startingBalance: 100_000,
+    });
+
+    const result = await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 82_000,
+      createAdjustment: true,
+    });
+    expect(result.assertion.adjustmentTxnId).not.toBeNull();
+
+    const page = await backend.listTransactions({ accountIds: [acct.id] });
+    const adj = page.rows.find((r) => r.id === result.assertion.adjustmentTxnId)!;
+    expect(adj.amount).toBe(-18_000);
+    expect(adj.isTransfer).toBe(true);
+    expect(adj.source).toBe('manual');
+
+    const cats = await backend.listCategories();
+    expect(cats.find((c) => c.id === adj.categoryId)).toMatchObject({
+      name: 'Adjustment',
+      kind: 'transfer',
+    });
+
+    // The ledger now agrees with reality.
+    const listed = (await backend.listAccounts()).find((a) => a.id === acct.id)!;
+    expect(listed.balance).toBe(82_000);
+  });
+
+  it('files a wallet shortfall as real spending, not a transfer', async () => {
+    const wallet = await backend.createAccount({
+      name: 'Wallet',
+      type: 'cash',
+      startingBalance: 22_000,
+    });
+
+    // Counted $40 against a ledger saying $220 — $180 of cash really was spent.
+    const result = await backend.reconcileAccount({
+      accountId: wallet.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 4_000,
+      createAdjustment: true,
+    });
+    expect(result.delta).toBe(-18_000);
+
+    const page = await backend.listTransactions({ accountIds: [wallet.id] });
+    const adj = page.rows.find((r) => r.id === result.assertion.adjustmentTxnId)!;
+    expect(adj.isTransfer).toBe(false);
+
+    const cats = await backend.listCategories();
+    expect(cats.find((c) => c.id === adj.categoryId)).toMatchObject({
+      name: 'Cash spending',
+      kind: 'expense',
+    });
+  });
+
+  it('files a wallet surplus as income', async () => {
+    const wallet = await backend.createAccount({
+      name: 'Wallet',
+      type: 'cash',
+      startingBalance: 4_000,
+    });
+    const result = await backend.reconcileAccount({
+      accountId: wallet.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 22_000,
+      createAdjustment: true,
+    });
+    expect(result.delta).toBe(18_000);
+
+    const cats = await backend.listCategories();
+    const page = await backend.listTransactions({ accountIds: [wallet.id] });
+    const adj = page.rows.find((r) => r.id === result.assertion.adjustmentTxnId)!;
+    expect(cats.find((c) => c.id === adj.categoryId)).toMatchObject({
+      name: 'Cash income',
+      kind: 'income',
+    });
+  });
+
+  it('reuses a category it already created rather than making twins', async () => {
+    const acct = await backend.createAccount({ name: 'Bank', startingBalance: 100_000 });
+    const before = (await backend.listCategories()).length;
+
+    await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 90_000,
+      createAdjustment: true,
+    });
+    const after = (await backend.listCategories()).length;
+    expect(after).toBe(before + 1);
+
+    await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-02-28',
+      assertedBalance: 80_000,
+      createAdjustment: true,
+    });
+    expect((await backend.listCategories()).length).toBe(after);
+  });
+
+  it('does not hijack a same-named category of a different kind', async () => {
+    const acct = await backend.createAccount({ name: 'Bank', startingBalance: 100_000 });
+    // A user who already has an *expense* "Adjustment" must keep it separate
+    // from the transfer-kind one reconciliation needs.
+    const mine = await backend.createCategory({ name: 'Adjustment', kind: 'expense' });
+
+    const result = await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 90_000,
+      createAdjustment: true,
+    });
+    const page = await backend.listTransactions({ accountIds: [acct.id] });
+    const adj = page.rows.find((r) => r.id === result.assertion.adjustmentTxnId)!;
+    expect(adj.categoryId).not.toBe(mine.id);
+
+    const cats = await backend.listCategories();
+    expect(cats.find((c) => c.id === adj.categoryId)!.kind).toBe('transfer');
+  });
+
+  it('honours an explicit category override', async () => {
+    const wallet = await backend.createAccount({
+      name: 'Wallet',
+      type: 'cash',
+      startingBalance: 10_000,
+    });
+    const cats = await backend.listCategories();
+    const groceries = cats.find((c) => c.name === 'Groceries')!;
+
+    const result = await backend.reconcileAccount({
+      accountId: wallet.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 6_000,
+      createAdjustment: true,
+      categoryId: groceries.id,
+    });
+    const page = await backend.listTransactions({ accountIds: [wallet.id] });
+    const adj = page.rows.find((r) => r.id === result.assertion.adjustmentTxnId)!;
+    expect(adj.categoryId).toBe(groceries.id);
+  });
+
+  it('keeps assertions append-only, newest first', async () => {
+    const acct = await backend.createAccount({ name: 'Bank', startingBalance: 100_000 });
+    await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 90_000,
+    });
+    await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-02-29',
+      assertedBalance: 80_000,
+    });
+
+    const history = await backend.listBalanceAssertions(acct.id);
+    expect(history).toHaveLength(2);
+    expect(history[0]!.asOfDate).toBe('2024-02-29');
+    expect(history[1]!.asOfDate).toBe('2024-01-31');
+  });
+
+  it('rejects an unknown account', async () => {
+    await expect(
+      backend.reconcileAccount({ accountId: 9999, asOfDate: '2024-01-31', assertedBalance: 0 }),
+    ).rejects.toThrow(/Unknown account/);
+  });
+});
+
+describe('balance check on import', () => {
+  it("turns the CSV's own balance column into an assertion", async () => {
+    // BofA's fixture carries a "Running Bal." column; its newest row is
+    // 03/09/2024 closing at 2,400.70.
+    const acct = await backend.createAccount({
+      name: 'BofA',
+      adapterId: 'bofa-bank',
+      type: 'checking',
+      startingBalance: 0,
+    });
+    const result = await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'bofa-bank',
+      csvText: fixture('bofa-bank-sample.csv'),
+      filename: 'bofa-bank-sample.csv',
+    });
+
+    expect(result.balanceCheck).not.toBeNull();
+    expect(result.balanceCheck).toMatchObject({
+      asOfDate: '2024-03-09',
+      assertedBalance: 240_070,
+      source: 'csv_balance_column',
+    });
+    // Starting balance was 0, so the ledger is short by the opening balance the
+    // statement implies — exactly the drift this is meant to surface.
+    expect(result.balanceCheck!.computedBalance).toBe(140_070);
+    expect(result.balanceCheck!.status).toBe('short');
+    // Evidence only: importing never silently adjusts the ledger.
+    expect(result.balanceCheck!.adjustmentTxnId).toBeNull();
+  });
+
+  it('agrees when the starting balance is right', async () => {
+    const acct = await backend.createAccount({
+      name: 'BofA',
+      adapterId: 'bofa-bank',
+      startingBalance: 100_000, // the statement's opening balance
+    });
+    const result = await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'bofa-bank',
+      csvText: fixture('bofa-bank-sample.csv'),
+      filename: 'bofa-bank-sample.csv',
+    });
+    expect(result.balanceCheck!.status).toBe('balanced');
+    expect(result.balanceCheck!.delta).toBe(0);
+  });
+
+  it('says nothing when the file has no balance column', async () => {
+    const acct = await backend.createAccount({ name: 'Chase', adapterId: 'chase-credit' });
+    const result = await backend.commitImport({
+      accountId: acct.id,
+      adapterId: 'chase-credit',
+      csvText: fixture('chase-sample.csv'),
+      filename: 'chase-sample.csv',
+    });
+    expect(result.balanceCheck ?? null).toBeNull();
+  });
+
+  it('does not stack identical evidence when the same file is re-imported', async () => {
+    const acct = await backend.createAccount({ name: 'BofA', adapterId: 'bofa-bank' });
+    const req = {
+      accountId: acct.id,
+      adapterId: 'bofa-bank',
+      csvText: fixture('bofa-bank-sample.csv'),
+      filename: 'bofa-bank-sample.csv',
+    };
+    await backend.commitImport(req);
+    const second = await backend.commitImport({ ...req, filename: 'bofa-bank-sample (1).csv' });
+
+    expect(second.balanceCheck ?? null).toBeNull();
+    expect(await backend.listBalanceAssertions(acct.id)).toHaveLength(1);
   });
 });
 

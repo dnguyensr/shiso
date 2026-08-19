@@ -32,6 +32,7 @@ import {
   rewardStatementReconciliations,
   rewardRenewalPlans,
   alertDismissals,
+  balanceAssertions,
   catalogSources,
   optimizerRuns,
   paymentProducts,
@@ -61,10 +62,11 @@ import type { ExportBundle } from '../shared/api.js';
  *
  * 18 adds import_batches.content_hash / holding_snapshots.content_hash. Both
  * carry a NOT NULL DEFAULT '', so older bundles that omit them still restore.
+ * 19 adds balance_assertions; bundles at 18 and below restore it empty.
  */
-export const EXPORT_VERSION = 18;
+export const EXPORT_VERSION = 19;
 export const SUPPORTED_IMPORT_VERSIONS = new Set([
-  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
 ]);
 
 type BundleTable = Exclude<keyof ExportBundle, 'version' | 'exportedAt'>;
@@ -123,6 +125,7 @@ const BUNDLE_TABLES = [
   ['optimizerRuns', optimizerRuns, 9],
   ['rewardCategoryOverrides', rewardCategoryOverrides, 10],
   ['rewardCategoryElections', rewardCategoryElections, 11],
+  ['balanceAssertions', balanceAssertions, 19],
 ] as const satisfies readonly (readonly [BundleTable, unknown, number])[];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

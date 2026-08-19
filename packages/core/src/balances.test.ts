@@ -6,6 +6,7 @@ import {
   isLiability,
   isSpendableTier,
   liquidityTier,
+  reconcile,
   singleCurrency,
 } from './balances.js';
 
@@ -293,6 +294,40 @@ describe('balanceSummary', () => {
   it('defaults a blank currency to USD rather than creating an empty bucket', () => {
     const summary = balanceSummary([{ type: 'checking', currency: '', balance: 100 }]);
     expect(summary.currencies).toEqual(['USD']);
+  });
+});
+
+describe('reconcile', () => {
+  it('reports a match', () => {
+    expect(reconcile(421_055, 421_055)).toEqual({
+      computed: 421_055,
+      asserted: 421_055,
+      delta: 0,
+      status: 'balanced',
+    });
+  });
+
+  it('reports short when reality holds more than the ledger says', () => {
+    const r = reconcile(100_000, 118_000);
+    expect(r.delta).toBe(18_000);
+    expect(r.status).toBe('short');
+  });
+
+  it('reports over when the ledger says more than reality', () => {
+    const r = reconcile(220_00, 40_00);
+    expect(r.delta).toBe(-18_000);
+    expect(r.status).toBe('over');
+  });
+
+  it('gives a delta that closes the gap when added', () => {
+    const r = reconcile(50_000, 62_500);
+    expect(r.computed + r.delta).toBe(r.asserted);
+  });
+
+  it('handles negative balances on both sides', () => {
+    const r = reconcile(-60_000, -75_000);
+    expect(r.delta).toBe(-15_000);
+    expect(r.status).toBe('over');
   });
 });
 

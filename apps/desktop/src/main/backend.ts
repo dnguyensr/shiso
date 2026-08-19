@@ -1,5 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, isNull, like, lt, lte, ne, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  like,
+  lt,
+  lte,
+  ne,
+  sql,
+} from 'drizzle-orm';
 import {
   parseCsv,
   parsePositions,
@@ -9,6 +23,7 @@ import {
   liquidityTier as tierOfAccount,
   balanceSummary as calcBalanceSummary,
   dailyBalances as calcDailyBalances,
+  reconcile as calcReconcile,
   classifyTransactions,
   createDedupContext,
   categorize,
@@ -122,6 +137,7 @@ import {
   bills,
   budgets,
   catalogSources,
+  balanceAssertions,
   categories,
   goals,
   holdingSnapshotItems,
@@ -153,6 +169,9 @@ import type {
   AccountDTO,
   BalanceSummaryDTO,
   BalancePointDTO,
+  BalanceAssertionDTO,
+  ReconcileAccountInput,
+  ReconcileResultDTO,
   AddAttachmentInput,
   AdapterDTO,
   AlertDTO,
@@ -475,6 +494,199 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       // transaction — a dormant account still has a balance now.
       to: range.to ?? todayISO(),
     });
+  };
+
+  // ---- balance assertions / reconciliation ---------------------------------
+
+  /**
+   * Resolve a category by name and kind, creating it when absent.
+   *
+   * The reconcile flows need categories that no existing database has, and
+   * `seedCategories` only runs on an empty table — so appending to
+   * DEFAULT_CATEGORIES would reach new databases only. Matching on **name and
+   * kind together** matters: a user who already has an *expense* category called
+   * "Adjustment" must not have transfer-kind balance corrections filed into it,
+   * and `categories` has no unique index on name, so a same-named pair of
+   * different kinds is legal and correct.
+   */
+  const findOrCreateCategory = (name: string, kind: 'income' | 'expense' | 'transfer'): number => {
+    const existing = db
+      .select({ id: categories.id })
+      .from(categories)
+      .where(and(sql`lower(${categories.name}) = lower(${name})`, eq(categories.kind, kind)))
+      .get();
+    if (existing) return existing.id;
+    const [row] = db
+      .insert(categories)
+      .values({ name, kind, parentId: null })
+      .returning({ id: categories.id })
+      .all();
+    return row!.id;
+  };
+
+  const toAssertionDTO = (row: typeof balanceAssertions.$inferSelect): BalanceAssertionDTO => ({
+    ...row,
+    delta: row.assertedBalance - row.computedBalance,
+    status:
+      row.assertedBalance === row.computedBalance
+        ? 'balanced'
+        : row.assertedBalance > row.computedBalance
+          ? 'short'
+          : 'over',
+  });
+
+  const listBalanceAssertions = async (accountId: number): Promise<BalanceAssertionDTO[]> =>
+    db
+      .select()
+      .from(balanceAssertions)
+      .where(eq(balanceAssertions.accountId, accountId))
+      .orderBy(desc(balanceAssertions.asOfDate), desc(balanceAssertions.id))
+      .all()
+      .map(toAssertionDTO);
+
+  /**
+   * Record what an account really held on a date, and optionally post an
+   * adjustment to make the ledger agree.
+   *
+   * The *meaning* of a discrepancy depends on the account, so the correction
+   * does too. For a bank account a gap means the ledger is wrong — a missed
+   * import — so the fix is a transfer-kind "Adjustment" that must not distort
+   * spending. For a wallet it means the ledger is incomplete: cash really was
+   * spent or received without being recorded, so the fix is a **real expense or
+   * income**. One mechanism, two semantics, chosen by account type.
+   */
+  const reconcileAccount = async (input: ReconcileAccountInput): Promise<ReconcileResultDTO> => {
+    const account = db.select().from(accounts).where(eq(accounts.id, input.accountId)).get();
+    if (!account) throw new Error(`Unknown account: ${input.accountId}`);
+
+    const asOfDate = input.asOfDate;
+    const computed = combinedBalance([account.id], asOfDate);
+    const result = calcReconcile(computed, input.assertedBalance);
+
+    const assertionId = db.transaction((): number => {
+      let adjustmentTxnId: number | null = null;
+
+      if (input.createAdjustment && result.delta !== 0) {
+        // A wallet's drift is real unrecorded activity; a bank's is a ledger error.
+        const isWallet = account.type === 'cash';
+        const categoryId =
+          input.categoryId ??
+          (isWallet
+            ? result.delta < 0
+              ? findOrCreateCategory('Cash spending', 'expense')
+              : findOrCreateCategory('Cash income', 'income')
+            : findOrCreateCategory('Adjustment', 'transfer'));
+
+        const description = isWallet
+          ? result.delta < 0
+            ? 'Unrecorded cash spending'
+            : 'Unrecorded cash received'
+          : 'Balance adjustment';
+
+        const [txn] = db
+          .insert(transactions)
+          .values({
+            accountId: account.id,
+            postedDate: asOfDate,
+            amount: result.delta,
+            description,
+            normalizedDescription: normalizeDescription(description),
+            merchant: '',
+            // Salted so an adjustment can never collide with a real row, and so
+            // two reconciles of the same gap remain distinct rows.
+            contentHash: saltedContentHash(asOfDate, result.delta, description, randomUUID()),
+            categoryId,
+            isTransfer: !isWallet,
+            source: 'manual',
+            notes: 'Created by reconciliation',
+          })
+          .returning({ id: transactions.id })
+          .all();
+        adjustmentTxnId = txn!.id;
+      }
+
+      const [row] = db
+        .insert(balanceAssertions)
+        .values({
+          accountId: account.id,
+          asOfDate,
+          assertedBalance: input.assertedBalance,
+          computedBalance: computed,
+          source: input.source ?? 'manual',
+          adjustmentTxnId,
+          notes: input.notes ?? '',
+        })
+        .returning({ id: balanceAssertions.id })
+        .all();
+      return row!.id;
+    });
+
+    const saved = db
+      .select()
+      .from(balanceAssertions)
+      .where(eq(balanceAssertions.id, assertionId))
+      .get()!;
+    return { assertion: toAssertionDTO(saved), ...result };
+  };
+
+  /**
+   * Turn an imported CSV's own balance column into a balance assertion — free
+   * reconciliation on every import, with no extra work from the user.
+   *
+   * The institution's running balance on its newest row *is* an authoritative
+   * statement of what the account held that day. Rows sharing that date with
+   * disagreeing balances are ambiguous (the file's row order is not reliable
+   * enough to pick the true last one), so nothing is asserted rather than
+   * guessing. Never creates an adjustment: this is evidence, and what to do
+   * about a gap is the user's call.
+   */
+  const deriveAssertionsFromImport = async (
+    batchId: number,
+  ): Promise<BalanceAssertionDTO | null> => {
+    const batch = db.select().from(importBatches).where(eq(importBatches.id, batchId)).get();
+    if (!batch) return null;
+
+    const withBalance = db
+      .select({ postedDate: transactions.postedDate, balance: transactions.balance })
+      .from(transactions)
+      .where(and(eq(transactions.importBatchId, batchId), isNotNull(transactions.balance)))
+      .all();
+    if (withBalance.length === 0) return null;
+
+    const latestDate = withBalance.reduce(
+      (max, row) => (row.postedDate > max ? row.postedDate : max),
+      withBalance[0]!.postedDate,
+    );
+    const onLatest = withBalance.filter((r) => r.postedDate === latestDate);
+    const distinct = new Set(onLatest.map((r) => r.balance));
+    if (distinct.size !== 1) return null; // ambiguous — say nothing
+
+    const asserted = onLatest[0]!.balance!;
+
+    // Idempotent: re-importing the same file must not stack identical evidence.
+    const duplicate = db
+      .select({ id: balanceAssertions.id })
+      .from(balanceAssertions)
+      .where(
+        and(
+          eq(balanceAssertions.accountId, batch.accountId),
+          eq(balanceAssertions.asOfDate, latestDate),
+          eq(balanceAssertions.source, 'csv_balance_column'),
+          eq(balanceAssertions.assertedBalance, asserted),
+        ),
+      )
+      .get();
+    if (duplicate) return null;
+
+    const { assertion } = await reconcileAccount({
+      accountId: batch.accountId,
+      asOfDate: latestDate,
+      assertedBalance: asserted,
+      source: 'csv_balance_column',
+      createAdjustment: false,
+      notes: `From ${batch.filename || 'imported file'}`,
+    });
+    return assertion;
   };
 
   const createAccount = async (input: CreateAccountInput): Promise<AccountDTO> => {
@@ -4347,6 +4559,10 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       return batchId;
     });
 
+    // Free reconciliation: if the file carried the institution's own running
+    // balance, record it as evidence and report whether the ledger agrees.
+    const assertion = await deriveAssertionsFromImport(batchId);
+
     return {
       batchId,
       inserted,
@@ -4354,6 +4570,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       review,
       errors: errors.length,
       warnings: warnings.length,
+      balanceCheck: assertion,
     };
   };
 
@@ -6521,6 +6738,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     optimizerRuns: db.select().from(optimizerRuns).all(),
     rewardCategoryOverrides: db.select().from(rewardCategoryOverrides).all(),
     rewardCategoryElections: db.select().from(rewardCategoryElections).all(),
+    balanceAssertions: db.select().from(balanceAssertions).all(),
   });
 
   const importData = async (bundle: ExportBundle): Promise<void> => {
@@ -6529,6 +6747,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     const rows = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
     db.transaction(() => {
       db.delete(transactionTags).run();
+      // Before transactions/accounts: it references both.
+      db.delete(balanceAssertions).run();
       db.delete(rewardRenewalPlans).run();
       db.delete(alertDismissals).run();
       db.delete(rewardStatementReconciliations).run();
@@ -6739,6 +6959,9 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
         bundle.rewardCategoryElections,
       ))
         db.insert(rewardCategoryElections).values(r).run();
+      // After transactions and accounts, which it references.
+      for (const r of rows<typeof balanceAssertions.$inferInsert>(bundle.balanceAssertions))
+        db.insert(balanceAssertions).values(r).run();
 
       const foreignKeyFailures = db.all(sql`PRAGMA foreign_key_check`) as unknown[];
       if (foreignKeyFailures.length > 0)
@@ -6754,6 +6977,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     listAccounts,
     balanceSummary,
     accountBalanceHistory,
+    reconcileAccount,
+    listBalanceAssertions,
     createAccount,
     updateAccount,
     deleteAccount,

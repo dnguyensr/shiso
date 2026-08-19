@@ -16,6 +16,7 @@ import {
   createDailyBackup,
   validateExportBundle,
   writeJsonAtomically,
+  EXPORT_VERSION,
   type BackupFileSystem,
 } from '../src/main/backup.js';
 import type { ExportBundle } from '../src/shared/api.js';
@@ -37,8 +38,9 @@ afterEach(async () => {
 });
 
 const emptyBundle = (exportedAt: string): ExportBundle => ({
-  version: 18,
+  version: EXPORT_VERSION,
   exportedAt,
+  balanceAssertions: [],
   accounts: [],
   adapters: [],
   categories: [],
