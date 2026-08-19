@@ -5,6 +5,10 @@ import {
   parsePositions,
   BUILTIN_POSITIONS_ADAPTERS,
   parseAdapterConfig,
+  accountClass as classOfAccount,
+  liquidityTier as tierOfAccount,
+  balanceSummary as calcBalanceSummary,
+  dailyBalances as calcDailyBalances,
   classifyTransactions,
   createDedupContext,
   categorize,
@@ -147,6 +151,8 @@ import type { PriceProviderFactory } from './prices/types.js';
 import { EXPORT_VERSION, validateExportBundle } from './backup.js';
 import type {
   AccountDTO,
+  BalanceSummaryDTO,
+  BalancePointDTO,
   AddAttachmentInput,
   AdapterDTO,
   AlertDTO,
@@ -401,8 +407,75 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- accounts ------------------------------------------------------------
 
+  /**
+   * Attach the derived fields the UI needs — current balance, activity, and the
+   * class/liquidity classification — to raw account rows. The balance map and
+   * activity map are gathered once for the whole set, so this stays a single
+   * query regardless of how many accounts there are.
+   */
+  const toAccountDTOs = (rows: (typeof accounts.$inferSelect)[]): AccountDTO[] => {
+    const asOf = todayISO();
+    const balances = allAccountBalances(asOf);
+    const activity = new Map(
+      db
+        .select({
+          accountId: transactions.accountId,
+          lastDate: sql<string | null>`max(${transactions.postedDate})`,
+          count: sql<number>`count(*)`,
+        })
+        .from(transactions)
+        .groupBy(transactions.accountId)
+        .all()
+        .map((row) => [row.accountId, row]),
+    );
+
+    return rows.map((row) => ({
+      ...row,
+      balance: balances.get(row.id) ?? row.startingBalance,
+      balanceAsOf: asOf,
+      lastTransactionDate: activity.get(row.id)?.lastDate ?? null,
+      transactionCount: activity.get(row.id)?.count ?? 0,
+      // No stored override yet — Phase 6 adds the column; until then every tier
+      // is derived from the account type.
+      liquidityTier: tierOfAccount({ type: row.type }),
+      accountClass: classOfAccount(row.type),
+    }));
+  };
+
+  const toAccountDTO = (row: typeof accounts.$inferSelect): AccountDTO => toAccountDTOs([row])[0]!;
+
   const listAccounts = async (): Promise<AccountDTO[]> =>
-    db.select().from(accounts).orderBy(asc(accounts.name)).all();
+    toAccountDTOs(db.select().from(accounts).orderBy(asc(accounts.name)).all());
+
+  const balanceSummary = async (): Promise<BalanceSummaryDTO> =>
+    calcBalanceSummary(
+      (await listAccounts()).map((a) => ({
+        type: a.type,
+        currency: a.currency,
+        balance: a.balance,
+      })),
+    );
+
+  const accountBalanceHistory = async (
+    accountId: number,
+    range: { from?: string; to?: string } = {},
+  ): Promise<BalancePointDTO[]> => {
+    const account = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+    if (!account) throw new Error(`Unknown account: ${accountId}`);
+    const rows = db
+      .select({ postedDate: transactions.postedDate, amount: transactions.amount })
+      .from(transactions)
+      .where(eq(transactions.accountId, accountId))
+      .all();
+    return calcDailyBalances(rows, {
+      startingBalance: account.startingBalance,
+      startingBalanceDate: account.startingBalanceDate,
+      from: range.from,
+      // Default the tail to today so the series does not stop at the last
+      // transaction — a dormant account still has a balance now.
+      to: range.to ?? todayISO(),
+    });
+  };
 
   const createAccount = async (input: CreateAccountInput): Promise<AccountDTO> => {
     const [row] = db
@@ -419,7 +492,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       })
       .returning()
       .all();
-    return row!;
+    return toAccountDTO(row!);
   };
 
   const updateAccount = async (
@@ -443,7 +516,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       .where(eq(accounts.id, id))
       .returning()
       .all();
-    return row!;
+    return toAccountDTO(row!);
   };
 
   const deleteAccount = async (id: number): Promise<void> => {
@@ -4446,6 +4519,58 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   // ---- transactions --------------------------------------------------------
 
+  /**
+   * Running balance after each row, for the classic register column.
+   *
+   * Returns `null` unless the query is scoped to exactly one account with no
+   * row-excluding filter, because a running balance is only meaningful over a
+   * complete series: with a category/tag/search filter the visible rows are a
+   * subset, so a column of balances either would not reconcile with the amounts
+   * beside it or would jump by amounts the user cannot see. A date range is fine
+   * — the balances stay true, the window just starts partway through.
+   *
+   * Computed over the account's **whole** history (a window function), not the
+   * page, so page 2 continues correctly from page 1.
+   */
+  const runningBalancesFor = (
+    query: TxnQuery,
+    rows: (typeof transactions.$inferSelect)[],
+  ): Map<number, number> | null => {
+    const accountId = query.accountIds?.length === 1 ? query.accountIds[0]! : null;
+    if (accountId == null || rows.length === 0) return null;
+    if (
+      query.categoryId !== undefined ||
+      query.tagId != null ||
+      query.merchant !== undefined ||
+      query.search ||
+      query.needsReview
+    ) {
+      return null;
+    }
+
+    const account = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+    if (!account) return null;
+
+    // A dated starting balance is the closing balance on that date, so rows on or
+    // before it are already inside the seed and must not be re-applied.
+    const seedDate = account.startingBalanceDate;
+    const seedCond = seedDate ? sql`and posted_date > ${seedDate}` : sql``;
+    const pageIds = rows.map((r) => r.id);
+
+    const computed = db.all<{ id: number; running: number }>(sql`
+      select id, ${account.startingBalance} + sum(amount) over (
+        order by posted_date, id rows between unbounded preceding and current row
+      ) as running
+      from transactions
+      where account_id = ${accountId} ${seedCond}
+    `);
+
+    const byId = new Map(computed.map((r) => [r.id, r.running]));
+    // Only hand back the page's rows; a row inside the seed has no running
+    // balance of its own and is simply absent.
+    return new Map(pageIds.filter((id) => byId.has(id)).map((id) => [id, byId.get(id)!]));
+  };
+
   const listTransactions = async (query: TxnQuery): Promise<TxnPage> => {
     const conds = [];
     if (query.accountIds?.length) conds.push(inArray(transactions.accountId, query.accountIds));
@@ -4529,14 +4654,18 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       }
     }
 
+    const runningBalances = runningBalancesFor(query, rows);
+
     return {
       total,
+      registerScoped: runningBalances !== null,
       rows: rows.map((r) =>
         toTransactionDTO(
           r,
           counts.get(r.id) ?? 0,
           tagsByTxn.get(r.id) ?? [],
           attachmentCounts.get(r.id) ?? 0,
+          runningBalances?.get(r.id),
         ),
       ),
     };
@@ -5198,6 +5327,63 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       value += marketValue;
     }
     return value;
+  };
+
+  /**
+   * Current balance of **every** account as of `asOf`, in one pass over the
+   * ledger. `combinedBalance` answers the same question for a chosen few; this
+   * exists because the callers that want all of them (the account list, the
+   * summary tiles, the alert feed) would otherwise re-scan the transactions table
+   * once per account.
+   *
+   * Same rules as `combinedBalance`: a dated starting balance is the *closing*
+   * balance on that date, so rows on or before it are already inside the seed and
+   * the account is unknown before it; a complete positions snapshot supersedes
+   * the ledger sum for an investment account.
+   */
+  const allAccountBalances = (asOf: string): Map<number, number> => {
+    const accountRows = db
+      .select({
+        id: accounts.id,
+        type: accounts.type,
+        startingBalance: accounts.startingBalance,
+        startingBalanceDate: accounts.startingBalanceDate,
+      })
+      .from(accounts)
+      .all();
+
+    const sums = db
+      .select({
+        accountId: transactions.accountId,
+        total: sql<number>`sum(${transactions.amount})`,
+        seedDate: accounts.startingBalanceDate,
+      })
+      .from(transactions)
+      .innerJoin(accounts, eq(transactions.accountId, accounts.id))
+      .where(
+        and(
+          lte(transactions.postedDate, asOf),
+          // Rows on or before a dated seed are already represented by it.
+          sql`(${accounts.startingBalanceDate} is null or ${transactions.postedDate} > ${accounts.startingBalanceDate})`,
+        ),
+      )
+      .groupBy(transactions.accountId)
+      .all();
+    const totals = new Map(sums.map((row) => [row.accountId, row.total ?? 0]));
+
+    const balances = new Map<number, number>();
+    for (const account of accountRows) {
+      // A dated seed means the account did not exist yet as far as we know.
+      if (account.startingBalanceDate && asOf < account.startingBalanceDate) {
+        balances.set(account.id, 0);
+        continue;
+      }
+      const ledger = account.startingBalance + (totals.get(account.id) ?? 0);
+      const snapshotValue =
+        account.type === 'investment' ? snapshotAccountValue(account.id, asOf) : null;
+      balances.set(account.id, snapshotValue ?? ledger);
+    }
+    return balances;
   };
 
   /** Combined balance of `accountIds` as of `asOf`. A dated starting balance is
@@ -6167,6 +6353,7 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
       listGoals(),
     ]);
     const accountRows = db.select().from(accounts).all();
+    const alertBalances = allAccountBalances(today);
     const electionRows = db.select().from(rewardCategoryElections).all();
     const savedElections = electionRows.map((election) =>
       parseRewardCategoryElection({
@@ -6236,11 +6423,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           complete: g.complete,
           archived: g.archived,
         })),
+        // One pass over the ledger for every account, rather than a full scan
+        // per account as this loop used to do.
         accounts: accountRows.map((a) => ({
           id: a.id,
           name: a.name,
           type: a.type,
-          balance: combinedBalance([a.id], today),
+          balance: alertBalances.get(a.id) ?? 0,
         })),
         rewardElections: electionRows.map((election) => ({
           id: election.id,
@@ -6563,6 +6752,8 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
 
   return {
     listAccounts,
+    balanceSummary,
+    accountBalanceHistory,
     createAccount,
     updateAccount,
     deleteAccount,
@@ -6709,6 +6900,7 @@ function toTransactionDTO(
   splitCount = 0,
   tags: TagDTO[] = [],
   attachmentCount = 0,
+  runningBalance?: number,
 ): TransactionDTO {
   return {
     id: t.id,
@@ -6720,6 +6912,7 @@ function toTransactionDTO(
     isTransfer: t.isTransfer,
     needsReview: t.needsReview,
     balance: t.balance,
+    runningBalance: runningBalance ?? null,
     externalId: t.externalId,
     notes: t.notes,
     merchant: t.merchant,

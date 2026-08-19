@@ -25,6 +25,44 @@ const BLANK = {
   startingBalanceDate: '',
 };
 
+/** Account classes in display order, assets before liabilities. */
+const GROUPS: { id: string; label: string; classes: string[] }[] = [
+  { id: 'cash', label: 'Cash', classes: ['cash'] },
+  { id: 'investment', label: 'Investments', classes: ['investment'] },
+  { id: 'credit', label: 'Credit cards', classes: ['credit'] },
+  { id: 'loan', label: 'Loans', classes: ['loan'] },
+  { id: 'other', label: 'Other', classes: ['other'] },
+];
+
+interface AccountGroup {
+  id: string;
+  label: string;
+  accounts: AccountDTO[];
+  total: number;
+  currency: string;
+  /** A subtotal across currencies would be meaningless, so it is not shown. */
+  mixedCurrency: boolean;
+}
+
+/** Bucket accounts by class for display, dropping groups nobody has. */
+function groupAccounts(accounts: AccountDTO[]): AccountGroup[] {
+  return GROUPS.flatMap((group) => {
+    const members = accounts.filter((a) => group.classes.includes(a.accountClass));
+    if (members.length === 0) return [];
+    const currencies = new Set(members.map((a) => a.currency));
+    return [
+      {
+        id: group.id,
+        label: group.label,
+        accounts: members,
+        total: members.reduce((sum, a) => sum + a.balance, 0),
+        currency: members[0]!.currency,
+        mixedCurrency: currencies.size > 1,
+      },
+    ];
+  });
+}
+
 export default function Accounts() {
   const qc = useQueryClient();
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api.listAccounts() });
@@ -187,51 +225,83 @@ export default function Accounts() {
                       Name
                     </th>
                     <th scope="col">Institution</th>
-                    <th scope="col">Type</th>
                     <th scope="col" className="text-right">
-                      Starting
+                      Current
                     </th>
                     <th scope="col">
                       <span className="sr-only">Actions</span>
                     </th>
                   </tr>
                 </thead>
-                <tbody>
-                  {accounts.data!.map((a) => (
-                    <tr
-                      key={a.id}
-                      data-testid={`account-row-${a.id}`}
-                      className={`border-t border-slate-100 dark:border-slate-800 ${editingId === a.id ? 'bg-emerald-50/50 dark:bg-emerald-950/20' : ''}`}
-                    >
-                      <td className="py-2 font-medium">{a.name}</td>
-                      <td className="text-slate-500">{a.institution || '—'}</td>
-                      <td className="text-slate-500">{a.type.replace('_', ' ')}</td>
-                      <td className="text-right">
-                        {formatCurrency(a.startingBalance, a.currency)}
-                      </td>
-                      <td className="text-right whitespace-nowrap">
-                        <button
-                          className="text-xs text-emerald-700 hover:underline dark:text-emerald-400"
-                          data-testid={`account-edit-${a.id}`}
-                          onClick={() => startEdit(a)}
-                        >
-                          edit
-                        </button>
-                        <button
-                          className="ml-3 text-xs text-rose-500 hover:underline"
-                          data-testid={`account-delete-${a.id}`}
-                          onClick={() =>
-                            confirm(
-                              `Delete "${a.name}"? This removes its transactions and import history.`,
-                            ) && remove.mutate(a.id)
-                          }
-                        >
-                          delete
-                        </button>
-                      </td>
+                {groupAccounts(accounts.data!).map((group) => (
+                  <tbody key={group.id} data-testid={`account-group-${group.id}`}>
+                    <tr>
+                      <th
+                        scope="colgroup"
+                        colSpan={2}
+                        className="pt-4 pb-1 text-left text-xs font-semibold uppercase tracking-wide text-slate-400"
+                      >
+                        {group.label}
+                      </th>
+                      <th
+                        className="pt-4 pb-1 text-right text-xs font-semibold tabular-nums text-slate-500"
+                        data-testid={`account-group-total-${group.id}`}
+                      >
+                        {group.mixedCurrency
+                          ? '—'
+                          : formatCurrency(group.total, group.currency)}
+                      </th>
+                      <th />
                     </tr>
-                  ))}
-                </tbody>
+                    {group.accounts.map((a) => (
+                      <tr
+                        key={a.id}
+                        data-testid={`account-row-${a.id}`}
+                        className={`border-t border-slate-100 dark:border-slate-800 ${editingId === a.id ? 'bg-emerald-50/50 dark:bg-emerald-950/20' : ''}`}
+                      >
+                        <td className="py-2">
+                          <span className="font-medium">{a.name}</span>
+                          <span className="block text-xs text-slate-400">
+                            {a.type.replace('_', ' ')}
+                            {a.transactionCount === 0 && ' · no transactions yet'}
+                          </span>
+                        </td>
+                        <td className="text-slate-500">{a.institution || '—'}</td>
+                        <td
+                          className="text-right tabular-nums"
+                          data-testid={`account-balance-${a.id}`}
+                        >
+                          <span className={a.balance < 0 ? 'text-rose-600' : ''}>
+                            {formatCurrency(a.balance, a.currency)}
+                          </span>
+                          <span className="block text-xs text-slate-400">
+                            from {formatCurrency(a.startingBalance, a.currency)}
+                          </span>
+                        </td>
+                        <td className="text-right whitespace-nowrap">
+                          <button
+                            className="text-xs text-emerald-700 hover:underline dark:text-emerald-400"
+                            data-testid={`account-edit-${a.id}`}
+                            onClick={() => startEdit(a)}
+                          >
+                            edit
+                          </button>
+                          <button
+                            className="ml-3 text-xs text-rose-500 hover:underline"
+                            data-testid={`account-delete-${a.id}`}
+                            onClick={() =>
+                              confirm(
+                                `Delete "${a.name}"? This removes its transactions and import history.`,
+                              ) && remove.mutate(a.id)
+                            }
+                          >
+                            delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                ))}
               </table>
             ))}
         </Card>

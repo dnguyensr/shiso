@@ -54,6 +54,10 @@ import type {
   RewardProjectionResult,
   RewardProjectionItem,
   RewardProjectionWarning,
+  AccountClass,
+  LiquidityTier,
+  BalanceSummary,
+  BalancePoint,
 } from '@shiso/core';
 
 export type {
@@ -95,7 +99,28 @@ export interface AccountDTO {
   adapterId: string | null;
   costBasisMethod: CostBasisMethod;
   createdAt: string;
+  /** Current balance in signed minor units: the starting balance plus every
+   * applicable transaction through `balanceAsOf`. For an investment account a
+   * complete positions snapshot supersedes the ledger sum. */
+  balance: number;
+  /** ISO date the balance was computed as of (today). */
+  balanceAsOf: string;
+  /** Posted date of the newest transaction, or null when the account is empty. */
+  lastTransactionDate: string | null;
+  transactionCount: number;
+  /** Liquidity tier — a stored override, else derived from `type`. Null means
+   * the account is not cash and stays out of every cash total. */
+  liquidityTier: LiquidityTier | null;
+  /** Broad classification driving asset-vs-liability grouping. */
+  accountClass: AccountClass;
 }
+
+/** Per-currency balance subtotals. Never a single cross-currency scalar — adding
+ * yen to dollars needs an FX rate that an offline app does not have. */
+export type BalanceSummaryDTO = BalanceSummary;
+
+/** One day's closing balance for an account. */
+export type BalancePointDTO = BalancePoint;
 
 export interface CreateAccountInput {
   name: string;
@@ -723,7 +748,12 @@ export interface TransactionDTO {
   categoryId: number | null;
   isTransfer: boolean;
   needsReview: boolean;
+  /** The institution's own running balance from the CSV, when the adapter mapped it. */
   balance: number | null;
+  /** Balance after this row, computed from the ledger. Populated only when the
+   * query is scoped to a single account with no row-excluding filter — see
+   * `TxnPage.registerScoped`. */
+  runningBalance: number | null;
   externalId: string | null;
   notes: string;
   /** Cleaned display name derived from the description (grouped in the Merchants view). */
@@ -986,6 +1016,10 @@ export interface TxnQuery {
 export interface TxnPage {
   rows: TransactionDTO[];
   total: number;
+  /** True when the query was narrow enough for `runningBalance` to be meaningful
+   * (one account, no row-excluding filter), so the UI can show the register
+   * column. */
+  registerScoped: boolean;
 }
 
 export interface AnalyticsFilter {
@@ -1165,6 +1199,13 @@ export interface ShisoApi {
   createAccount(input: CreateAccountInput): Promise<AccountDTO>;
   updateAccount(id: number, patch: Partial<CreateAccountInput>): Promise<AccountDTO>;
   deleteAccount(id: number): Promise<void>;
+  /** Class and liquidity subtotals for every account, bucketed by currency. */
+  balanceSummary(): Promise<BalanceSummaryDTO>;
+  /** Daily closing balances for one account, carried through inactive days. */
+  accountBalanceHistory(
+    accountId: number,
+    range?: { from?: string; to?: string },
+  ): Promise<BalancePointDTO[]>;
 
   // Credit-card rewards optimizer
   /** List the versioned reward catalog, optionally filtered by issuer/name/slug. */
@@ -1427,6 +1468,8 @@ export const API_METHODS: (keyof ShisoApi)[] = [
   'createAccount',
   'updateAccount',
   'deleteAccount',
+  'balanceSummary',
+  'accountBalanceHistory',
   'listRewardProducts',
   'createCustomRewardProduct',
   'createCustomRewardProductVersion',

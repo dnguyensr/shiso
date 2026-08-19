@@ -62,6 +62,91 @@ function StatsWidget() {
   );
 }
 
+/**
+ * Cash on hand and total debt, straight from account balances rather than the
+ * filtered analytics range — "how much do I have right now?" is a question about
+ * today, not about the selected reporting window. Totals are per currency; the
+ * single-currency case (nearly everyone) renders as one plain tile.
+ */
+function CashWidget() {
+  const summary = useQuery({ queryKey: ['balanceSummary'], queryFn: () => api.balanceSummary() });
+  const currencies = summary.data?.currencies ?? [];
+
+  if (currencies.length === 0) {
+    return (
+      <Card title="Cash on hand">
+        <Empty title="No accounts yet" hint="Add an account to see your balances." />
+      </Card>
+    );
+  }
+
+  return (
+    <Card title="Cash on hand">
+      <div className="space-y-4" data-testid="dashboard-cash">
+        {currencies.map((code) => {
+          const t = summary.data!.byCurrency[code]!;
+          const debt = t.credit + t.loan; // both signed negative
+          return (
+            <div key={code}>
+              {currencies.length > 1 && (
+                <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                  {code}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                    Cash on hand
+                  </div>
+                  <div
+                    className="mt-1 text-2xl font-semibold tabular-nums"
+                    data-testid={`cash-on-hand-${code}`}
+                  >
+                    {formatCurrency(t.cashOnHand, code)}
+                  </div>
+                </div>
+                {debt !== 0 && (
+                  <div>
+                    <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                      Total debt
+                    </div>
+                    <div
+                      className="mt-1 text-2xl font-semibold tabular-nums text-rose-600"
+                      data-testid={`total-debt-${code}`}
+                    >
+                      {formatCurrency(debt, code)}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+                {t.byTier.on_hand !== 0 && (
+                  <span>On hand {formatCurrency(t.byTier.on_hand, code)}</span>
+                )}
+                {t.byTier.available !== 0 && (
+                  <span>Available {formatCurrency(t.byTier.available, code)}</span>
+                )}
+                {t.byTier.near !== 0 && <span>Near {formatCurrency(t.byTier.near, code)}</span>}
+              </div>
+              {/* Term money is reported beside cash, never inside it: you cannot
+                  spend it today, so it must not inflate the number you use to
+                  decide whether you can spend today. */}
+              {t.term !== 0 && (
+                <div className="mt-2 border-t border-slate-100 pt-2 text-xs dark:border-slate-800">
+                  <span className="text-slate-500">Term (not spendable today) </span>
+                  <span className="font-medium tabular-nums" data-testid={`term-${code}`}>
+                    {formatCurrency(t.term, code)}
+                  </span>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
 function SpendingWidget() {
   const filter = useDashFilter();
   const openTransactions = useAppStore((s) => s.openTransactions);
@@ -374,6 +459,7 @@ function GoalsWidget() {
 /** Widget registry: title (shown in the customize tray), grid span, and renderer. */
 const WIDGETS: Record<DashboardWidgetId, { title: string; span: 1 | 2; Component: () => ReactNode }> = {
   stats: { title: 'Summary tiles', span: 2, Component: StatsWidget },
+  cash: { title: 'Cash on hand', span: 1, Component: CashWidget },
   spending: { title: 'Spending by category', span: 1, Component: SpendingWidget },
   cashflow: { title: 'Cash flow by month', span: 1, Component: CashflowWidget },
   networth: { title: 'Net worth over time', span: 2, Component: NetWorthWidget },

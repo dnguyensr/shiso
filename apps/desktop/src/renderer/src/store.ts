@@ -47,10 +47,19 @@ const DEFAULT_FILTER: DashboardFilter = { preset: 'all', accountIds: [] };
  * version show up and removed ones drop out (see `reconcileLayout`).
  */
 export type DashboardWidgetId =
-  'stats' | 'spending' | 'cashflow' | 'networth' | 'budgets' | 'alerts' | 'bills' | 'goals';
+  | 'stats'
+  | 'cash'
+  | 'spending'
+  | 'cashflow'
+  | 'networth'
+  | 'budgets'
+  | 'alerts'
+  | 'bills'
+  | 'goals';
 
 export const WIDGET_IDS: DashboardWidgetId[] = [
   'stats',
+  'cash',
   'spending',
   'cashflow',
   'networth',

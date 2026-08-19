@@ -299,6 +299,10 @@ export default function Transactions() {
   };
 
   const rows = txns.data?.rows ?? [];
+  // The register column only appears when the backend confirms the query was
+  // narrow enough for a running balance to mean anything (one account, no
+  // row-excluding filter).
+  const showRegister = txns.data?.registerScoped ?? false;
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
   const toggleRow = (id: number) =>
     setSelected((prev) => {
@@ -479,6 +483,9 @@ export default function Transactions() {
                     <th scope="col">Category</th>
                     <th scope="col" className="text-center">Transfer</th>
                     <th scope="col" className="text-right">Amount</th>
+                    {showRegister && (
+                      <th scope="col" className="text-right">Balance</th>
+                    )}
                     <th scope="col"><span className="sr-only">Actions</span></th>
                   </tr>
                 </thead>
@@ -571,6 +578,16 @@ export default function Transactions() {
                       <td className={`text-right font-medium ${t.amount < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
                         {formatCurrency(t.amount, accountCurrency.get(t.accountId))}
                       </td>
+                      {showRegister && (
+                        <td
+                          className="text-right tabular-nums text-slate-500"
+                          data-testid={`txn-running-balance-${t.id}`}
+                        >
+                          {t.runningBalance == null
+                            ? '—'
+                            : formatCurrency(t.runningBalance, accountCurrency.get(t.accountId))}
+                        </td>
+                      )}
                       <td className="whitespace-nowrap text-right">
                         <button
                           className="text-xs text-emerald-700 hover:underline dark:text-emerald-400"

@@ -2218,6 +2218,222 @@ describe('accounts', () => {
   });
 });
 
+describe('account balances', () => {
+  const today = () => new Date().toISOString().slice(0, 10);
+
+  /** Post a manual transaction directly, bypassing import/dedup. */
+  const post = (accountId: number, postedDate: string, amount: number) =>
+    backend.createTransaction({ accountId, postedDate, amount, description: 'x' });
+
+  it('reports the starting balance when there is no activity', async () => {
+    const acct = await backend.createAccount({ name: 'Fresh', startingBalance: 50_000 });
+    const listed = (await backend.listAccounts()).find((a) => a.id === acct.id)!;
+    expect(listed.balance).toBe(50_000);
+    expect(listed.transactionCount).toBe(0);
+    expect(listed.lastTransactionDate).toBeNull();
+    expect(listed.balanceAsOf).toBe(today());
+  });
+
+  it('adds transactions to the starting balance', async () => {
+    const acct = await backend.createAccount({ name: 'Main', startingBalance: 100_000 });
+    await post(acct.id, '2024-01-05', -25_000);
+    await post(acct.id, '2024-01-09', 5_000);
+
+    const listed = (await backend.listAccounts()).find((a) => a.id === acct.id)!;
+    expect(listed.balance).toBe(80_000);
+    expect(listed.transactionCount).toBe(2);
+    expect(listed.lastTransactionDate).toBe('2024-01-09');
+  });
+
+  it('treats a dated starting balance as a closing balance', async () => {
+    const acct = await backend.createAccount({
+      name: 'Seeded',
+      startingBalance: 100_000,
+      startingBalanceDate: '2024-02-01',
+    });
+    // Already inside the seed — must not be applied again.
+    await post(acct.id, '2024-01-20', -99_999);
+    await post(acct.id, '2024-02-01', -99_999);
+    // After the seed — counts.
+    await post(acct.id, '2024-02-02', -10_000);
+
+    const listed = (await backend.listAccounts()).find((a) => a.id === acct.id)!;
+    expect(listed.balance).toBe(90_000);
+  });
+
+  it('returns a fresh balance from createAccount and updateAccount', async () => {
+    const created = await backend.createAccount({ name: 'A', startingBalance: 7_000 });
+    expect(created.balance).toBe(7_000);
+
+    await post(created.id, '2024-03-01', -2_000);
+    const updated = await backend.updateAccount(created.id, { name: 'B' });
+    expect(updated.balance).toBe(5_000);
+  });
+
+  it('classifies each account by class and liquidity tier', async () => {
+    await backend.createAccount({ name: 'Wallet', type: 'cash' });
+    await backend.createAccount({ name: 'Checking', type: 'checking' });
+    await backend.createAccount({ name: 'Savings', type: 'savings' });
+    await backend.createAccount({ name: 'Card', type: 'credit_card' });
+
+    const byName = new Map((await backend.listAccounts()).map((a) => [a.name, a]));
+    expect(byName.get('Wallet')).toMatchObject({ accountClass: 'cash', liquidityTier: 'on_hand' });
+    expect(byName.get('Checking')).toMatchObject({
+      accountClass: 'cash',
+      liquidityTier: 'available',
+    });
+    expect(byName.get('Savings')).toMatchObject({ accountClass: 'cash', liquidityTier: 'near' });
+    expect(byName.get('Card')).toMatchObject({ accountClass: 'credit', liquidityTier: null });
+  });
+
+  it('summarizes cash on hand and keeps credit out of it', async () => {
+    const checking = await backend.createAccount({ name: 'Checking', startingBalance: 800_000 });
+    const card = await backend.createAccount({ name: 'Card', type: 'credit_card' });
+    await post(card.id, '2024-01-02', -600_000);
+
+    const summary = await backend.balanceSummary();
+    expect(summary.currencies).toEqual(['USD']);
+    const usd = summary.byCurrency.USD!;
+    expect(usd.cashOnHand).toBe(800_000);
+    expect(usd.credit).toBe(-600_000);
+    expect(usd.netWorth).toBe(200_000);
+    expect(checking.currency).toBe('USD');
+  });
+
+  it('never adds one currency to another', async () => {
+    await backend.createAccount({ name: 'US', currency: 'USD', startingBalance: 100_000 });
+    await backend.createAccount({ name: 'JP', currency: 'JPY', startingBalance: 40_000 });
+
+    const summary = await backend.balanceSummary();
+    expect(summary.currencies).toEqual(['JPY', 'USD']);
+    expect(summary.byCurrency.USD!.cashOnHand).toBe(100_000);
+    expect(summary.byCurrency.JPY!.cashOnHand).toBe(40_000);
+  });
+
+  it('returns a daily balance history carried through inactive days', async () => {
+    const acct = await backend.createAccount({
+      name: 'History',
+      startingBalance: 100_000,
+      startingBalanceDate: '2024-01-01',
+    });
+    await post(acct.id, '2024-01-03', -40_000);
+
+    const points = await backend.accountBalanceHistory(acct.id, {
+      from: '2024-01-01',
+      to: '2024-01-05',
+    });
+    expect(points).toEqual([
+      { date: '2024-01-01', balance: 100_000 },
+      { date: '2024-01-02', balance: 100_000 },
+      { date: '2024-01-03', balance: 60_000 },
+      { date: '2024-01-04', balance: 60_000 },
+      { date: '2024-01-05', balance: 60_000 },
+    ]);
+  });
+
+  it('rejects history for an unknown account', async () => {
+    await expect(backend.accountBalanceHistory(9999)).rejects.toThrow(/Unknown account/);
+  });
+
+  it('computes a running balance for a single-account query', async () => {
+    const acct = await backend.createAccount({ name: 'Register', startingBalance: 100_000 });
+    await post(acct.id, '2024-01-02', -10_000);
+    await post(acct.id, '2024-01-03', -5_000);
+    await post(acct.id, '2024-01-04', 20_000);
+
+    const page = await backend.listTransactions({ accountIds: [acct.id] });
+    expect(page.registerScoped).toBe(true);
+    // Rows come back newest-first; the balance is the balance *after* each row.
+    const byDate = new Map(page.rows.map((r) => [r.postedDate, r.runningBalance]));
+    expect(byDate.get('2024-01-02')).toBe(90_000);
+    expect(byDate.get('2024-01-03')).toBe(85_000);
+    expect(byDate.get('2024-01-04')).toBe(105_000);
+  });
+
+  it('continues the running balance correctly onto a second page', async () => {
+    const acct = await backend.createAccount({ name: 'Paged', startingBalance: 0 });
+    for (let day = 1; day <= 5; day++) {
+      await post(acct.id, `2024-01-0${day}`, 1_000);
+    }
+    // Newest-first, so page 2 holds the two oldest rows.
+    const page2 = await backend.listTransactions({ accountIds: [acct.id], limit: 3, offset: 3 });
+    const byDate = new Map(page2.rows.map((r) => [r.postedDate, r.runningBalance]));
+    expect(byDate.get('2024-01-02')).toBe(2_000);
+    expect(byDate.get('2024-01-01')).toBe(1_000);
+  });
+
+  it('excludes rows already inside a dated starting balance', async () => {
+    const acct = await backend.createAccount({
+      name: 'Seeded register',
+      startingBalance: 50_000,
+      startingBalanceDate: '2024-02-01',
+    });
+    await post(acct.id, '2024-01-15', -1_000); // inside the seed
+    await post(acct.id, '2024-02-02', -2_000);
+
+    const page = await backend.listTransactions({ accountIds: [acct.id] });
+    const byDate = new Map(page.rows.map((r) => [r.postedDate, r.runningBalance]));
+    expect(byDate.get('2024-02-02')).toBe(48_000);
+    // A row the seed already accounts for has no running balance of its own.
+    expect(byDate.get('2024-01-15')).toBeNull();
+  });
+
+  it('withholds the running balance when the query spans accounts', async () => {
+    const a = await backend.createAccount({ name: 'A' });
+    const b = await backend.createAccount({ name: 'B' });
+    await post(a.id, '2024-01-02', -1_000);
+    await post(b.id, '2024-01-02', -1_000);
+
+    const all = await backend.listTransactions({});
+    expect(all.registerScoped).toBe(false);
+    expect(all.rows.every((r) => r.runningBalance === null)).toBe(true);
+
+    const two = await backend.listTransactions({ accountIds: [a.id, b.id] });
+    expect(two.registerScoped).toBe(false);
+  });
+
+  it('withholds the running balance when a filter hides rows', async () => {
+    const acct = await backend.createAccount({ name: 'Filtered', startingBalance: 10_000 });
+    await post(acct.id, '2024-01-02', -1_000);
+    await post(acct.id, '2024-01-03', -2_000);
+    const cats = await backend.listCategories();
+    const groceries = cats.find((c) => c.name === 'Groceries')!;
+
+    // A category filter shows a subset, so a balance column would not reconcile
+    // with the amounts beside it.
+    const filtered = await backend.listTransactions({
+      accountIds: [acct.id],
+      categoryId: groceries.id,
+    });
+    expect(filtered.registerScoped).toBe(false);
+
+    const searched = await backend.listTransactions({ accountIds: [acct.id], search: 'x' });
+    expect(searched.registerScoped).toBe(false);
+  });
+
+  it('still reports a running balance under a date filter', async () => {
+    const acct = await backend.createAccount({ name: 'Dated', startingBalance: 10_000 });
+    await post(acct.id, '2024-01-02', -1_000);
+    await post(acct.id, '2024-02-02', -2_000);
+
+    // A date range narrows the window but every balance shown is still true.
+    const page = await backend.listTransactions({ accountIds: [acct.id], from: '2024-02-01' });
+    expect(page.registerScoped).toBe(true);
+    expect(page.rows).toHaveLength(1);
+    expect(page.rows[0]!.runningBalance).toBe(7_000);
+  });
+
+  it('keeps each account independent in the batch balance pass', async () => {
+    const a = await backend.createAccount({ name: 'A', startingBalance: 10_000 });
+    await backend.createAccount({ name: 'B', startingBalance: 20_000 });
+    await post(a.id, '2024-01-02', -5_000);
+
+    const byName = new Map((await backend.listAccounts()).map((x) => [x.name, x]));
+    expect(byName.get('A')!.balance).toBe(5_000);
+    expect(byName.get('B')!.balance).toBe(20_000);
+  });
+});
+
 describe('review queue', () => {
   // Import a base row, then a same date+amount row with a different description,
   // which the deduper flags for review.
