@@ -284,8 +284,12 @@ test('previews spend, compares another card, and reruns a saved analysis', async
   await setRunGoal(win, 'Compare another catalog card');
   // Exact: the conditional-rate tooltips also say "Answer these under Prerequisites".
   await expect(win.getByText('Prerequisites', { exact: true })).toBeVisible();
-  await labeled(win, 'Chase Freedom Unlimited', 'input').uncheck();
-  await labeled(win, 'Wells Fargo Active Cash', 'input').uncheck();
+  // Scope to the candidate list: product names also appear in <select> options
+  // elsewhere on the page. Keep only a card with unanswered prerequisites, since
+  // an unconditional card would win the routing and hide the provisional notice.
+  const candidates = win.getByText('Candidate cards').locator('..').getByRole('checkbox');
+  for (const box of await candidates.all()) await box.uncheck();
+  await win.getByRole('checkbox', { name: /Fidelity Rewards Visa Signature/ }).check();
   await win.getByRole('button', { name: 'Preview spending' }).click();
   const eligibleMetric = win.getByText('Eligible spend').locator('..');
   await expect(eligibleMetric).toContainText('$100.00');
@@ -441,7 +445,7 @@ test('exports, mutates, and restores a portable backup through Settings', async 
   await expect(win.getByTestId('data-status')).toContainText('Backup saved');
 
   const bundle = JSON.parse(readFileSync(backupPath, 'utf8')) as Record<string, unknown>;
-  expect(bundle.version).toBe(18);
+  expect(bundle.version).toBe(19);
   expect(bundle.accounts).toBeInstanceOf(Array);
   expect(bundle).not.toHaveProperty('settings');
 

@@ -1764,14 +1764,14 @@ export function evaluateRewardProduct(
 }
 
 function cloneState(state: LedgerState): LedgerState {
-  // Portfolio routing only probes positive spend, so applyPositiveSpend adds a
-  // new map entry and never mutates an existing segment array. Sharing those
-  // immutable prior arrays avoids copying the full transaction history for
-  // every candidate trial (which otherwise becomes quadratic for large ledgers).
-  // Refunds are evaluated through evaluateWithState with their own fresh state.
+  // Portfolio routing only probes positive spend, which depends on prior cap
+  // usage but never reads appliedByItem (only applyRefund does). Start each trial
+  // with an empty history: copying it for every candidate makes routing quadratic
+  // on large ledgers. Refunds are evaluated through evaluateWithState with their
+  // own fresh state.
   return {
     capUsage: new Map(state.capUsage),
-    appliedByItem: new Map(state.appliedByItem),
+    appliedByItem: new Map(),
   };
 }
 

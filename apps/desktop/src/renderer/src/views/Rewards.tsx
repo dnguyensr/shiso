@@ -2053,7 +2053,7 @@ export default function Rewards() {
                     }
                     onClick={() => saveValuationProfileMutation.mutate()}
                   >
-                    {saveValuationProfileMutation.isPending ? 'Savingâ€¦' : 'Save profile'}
+                    {saveValuationProfileMutation.isPending ? 'Saving…' : 'Save profile'}
                   </Button>
                 </div>
               </div>
@@ -2094,7 +2094,7 @@ export default function Rewards() {
                   <ul className="mt-2 space-y-1 text-slate-500">
                     {redemptionOptions.map((option) => (
                       <li key={option.id}>
-                        <code>{option.id}</code> â€” {option.label} ({option.kind}), default{' '}
+                        <code>{option.id}</code> — {option.label} ({option.kind}), default{' '}
                         {formatRewardRatio(option.value)}
                         {option.cashFloor ? '; cash floor' : ''}
                       </li>
@@ -3243,7 +3243,7 @@ export default function Rewards() {
                   disabled={importStatementMutation.isPending || !statementImportJson.trim()}
                   onClick={() => importStatementMutation.mutate()}
                 >
-                  {importStatementMutation.isPending ? 'Importingâ€¦' : 'Import statement'}
+                  {importStatementMutation.isPending ? 'Importing…' : 'Import statement'}
                 </Button>
                 <span className="text-xs text-slate-500">
                   Reusing the same import key is a no-op and does not overwrite the original rows.
@@ -3270,7 +3270,7 @@ export default function Rewards() {
                       <option value="">Choose a period</option>
                       {(statementPeriods.data ?? []).map((period) => (
                         <option key={period.id} value={period.id}>
-                          {period.issuer} Â· {period.periodKey} Â· {period.status}
+                          {period.issuer} · {period.periodKey} · {period.status}
                         </option>
                       ))}
                     </select>
@@ -3285,7 +3285,7 @@ export default function Rewards() {
                       <option value="">No saved estimate</option>
                       {(runs.data ?? []).map((run) => (
                         <option key={run.id} value={run.id}>
-                          #{run.id} Â· {run.observationFrom}â€“{run.observationTo}
+                          #{run.id} · {run.observationFrom}–{run.observationTo}
                         </option>
                       ))}
                     </select>
@@ -3315,7 +3315,7 @@ export default function Rewards() {
                     onClick={() => reconcileStatementMutation.mutate()}
                   >
                     {reconcileStatementMutation.isPending
-                      ? 'Reconcilingâ€¦'
+                      ? 'Reconciling…'
                       : 'Reconcile statement'}
                   </Button>
                   <span className="text-xs text-slate-500">
@@ -3339,8 +3339,8 @@ export default function Rewards() {
                     className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-2 dark:border-slate-700"
                   >
                     <span>
-                      {statement.issuer} Â· {statement.importKey} Â· {statement.rowCount} raw row
-                      {statement.rowCount === 1 ? '' : 's'} Â· {statement.periods.length} period
+                      {statement.issuer} · {statement.importKey} · {statement.rowCount} raw row
+                      {statement.rowCount === 1 ? '' : 's'} · {statement.periods.length} period
                       {statement.periods.length === 1 ? '' : 's'}
                     </span>
                     <button
@@ -3965,7 +3965,7 @@ export default function Rewards() {
                 {prerequisiteProducts.map(({ product, requirements }) => (
                   <div key={product.id}>
                     <p className="text-xs font-medium text-slate-500">
-                      {product.issuer} Â· {product.versions.at(-1)?.displayName ?? product.slug}
+                      {product.issuer} · {product.versions.at(-1)?.displayName ?? product.slug}
                     </p>
                     <div className="mt-2 grid gap-3 md:grid-cols-2">
                       {requirements.map((requirement) => {
@@ -4645,7 +4645,7 @@ export default function Rewards() {
                         >
                           <td className="py-2 pr-3">
                             <p className="flex items-center gap-1 font-medium">
-                              {product.issuer} Â· {version.displayName}
+                              {product.issuer} · {version.displayName}
                               <ProductRequirementNote product={product} />
                             </p>
                             <p className="text-xs text-slate-500">
