@@ -139,6 +139,56 @@ describe('buildAlerts — goals & balances', () => {
   });
 });
 
+describe('buildAlerts — balance drift', () => {
+  const drift = (over: Partial<Parameters<typeof buildAlerts>[0]['balanceDrift']>[0] = {}) => ({
+    accountId: 1,
+    accountName: 'Checking',
+    asOfDate: '2024-03-01',
+    delta: -1500,
+    resolved: false,
+    ...over,
+  });
+
+  it('warns when the newest balance record disagrees with the ledger', () => {
+    const alerts = buildAlerts({ ...EMPTY, balanceDrift: [drift()] }, { today: TODAY });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      kind: 'balance-drift',
+      severity: 'warning',
+      title: 'Checking',
+      amount: -1500,
+      date: '2024-03-01',
+    });
+  });
+
+  it('stays quiet once an adjustment has closed the gap', () => {
+    const alerts = buildAlerts(
+      { ...EMPTY, balanceDrift: [drift({ resolved: true })] },
+      { today: TODAY },
+    );
+    expect(alerts).toHaveLength(0);
+  });
+
+  it('stays quiet when the ledger already agrees', () => {
+    const alerts = buildAlerts({ ...EMPTY, balanceDrift: [drift({ delta: 0 })] }, { today: TODAY });
+    expect(alerts).toHaveLength(0);
+  });
+
+  it('keys the alert by account and date so a later record is a new notice', () => {
+    const alerts = buildAlerts(
+      {
+        ...EMPTY,
+        balanceDrift: [drift(), drift({ accountId: 2, accountName: 'Savings', asOfDate: '2024-04-01' })],
+      },
+      { today: TODAY },
+    );
+    expect(alerts.map((a) => a.id)).toEqual([
+      'balance-drift:1:2024-03-01',
+      'balance-drift:2:2024-04-01',
+    ]);
+  });
+});
+
 describe('buildAlerts — reward elections', () => {
   it('reminds about an election starting soon and an active election expiring soon', () => {
     const alerts = buildAlerts(

@@ -2638,6 +2638,38 @@ describe('reconciliation', () => {
       backend.reconcileAccount({ accountId: 9999, asOfDate: '2024-01-31', assertedBalance: 0 }),
     ).rejects.toThrow(/Unknown account/);
   });
+
+  it('raises a drift alert for an unresolved gap, and clears it once adjusted', async () => {
+    const acct = await backend.createAccount({ name: 'Drifty', startingBalance: 100_000 });
+    await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 82_000,
+    });
+
+    const drift = (await backend.listAlerts()).filter((a) => a.kind === 'balance-drift');
+    expect(drift).toHaveLength(1);
+    expect(drift[0]).toMatchObject({ title: 'Drifty', amount: -18_000, date: '2024-01-31' });
+
+    // A newer record that closes the gap supersedes the older one.
+    await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-02-29',
+      assertedBalance: 82_000,
+      createAdjustment: true,
+    });
+    expect((await backend.listAlerts()).filter((a) => a.kind === 'balance-drift')).toHaveLength(0);
+  });
+
+  it('stays quiet when the newest record agrees', async () => {
+    const acct = await backend.createAccount({ name: 'Tidy', startingBalance: 100_000 });
+    await backend.reconcileAccount({
+      accountId: acct.id,
+      asOfDate: '2024-01-31',
+      assertedBalance: 100_000,
+    });
+    expect((await backend.listAlerts()).filter((a) => a.kind === 'balance-drift')).toHaveLength(0);
+  });
 });
 
 describe('balance check on import', () => {

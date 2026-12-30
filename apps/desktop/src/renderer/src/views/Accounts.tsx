@@ -2,7 +2,16 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { parseAmountToMinor, formatMinor } from '@shiso/core';
 import { api, formatCurrency } from '../api';
-import { Button, Card, Field, PageHeader, Empty, inputClass, queryState } from '../components/ui';
+import {
+  Button,
+  Card,
+  Field,
+  Modal,
+  PageHeader,
+  Empty,
+  inputClass,
+  queryState,
+} from '../components/ui';
 import type { AccountDTO } from '../../../shared/api';
 
 const ACCOUNT_TYPES = [
@@ -63,10 +72,165 @@ function groupAccounts(accounts: AccountDTO[]): AccountGroup[] {
   });
 }
 
+/**
+ * Record what an account really held on a date, and optionally post an
+ * adjustment. A cash account is *counted* (the money is in front of you and the
+ * ledger is what's wrong-by-omission); a bank account is *reconciled* against a
+ * statement. Same dialog, different language and different correction — see the
+ * backend's reconcileAccount.
+ */
+function ReconcileModal({ account, onClose }: { account: AccountDTO; onClose: () => void }) {
+  const qc = useQueryClient();
+  const isWallet = account.type === 'cash';
+  const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [asserted, setAsserted] = useState(formatMinor(account.balance));
+  const [createAdjustment, setCreateAdjustment] = useState(true);
+
+  const history = useQuery({
+    queryKey: ['balanceAssertions', account.id],
+    queryFn: () => api.listBalanceAssertions(account.id),
+  });
+
+  const assertedMinor = parseAmountToMinor(asserted);
+  // The dialog compares against today's balance; the backend recomputes as of
+  // the chosen date, so this preview is indicative until saved.
+  const delta = assertedMinor == null ? null : assertedMinor - account.balance;
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.reconcileAccount({
+        accountId: account.id,
+        asOfDate,
+        assertedBalance: assertedMinor!,
+        createAdjustment,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries();
+      onClose();
+    },
+  });
+
+  return (
+    <Modal
+      title={isWallet ? `Count ${account.name}` : `Reconcile ${account.name}`}
+      onClose={onClose}
+      testId="reconcile-modal"
+    >
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (assertedMinor != null) save.mutate();
+        }}
+      >
+        <p className="text-sm text-slate-500">
+          {isWallet
+            ? 'Count the cash you actually have. Any difference is real spending or income that was never recorded.'
+            : 'Enter the balance from your statement. Any difference usually means a missing import.'}
+        </p>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="As of date">
+            <input
+              type="date"
+              className={inputClass}
+              data-testid="reconcile-date"
+              value={asOfDate}
+              onChange={(e) => setAsOfDate(e.target.value)}
+            />
+          </Field>
+          <Field label={isWallet ? 'Amount counted' : 'Statement balance'}>
+            <input
+              className={inputClass}
+              data-testid="reconcile-amount"
+              value={asserted}
+              onChange={(e) => setAsserted(e.target.value)}
+            />
+          </Field>
+        </div>
+
+        <div className="rounded-lg bg-slate-50 px-3 py-2 text-sm dark:bg-slate-800/60">
+          <div className="flex justify-between">
+            <span className="text-slate-500">Shiso computes</span>
+            <span className="tabular-nums">{formatCurrency(account.balance, account.currency)}</span>
+          </div>
+          <div className="mt-1 flex justify-between font-medium">
+            <span>Difference</span>
+            <span
+              className={`tabular-nums ${delta ? 'text-amber-600' : 'text-emerald-600'}`}
+              data-testid="reconcile-delta"
+            >
+              {delta == null ? '—' : formatCurrency(delta, account.currency)}
+            </span>
+          </div>
+        </div>
+
+        {delta !== 0 && delta != null && (
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 accent-emerald-600"
+              data-testid="reconcile-adjust"
+              checked={createAdjustment}
+              onChange={(e) => setCreateAdjustment(e.target.checked)}
+            />
+            <span>
+              Add a {formatCurrency(delta, account.currency)} adjustment so the ledger matches
+              <span className="block text-xs text-slate-500">
+                {isWallet
+                  ? delta < 0
+                    ? 'Recorded as cash spending.'
+                    : 'Recorded as cash received.'
+                  : 'Recorded as a transfer-kind adjustment, so it will not affect your spending reports.'}
+              </span>
+            </span>
+          </label>
+        )}
+
+        {save.isError && (
+          <p className="text-sm text-rose-600">{(save.error as Error).message}</p>
+        )}
+
+        <div className="flex gap-2">
+          <Button type="submit" disabled={assertedMinor == null || save.isPending} testId="reconcile-save">
+            {save.isPending ? 'Saving…' : 'Record'}
+          </Button>
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+
+      {(history.data?.length ?? 0) > 0 && (
+        <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800">
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+            Earlier records
+          </h3>
+          <ul className="space-y-1 text-sm" data-testid="reconcile-history">
+            {history.data!.slice(0, 5).map((a) => (
+              <li key={a.id} className="flex justify-between gap-3">
+                <span className="text-slate-500">{a.asOfDate}</span>
+                <span className="tabular-nums">
+                  {formatCurrency(a.assertedBalance, account.currency)}
+                  {a.delta !== 0 && (
+                    <span className="ml-2 text-amber-600">
+                      ({formatCurrency(a.delta, account.currency)})
+                    </span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export default function Accounts() {
   const qc = useQueryClient();
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api.listAccounts() });
   const adapters = useQuery({ queryKey: ['adapters'], queryFn: () => api.listAdapters() });
+  const [reconciling, setReconciling] = useState<AccountDTO | null>(null);
 
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState({ ...BLANK });
@@ -279,6 +443,15 @@ export default function Accounts() {
                           </span>
                         </td>
                         <td className="text-right whitespace-nowrap">
+                          {a.accountClass !== 'investment' && (
+                            <button
+                              className="mr-3 text-xs text-slate-600 hover:underline dark:text-slate-300"
+                              data-testid={`account-reconcile-${a.id}`}
+                              onClick={() => setReconciling(a)}
+                            >
+                              {a.type === 'cash' ? 'count' : 'reconcile'}
+                            </button>
+                          )}
                           <button
                             className="text-xs text-emerald-700 hover:underline dark:text-emerald-400"
                             data-testid={`account-edit-${a.id}`}
@@ -306,6 +479,10 @@ export default function Accounts() {
             ))}
         </Card>
       </div>
+
+      {reconciling && (
+        <ReconcileModal account={reconciling} onClose={() => setReconciling(null)} />
+      )}
     </div>
   );
 }

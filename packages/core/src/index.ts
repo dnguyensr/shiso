@@ -93,6 +93,7 @@ export {
   type AlertBudgetInput,
   type AlertGoalInput,
   type AlertAccountInput,
+  type AlertBalanceDriftInput,
   type AlertRewardElectionInput,
   type AlertRewardSelectionInput,
   type AlertRewardCapInput,

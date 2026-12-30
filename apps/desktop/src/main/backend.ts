@@ -6571,6 +6571,16 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
     ]);
     const accountRows = db.select().from(accounts).all();
     const alertBalances = allAccountBalances(today);
+    // Only the newest assertion per account matters — an older gap the user has
+    // since re-measured is not news.
+    const newestAssertions = new Map<number, typeof balanceAssertions.$inferSelect>();
+    for (const row of db
+      .select()
+      .from(balanceAssertions)
+      .orderBy(asc(balanceAssertions.asOfDate), asc(balanceAssertions.id))
+      .all()) {
+      newestAssertions.set(row.accountId, row);
+    }
     const electionRows = db.select().from(rewardCategoryElections).all();
     const savedElections = electionRows.map((election) =>
       parseRewardCategoryElection({
@@ -6647,6 +6657,13 @@ export function createBackend(db: DB, deps: BackendDeps = {}): ShisoApi {
           name: a.name,
           type: a.type,
           balance: alertBalances.get(a.id) ?? 0,
+        })),
+        balanceDrift: [...newestAssertions.values()].map((row) => ({
+          accountId: row.accountId,
+          accountName: accountRows.find((a) => a.id === row.accountId)?.name ?? 'Account',
+          asOfDate: row.asOfDate,
+          delta: row.assertedBalance - row.computedBalance,
+          resolved: row.adjustmentTxnId != null,
         })),
         rewardElections: electionRows.map((election) => ({
           id: election.id,

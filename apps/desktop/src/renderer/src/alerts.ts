@@ -10,6 +10,7 @@ export const ALERT_TARGET: Record<AlertKind, View> = {
   'budget-near': 'budgets',
   'goal-off-track': 'goals',
   'low-balance': 'accounts',
+  'balance-drift': 'accounts',
   'reward-election-due': 'rewards',
   'reward-selection-missing': 'rewards',
   'reward-cap-near': 'rewards',
@@ -35,6 +36,9 @@ export function alertMessage(a: AlertDTO): string {
       return `${a.title} is behind pace${a.date ? ` for ${a.date}` : ''} — ${money} to go.`;
     case 'low-balance':
       return `${a.title} balance is ${a.amount < 0 ? '−' : ''}${money}.`;
+    case 'balance-drift':
+      // amount > 0 means the ledger is short of what the account really held.
+      return `${a.title} — your records for ${a.date} are ${money} ${a.amount > 0 ? 'below' : 'above'} the balance on file.`;
     case 'reward-election-due':
       return `${a.title}${a.date ? ` for ${a.date}` : ''}${when ? ` (${when})` : ''}.`;
     case 'reward-selection-missing':

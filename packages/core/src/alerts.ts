@@ -29,6 +29,7 @@ export type AlertKind =
   | 'budget-near'
   | 'goal-off-track'
   | 'low-balance'
+  | 'balance-drift'
   | 'reward-election-due'
   | 'reward-selection-missing'
   | 'reward-cap-near'
@@ -95,6 +96,21 @@ export interface AlertAccountInput {
   balance: number;
 }
 
+/**
+ * The most recent balance assertion for an account — what an authority said the
+ * balance was, versus what the ledger computed. Only unresolved, non-zero gaps
+ * become alerts.
+ */
+export interface AlertBalanceDriftInput {
+  accountId: number;
+  accountName: string;
+  asOfDate: string;
+  /** `asserted - computed`; positive means the ledger is short. */
+  delta: number;
+  /** True once an adjustment transaction closed the gap. */
+  resolved: boolean;
+}
+
 export interface AlertRewardElectionInput {
   id: number;
   key: string;
@@ -121,6 +137,7 @@ export interface AlertInputs {
   budgets: AlertBudgetInput[];
   goals: AlertGoalInput[];
   accounts: AlertAccountInput[];
+  balanceDrift?: AlertBalanceDriftInput[];
   rewardElections?: AlertRewardElectionInput[];
   rewardSelections?: AlertRewardSelectionInput[];
   rewardCaps?: AlertRewardCapInput[];
@@ -244,6 +261,23 @@ export function buildAlerts(inputs: AlertInputs, options: AlertOptions): Alert[]
         days: null,
       });
     }
+  }
+
+  for (const drift of inputs.balanceDrift ?? []) {
+    if (drift.resolved || drift.delta === 0) continue;
+    // amount = the gap; positive means the ledger is short of reality.
+    alerts.push({
+      id: `balance-drift:${drift.accountId}:${drift.asOfDate}`,
+      kind: 'balance-drift',
+      severity: 'warning',
+      title: drift.accountName,
+      amount: drift.delta,
+      date: drift.asOfDate,
+      days: daysBetween(today, drift.asOfDate),
+      reason:
+        'The most recent balance record for this account disagrees with the ledger; review the imported history or reconcile the account.',
+      evidenceDate: drift.asOfDate,
+    });
   }
 
   for (const election of inputs.rewardElections ?? []) {

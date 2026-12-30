@@ -1,9 +1,33 @@
 # Cash Handling — Review & Improvement Plan
 
-Status: **proposal / not started (2026-08-18).** A review of how Shiso models,
-computes, and presents *cash* — checking, savings, physical cash, and the cash
-leg of every other account — measured against how other personal-finance apps
-handle the same problem, plus a phased plan to close the gaps.
+Status: **Phases 1–2 implemented (2026-08-19); Phases 3–7 planned.** A review of
+how Shiso models, computes, and presents *cash* — checking, savings, physical
+cash, and the cash leg of every other account — measured against how other
+personal-finance apps handle the same problem, plus a phased plan to close the
+gaps.
+
+Delivered so far (migration v23, export bundle v19):
+
+- ✅ **Phase 1 — balances first-class.** New pure `packages/core/src/balances.ts`
+  (`accountClass`, `liquidityTier`, `dailyBalances`, `balanceSummary`,
+  `singleCurrency`, `reconcile`). `AccountDTO` carries `balance`, `balanceAsOf`,
+  `lastTransactionDate`, `transactionCount`, `liquidityTier`, `accountClass`;
+  new `balanceSummary()` and `accountBalanceHistory()`. Accounts view groups by
+  class with subtotals and shows **Current** rather than starting; a **Cash on
+  hand** dashboard widget shows the tier breakdown with `term` reported beside
+  it; the Transactions list gained a register-style running-balance column.
+- ✅ **Phase 2 — reconciliation.** `balance_assertions` (append-only),
+  `reconcileAccount` with the bank-vs-wallet correction split,
+  `findOrCreateCategory`, `listBalanceAssertions`, and
+  `deriveAssertionsFromImport` — every CSV carrying a balance column now
+  reconciles itself on import. A `balance-drift` alert surfaces an unresolved
+  gap; the Accounts view offers **reconcile** / **count**.
+
+Verified with 192 desktop and 366 core tests, typecheck, lint, and both builds.
+Not yet driven through the live Electron GUI.
+
+Not built: the per-row `cleared` state (dropped by decision 10) and everything
+in Phases 3–7.
 
 Revised 2026-08-18 to add **Phase 4 — cash on hand (wallet / purse)**: holding
 physical cash, attributing a bank deposit or withdrawal to it, and counting it.
@@ -235,7 +259,7 @@ is therefore in one view and out of another, and nothing marks it as scheduled.
 Six phases. Phases 1–3 are the core of the improvement and are worth doing in
 order; 4–6 are independent and can be scheduled freely.
 
-### Phase 1 — Make balances first-class (no schema change)
+### Phase 1 — Make balances first-class (no schema change) ✅ done
 
 The highest-value, lowest-risk slice. Everything needed already exists.
 
@@ -304,6 +328,12 @@ That is correct for almost everyone on day one. Phase 6 adds the stored override
 for the cases the type cannot know: a CD, a Treasury ladder, or a user who wants
 their wallet counted separately.
 
+> **As built:** the override type is `LiquidityTier | 'excluded'` (core's
+> `LiquidityOverride`), not a bare nullable tier. A nullable column has to mean
+> "not set — derive from type", which left no way to say "I don't count this as
+> cash"; the `'excluded'` sentinel keeps that as one column with one meaning per
+> value rather than a tier plus a separate boolean.
+
 **What the tiles show.** Cash on hand = `on_hand + available + near`, so a wallet
 is included by default. `term` is reported on its own line *beside* the headline,
 never folded into it — money you cannot spend today should not appear in the
@@ -359,7 +389,7 @@ forecast built on recurring-transaction guesses rarely gets.
 `AccountDTO.balance` against dated and undated starting balances, and for an
 investment account whose snapshot overrides the ledger.
 
-### Phase 2 — Reconciliation and balance assertions (migration v23)
+### Phase 2 — Reconciliation and balance assertions (migration v23) ✅ done
 
 The feature that makes a manual ledger trustworthy. Modelled deliberately on the
 existing reward-statement reconciliation so the codebase has one shape for
@@ -795,9 +825,12 @@ Add to `accounts`:
   and quick cash actions (4a). At most one, enforced in the backend; the first
   cash account created gets it.
 - `liquidityTier TEXT` — nullable override for the tier Phase 1 derives from
-  `type`. This is how a CD becomes `type: 'savings'` + `liquidity: 'term'`, how a
-  Treasury ladder becomes `type: 'investment'` + `'term'`, and how a user
-  separates their wallet out of Cash on hand (set it to `null`/excluded).
+  `type`, storing one of the four tiers or `'excluded'` (core's
+  `LiquidityOverride`; NULL means "derive"). This is how a CD becomes
+  `type: 'savings'` + `'term'`, how a Treasury ladder becomes
+  `type: 'investment'` + `'term'`, and how a user separates their wallet out of
+  Cash on hand (`'excluded'`). Core already reads this shape — Phase 6 only has
+  to persist it and pass it to `liquidityTier`/`balanceSummary`.
 - `accessDays INTEGER` and `earlyExitNote TEXT` — declared, not computed: how
   many days to reach the money and what leaving early costs. Reported in the UI
   beside the `term` line; never used in arithmetic.
