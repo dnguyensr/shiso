@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDatabase, type ShisoDb } from '../src/main/db/client.js';
 import { createBackend } from '../src/main/backend.js';
 import { EXPORT_VERSION } from '../src/main/backup.js';
@@ -13,7 +13,10 @@ describe('credit-card rewards backend', () => {
     backend = createBackend(handle.db);
   });
 
-  afterEach(() => handle.close());
+  afterEach(() => {
+    vi.useRealTimers();
+    handle.close();
+  });
 
   it('lists the starter catalog and round-trips an account mapping', async () => {
     const products = await backend.listRewardProducts();
@@ -74,6 +77,8 @@ describe('credit-card rewards backend', () => {
   });
 
   it('maps a debit-card selectable template and routes selected-category spend', async () => {
+    // Selection status is relative to today, so pin it inside the election window.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-08-15T12:00:00Z') });
     const account = await backend.createAccount({ name: 'PayPal balance', type: 'debit_card' });
     await backend.setAccountProductLink(account.id, { productId: 'paypal-debit-card' });
     await backend.createTransaction({

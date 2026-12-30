@@ -124,4 +124,4 @@ On Windows PowerShell, use `pnpm.cmd` if execution policy blocks the
 
 ## License
 
-MIT
+[MIT](LICENSE)
